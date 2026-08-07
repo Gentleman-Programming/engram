@@ -26,9 +26,9 @@ services:
         condition: service_healthy
     environment:
       ENGRAM_DATABASE_URL: postgres://engram:engram_dev@postgres:5432/engram_cloud?sslmode=disable
-      ENGRAM_JWT_SECRET: engram-dev-jwt-secret-for-local-smoke-1234
-      ENGRAM_CLOUD_INSECURE_NO_AUTH: "1"
-      ENGRAM_CLOUD_ALLOWED_PROJECTS: smoke-project
+      ENGRAM_JWT_SECRET: your-secure-jwt-secret
+      ENGRAM_CLOUD_TOKEN: your-secure-cloud-token
+      ENGRAM_CLOUD_ALLOWED_PROJECTS: erpperu2-automation
       ENGRAM_CLOUD_HOST: 0.0.0.0
       ENGRAM_PORT: "18080"
       # ENGRAM_CLOUD_TOKEN_PEPPER: replace-with-dedicated-managed-token-pepper
@@ -38,7 +38,7 @@ services:
       # from ENGRAM_JWT_SECRET above. Left commented out here because this
       # stack runs in ENGRAM_CLOUD_INSECURE_NO_AUTH mode by default.
     ports:
-      - "127.0.0.1:18080:18080"
+      - "18080:18080"
     command: ["cloud", "serve"]
 
 volumes:
