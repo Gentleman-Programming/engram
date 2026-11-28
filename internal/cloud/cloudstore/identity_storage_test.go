@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Gentleman-Programming/engram/internal/cloud"
+	"github.com/Gentleman-Programming/engram/v3/internal/cloud"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -46,6 +46,55 @@ func openIsolatedCloudStore(t *testing.T) *CloudStore {
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 	return cs
+}
+
+func TestStartupSessionIndexSkipsExistingExactProjectRows(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+	if _, err := cs.db.ExecContext(ctx, `
+		INSERT INTO cloud_project_sessions (project_name, session_id)
+		VALUES ('alpha', 'existing'), ('alpha', ' padded ');
+		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload)
+		VALUES ('alpha', 'primary', 'fixture', '{"sessions":[{"id":"existing"},{"id":" padded "},{"id":"missing"}]}'),
+		       (' alpha ', 'legacy', 'fixture', '{"sessions":[{"id":"existing"}]}');
+		CREATE FUNCTION reject_existing_session_index_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.project_name = 'alpha' AND NEW.session_id IN ('existing', ' padded ') THEN
+				RAISE EXCEPTION 'duplicate index insert attempted';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER reject_existing_session_index_insert
+			BEFORE INSERT ON cloud_project_sessions
+			FOR EACH ROW EXECUTE FUNCTION reject_existing_session_index_insert();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.backfillProjectSessionsFromChunks(ctx); err != nil {
+		t.Fatalf("backfill project sessions: %v", err)
+	}
+
+	var count int
+	if err := cs.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM cloud_project_sessions
+		WHERE (project_name, session_id) IN (
+			('alpha', 'existing'), ('alpha', ' padded '), ('alpha', 'missing'), (' alpha ', 'existing')
+		)`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 4 {
+		t.Fatalf("expected four exact index entries, got %d", count)
+	}
+
+	if _, err := cs.db.ExecContext(ctx, `
+		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload)
+		VALUES ('other', 'opaque', 'fixture', '{"sessions":[{"id":" padded "}]}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.backfillProjectSessionsFromChunks(ctx); !errors.Is(err, ErrSessionIndexHistoricalResolutionRequired) {
+		t.Fatalf("expected the missing exact opaque session guard, got %v", err)
+	}
 }
 
 func TestAuthFoundationMigrationsAreAdditive(t *testing.T) {
@@ -269,6 +318,720 @@ func TestCreatePrincipalTokenWithAuditRollsBackTokenWhenAuditValidationFails(t *
 			t.Fatalf("failed atomic create must not persist token.create audit, got %+v", event)
 		}
 	}
+}
+
+// TestBootstrapCompletionAuditsPersistBooleanIssuedToken proves the real
+// CloudStore audit boundary accepts and round-trips the completion metadata
+// emitted by token and grant-only CLI bootstrap paths.
+func TestBootstrapCompletionAuditsPersistBooleanIssuedToken(t *testing.T) {
+	cases := []struct {
+		name        string
+		issuedToken bool
+	}{
+		{name: "token bootstrap completion", issuedToken: true},
+		{name: "grant-only bootstrap completion", issuedToken: false},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := openIsolatedCloudStore(t)
+			admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "bootstrap-completion", DisplayName: "Bootstrap Completion"})
+			if err != nil {
+				t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+			}
+
+			metadata := map[string]any{
+				"created_admin": true,
+				"username":      admin.Username,
+				"issued_token":  tt.issuedToken,
+			}
+			event := AuthAuditEvent{
+				ActorSource:       "bootstrap_cli",
+				TargetPrincipalID: admin.PrincipalID,
+				Action:            "bootstrap.cli",
+				Outcome:           "success",
+				ReasonCode:        "bootstrap_completed",
+				Metadata:          metadata,
+			}
+			if tt.issuedToken {
+				_, err = cs.CreatePrincipalTokenWithAudit(ctx, CreatePrincipalTokenParams{
+					PrincipalID:          admin.PrincipalID,
+					TokenPrefix:          "egc_live_bootstrap",
+					TokenHash:            "hmac-sha256:v1:bootstrap",
+					Name:                 "bootstrap",
+					CreatedByPrincipalID: admin.PrincipalID,
+				}, event)
+			} else {
+				_, err = cs.CreateProjectGrant(ctx, CreateProjectGrantParams{
+					PrincipalID:          admin.PrincipalID,
+					Project:              "bootstrap-completion",
+					GrantedByPrincipalID: admin.PrincipalID,
+				})
+				if err == nil {
+					err = cs.InsertAuthAuditEvent(ctx, event)
+				}
+			}
+			if err != nil {
+				t.Fatalf("persist bootstrap completion audit: %v", err)
+			}
+
+			events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+			if err != nil {
+				t.Fatalf("ListAuthAuditEvents: %v", err)
+			}
+			if len(events) != 1 || events[0].ReasonCode != "bootstrap_completed" || events[0].Metadata["issued_token"] != tt.issuedToken {
+				t.Fatalf("expected persisted completion audit with issued_token=%t, got %+v", tt.issuedToken, events)
+			}
+		})
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditReplacesUnusedActiveTokenWithOptIn(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+
+	admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "stranded-admin", DisplayName: "Stranded Admin"})
+	if err != nil {
+		t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+	}
+	if _, err := cs.CreateProjectGrant(ctx, CreateProjectGrantParams{PrincipalID: admin.PrincipalID, Project: "recovery-project", GrantedByPrincipalID: admin.PrincipalID}); err != nil {
+		t.Fatalf("CreateProjectGrant: %v", err)
+	}
+	orphaned, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_orphaned", TokenHash: "hmac-sha256:v1:orphaned", Name: "bootstrap", CreatedByPrincipalID: admin.PrincipalID})
+	if err != nil {
+		t.Fatalf("CreatePrincipalToken orphaned: %v", err)
+	}
+
+	replacement, err := cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_replacement", TokenHash: "hmac-sha256:v1:replacement", Name: "recovered", RevokeExisting: true}, AuthAuditEvent{
+		ActorSource: "bootstrap_cli",
+		Action:      "bootstrap.cli",
+		Outcome:     "success",
+		ReasonCode:  "stranded_admin_token_recovered",
+		Metadata:    map[string]any{"recovered": true, "token_prefix": "egc_live_replacement"},
+	})
+	if err != nil {
+		t.Fatalf("RecoverStrandedAdminTokenWithAudit: %v", err)
+	}
+	tokens, err := cs.ListPrincipalTokens(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListPrincipalTokens: %v", err)
+	}
+	if len(tokens) != 2 || tokens[0].ID != orphaned.ID || tokens[0].RevokedAt == nil || tokens[0].LastUsedAt != nil || tokens[0].RevokedByPrincipalID != admin.PrincipalID || tokens[0].RevocationReason != "stranded_admin_token_replaced" || tokens[1].ID != replacement.ID || tokens[1].RevokedAt != nil {
+		t.Fatalf("expected revoked unused orphan and active replacement, got %+v", tokens)
+	}
+	grants, err := cs.ListProjectGrants(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListProjectGrants: %v", err)
+	}
+	assertProjects(t, grants, []string{"recovery-project"})
+	events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuthAuditEvents: %v", err)
+	}
+	if len(events) != 1 || events[0].TargetPrincipalID != admin.PrincipalID || events[0].ReasonCode != "stranded_admin_token_recovered" {
+		t.Fatalf("expected an atomic replacement recovery audit, got %+v", events)
+	}
+
+	nextReplacement, err := cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_second", TokenHash: "hmac-sha256:v1:second", Name: "second", RevokeExisting: true}, AuthAuditEvent{})
+	if err != nil {
+		t.Fatalf("retry after lost replacement output: %v", err)
+	}
+	tokens, err = cs.ListPrincipalTokens(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListPrincipalTokens after retry: %v", err)
+	}
+	if len(tokens) != 3 || tokens[1].ID != replacement.ID || tokens[1].RevokedAt == nil || tokens[2].ID != nextReplacement.ID || tokens[2].RevokedAt != nil {
+		t.Fatalf("retry must revoke the lost replacement and create one active token, got %+v", tokens)
+	}
+	events, err = cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuthAuditEvents after retry: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("retry must write a second canonical recovery audit, got %+v", events)
+	}
+	canonicalAudits := 0
+	for _, event := range events {
+		if event.ActorPrincipalID == "" && event.ActorSource == "bootstrap_cli" && event.TargetPrincipalID == admin.PrincipalID && event.Project == "" && event.Action == "bootstrap.cli" && event.Outcome == "success" && event.ReasonCode == "stranded_admin_token_recovered" {
+			canonicalAudits++
+		}
+	}
+	if canonicalAudits != 2 {
+		t.Fatalf("retry must write two canonical recovery audits, got %+v", events)
+	}
+	if _, err := cs.db.ExecContext(ctx, `UPDATE cloud_principal_tokens SET last_used_at = NOW() WHERE id = $1`, nextReplacement.ID); err != nil {
+		t.Fatalf("mark latest replacement used: %v", err)
+	}
+	_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_third", TokenHash: "hmac-sha256:v1:third", Name: "third", RevokeExisting: true}, AuthAuditEvent{})
+	if !errors.Is(err, ErrStrandedAdminRecoveryIneligible) {
+		t.Fatalf("used replacement must not be recoverable, got %v", err)
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditIgnoresLookalikeAuditMarker(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+
+	admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "lookalike-admin", DisplayName: "Lookalike Admin"})
+	if err != nil {
+		t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+	}
+	other, err := cs.CreateHumanUser(ctx, CreateHumanUserParams{Username: "lookalike-member", DisplayName: "Lookalike Member", Role: PrincipalRoleMember})
+	if err != nil {
+		t.Fatalf("CreateHumanUser: %v", err)
+	}
+	if _, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_lookalike", TokenHash: "hmac-sha256:v1:lookalike", Name: "bootstrap", CreatedByPrincipalID: admin.PrincipalID}); err != nil {
+		t.Fatalf("CreatePrincipalToken orphaned: %v", err)
+	}
+	if err := cs.InsertAuthAuditEvent(ctx, AuthAuditEvent{ActorSource: "manual_test", TargetPrincipalID: other.PrincipalID, Action: "bootstrap.cli", Outcome: "success", ReasonCode: "stranded_admin_token_recovered"}); err != nil {
+		t.Fatalf("InsertAuthAuditEvent lookalike: %v", err)
+	}
+
+	_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_lookalike-replacement", TokenHash: "hmac-sha256:v1:lookalike-replacement", Name: "recovered", RevokeExisting: true}, AuthAuditEvent{
+		ActorPrincipalID: other.PrincipalID,
+		ActorSource:      "caller_supplied",
+		Project:          "caller-project",
+		Action:           "caller.action",
+		Outcome:          "denied",
+		ReasonCode:       "caller_reason",
+	})
+	if err != nil {
+		t.Fatalf("lookalike audit must not block the first explicit recovery: %v", err)
+	}
+	events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuthAuditEvents: %v", err)
+	}
+	canonicalMarkers := 0
+	for _, event := range events {
+		if event.ActorPrincipalID == "" && event.ActorSource == "bootstrap_cli" && event.TargetPrincipalID == admin.PrincipalID && event.Project == "" && event.Action == "bootstrap.cli" && event.Outcome == "success" && event.ReasonCode == "stranded_admin_token_recovered" {
+			canonicalMarkers++
+		}
+	}
+	if canonicalMarkers != 1 {
+		t.Fatalf("expected exactly one canonical recovery marker, got %+v", events)
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditPreservesGrants(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+
+	admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "stranded-admin", DisplayName: "Stranded Admin"})
+	if err != nil {
+		t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+	}
+	if _, err := cs.CreateProjectGrant(ctx, CreateProjectGrantParams{PrincipalID: admin.PrincipalID, Project: "recovery-project", GrantedByPrincipalID: admin.PrincipalID}); err != nil {
+		t.Fatalf("CreateProjectGrant: %v", err)
+	}
+
+	token, err := cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_recovery", TokenHash: "hmac-sha256:v1:recovery", Name: "recovered"}, AuthAuditEvent{
+		ActorSource: "bootstrap_cli",
+		Action:      "bootstrap.cli",
+		Outcome:     "success",
+		ReasonCode:  "stranded_admin_token_recovered",
+		Metadata:    map[string]any{"recovered": true, "token_prefix": "egc_live_recovery"},
+	})
+	if err != nil {
+		t.Fatalf("RecoverStrandedAdminTokenWithAudit: %v", err)
+	}
+	if token.PrincipalID != admin.PrincipalID || token.CreatedByPrincipalID != admin.PrincipalID {
+		t.Fatalf("recovery token must belong to and be attributed to the stranded admin, got %+v", token)
+	}
+	grants, err := cs.ListProjectGrants(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListProjectGrants: %v", err)
+	}
+	assertProjects(t, grants, []string{"recovery-project"})
+	events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuthAuditEvents: %v", err)
+	}
+	if len(events) != 1 || events[0].TargetPrincipalID != admin.PrincipalID || events[0].ReasonCode != "stranded_admin_token_recovered" || events[0].Metadata["recovered"] != true {
+		t.Fatalf("expected one recovery audit attributed to the recovered admin, got %+v", events)
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditRejectsUnsafeOrRepeatedState(t *testing.T) {
+	cases := []struct {
+		name           string
+		setup          func(t *testing.T, cs *CloudStore, admin HumanUser)
+		params         RecoverStrandedAdminTokenParams
+		wantErr        string
+		wantTokenCount int
+	}{
+		{
+			name: "multiple enabled human admins",
+			setup: func(t *testing.T, cs *CloudStore, _ HumanUser) {
+				t.Helper()
+				if _, err := cs.CreateHumanUser(context.Background(), CreateHumanUserParams{Username: "second-admin", DisplayName: "Second Admin", Role: PrincipalRoleAdmin}); err != nil {
+					t.Fatalf("CreateHumanUser second admin: %v", err)
+				}
+			},
+			wantErr: ErrStrandedAdminRecoveryIneligible.Error(),
+		},
+		{
+			name: "zero enabled human admins",
+			setup: func(t *testing.T, cs *CloudStore, admin HumanUser) {
+				t.Helper()
+				if _, err := cs.CreatePrincipal(context.Background(), CreatePrincipalParams{Kind: PrincipalKindServiceAccount, DisplayName: "Recovery Backup", Role: PrincipalRoleAdmin}); err != nil {
+					t.Fatalf("CreatePrincipal backup admin: %v", err)
+				}
+				if err := cs.SetHumanUserEnabled(context.Background(), admin.PrincipalID, false); err != nil {
+					t.Fatalf("SetHumanUserEnabled stranded admin false: %v", err)
+				}
+			},
+			wantErr: ErrStrandedAdminRecoveryIneligible.Error(),
+		},
+		{
+			name: "existing token anywhere",
+			setup: func(t *testing.T, cs *CloudStore, admin HumanUser) {
+				t.Helper()
+				if _, err := cs.CreatePrincipalToken(context.Background(), CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_existing", TokenHash: "hmac-sha256:v1:existing", Name: "existing", CreatedByPrincipalID: admin.PrincipalID}); err != nil {
+					t.Fatalf("CreatePrincipalToken setup: %v", err)
+				}
+			},
+			wantErr:        ErrStrandedAdminRecoveryIneligible.Error(),
+			wantTokenCount: 1,
+		},
+		{
+			name: "used token row with opt-in",
+			setup: func(t *testing.T, cs *CloudStore, admin HumanUser) {
+				t.Helper()
+				token, err := cs.CreatePrincipalToken(context.Background(), CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_used", TokenHash: "hmac-sha256:v1:used", Name: "used", CreatedByPrincipalID: admin.PrincipalID})
+				if err != nil {
+					t.Fatalf("CreatePrincipalToken setup: %v", err)
+				}
+				if _, err := cs.db.ExecContext(context.Background(), `UPDATE cloud_principal_tokens SET last_used_at = NOW() WHERE id = $1`, token.ID); err != nil {
+					t.Fatalf("mark token used: %v", err)
+				}
+			},
+			params:         RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected", TokenHash: "hmac-sha256:v1:rejected", RevokeExisting: true},
+			wantErr:        ErrStrandedAdminRecoveryIneligible.Error(),
+			wantTokenCount: 1,
+		},
+		{
+			name: "revoked token row with opt-in",
+			setup: func(t *testing.T, cs *CloudStore, admin HumanUser) {
+				t.Helper()
+				token, err := cs.CreatePrincipalToken(context.Background(), CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_revoked", TokenHash: "hmac-sha256:v1:revoked", Name: "revoked", CreatedByPrincipalID: admin.PrincipalID})
+				if err != nil {
+					t.Fatalf("CreatePrincipalToken setup: %v", err)
+				}
+				if err := cs.RevokePrincipalToken(context.Background(), token.ID, admin.PrincipalID, "setup"); err != nil {
+					t.Fatalf("RevokePrincipalToken setup: %v", err)
+				}
+			},
+			params:         RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected", TokenHash: "hmac-sha256:v1:rejected", RevokeExisting: true},
+			wantErr:        ErrStrandedAdminRecoveryIneligible.Error(),
+			wantTokenCount: 1,
+		},
+		{
+			name: "multiple token rows with opt-in",
+			setup: func(t *testing.T, cs *CloudStore, admin HumanUser) {
+				t.Helper()
+				for _, suffix := range []string{"one", "two"} {
+					if _, err := cs.CreatePrincipalToken(context.Background(), CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_" + suffix, TokenHash: "hmac-sha256:v1:" + suffix, Name: suffix, CreatedByPrincipalID: admin.PrincipalID}); err != nil {
+						t.Fatalf("CreatePrincipalToken %s setup: %v", suffix, err)
+					}
+				}
+			},
+			params:         RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected", TokenHash: "hmac-sha256:v1:rejected", RevokeExisting: true},
+			wantErr:        ErrStrandedAdminRecoveryIneligible.Error(),
+			wantTokenCount: 2,
+		},
+		{
+			name:    "empty token prefix",
+			params:  RecoverStrandedAdminTokenParams{TokenHash: "hmac-sha256:v1:rejected"},
+			wantErr: "cloudstore: token prefix is required",
+		},
+		{
+			name:    "empty token hash",
+			params:  RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected"},
+			wantErr: "cloudstore: token hash is required",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := openIsolatedCloudStore(t)
+			admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "recovery-target", DisplayName: "Recovery Target"})
+			if err != nil {
+				t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+			}
+			if tt.setup != nil {
+				tt.setup(t, cs, admin)
+			}
+
+			params := tt.params
+			if params.TokenPrefix == "" && params.TokenHash == "" {
+				params = RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected", TokenHash: "hmac-sha256:v1:rejected"}
+			}
+			_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, params, AuthAuditEvent{ActorSource: "bootstrap_cli", Action: "bootstrap.cli", Outcome: "success", Metadata: map[string]any{"recovered": true}})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("expected recovery rejection containing %q, got %v", tt.wantErr, err)
+			}
+			tokens, err := cs.ListPrincipalTokens(ctx, admin.PrincipalID)
+			if err != nil {
+				t.Fatalf("ListPrincipalTokens after rejected recovery: %v", err)
+			}
+			if len(tokens) != tt.wantTokenCount {
+				t.Fatalf("rejected recovery must not change token rows, got %+v want %d tokens", tokens, tt.wantTokenCount)
+			}
+			events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+			if err != nil {
+				t.Fatalf("ListAuthAuditEvents: %v", err)
+			}
+			if len(events) != 0 {
+				t.Fatalf("ineligible recovery must not write an audit event, got %+v", events)
+			}
+		})
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditRejectsTokenOwnedByNonAdmin(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+	admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "recovery-target", DisplayName: "Recovery Target"})
+	if err != nil {
+		t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+	}
+	other, err := cs.CreatePrincipal(ctx, CreatePrincipalParams{Kind: PrincipalKindServiceAccount, DisplayName: "Recovery Member", Role: PrincipalRoleMember})
+	if err != nil {
+		t.Fatalf("CreatePrincipal non-admin token owner: %v", err)
+	}
+	existing, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: other.ID, TokenPrefix: "egc_live_other", TokenHash: "hmac-sha256:v1:other", Name: "other", CreatedByPrincipalID: admin.PrincipalID})
+	if err != nil {
+		t.Fatalf("CreatePrincipalToken non-admin token owner: %v", err)
+	}
+
+	_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_rejected", TokenHash: "hmac-sha256:v1:rejected"}, AuthAuditEvent{ActorSource: "bootstrap_cli", Action: "bootstrap.cli", Outcome: "success", Metadata: map[string]any{"recovered": true}})
+	if !errors.Is(err, ErrStrandedAdminRecoveryIneligible) {
+		t.Fatalf("expected ErrStrandedAdminRecoveryIneligible, got %v", err)
+	}
+	targetTokens, err := cs.ListPrincipalTokens(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListPrincipalTokens recovery target: %v", err)
+	}
+	if len(targetTokens) != 0 {
+		t.Fatalf("ineligible recovery must not create a target token, got %+v", targetTokens)
+	}
+	otherTokens, err := cs.ListPrincipalTokens(ctx, other.ID)
+	if err != nil {
+		t.Fatalf("ListPrincipalTokens non-admin token owner: %v", err)
+	}
+	if len(otherTokens) != 1 || otherTokens[0].ID != existing.ID || otherTokens[0].PrincipalID != other.ID || otherTokens[0].TokenPrefix != existing.TokenPrefix || otherTokens[0].Name != existing.Name || otherTokens[0].CreatedByPrincipalID != admin.PrincipalID || otherTokens[0].RevokedAt != nil {
+		t.Fatalf("ineligible recovery must preserve the non-admin token, got %+v want %+v", otherTokens, existing)
+	}
+	events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListAuthAuditEvents: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("ineligible recovery must not write an audit event, got %+v", events)
+	}
+}
+
+func TestRecoverStrandedAdminTokenWithAuditRollsBackTokenWhenAuditFails(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+	admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "audit-recovery", DisplayName: "Audit Recovery"})
+	if err != nil {
+		t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+	}
+	if _, err := cs.CreateProjectGrant(ctx, CreateProjectGrantParams{PrincipalID: admin.PrincipalID, Project: "preserved-project", GrantedByPrincipalID: admin.PrincipalID}); err != nil {
+		t.Fatalf("CreateProjectGrant: %v", err)
+	}
+	orphaned, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_audit-orphaned", TokenHash: "hmac-sha256:v1:audit-orphaned", Name: "bootstrap", CreatedByPrincipalID: admin.PrincipalID})
+	if err != nil {
+		t.Fatalf("CreatePrincipalToken orphaned: %v", err)
+	}
+
+	_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_audit", TokenHash: "hmac-sha256:v1:audit", RevokeExisting: true}, AuthAuditEvent{ActorSource: "bootstrap_cli", Action: "bootstrap.cli", Outcome: "success", Metadata: map[string]any{"raw_token": "must-not-persist"}})
+	if !errors.Is(err, ErrSensitiveAuditMetadata) {
+		t.Fatalf("expected sensitive audit metadata error, got %v", err)
+	}
+	tokens, err := cs.ListPrincipalTokens(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListPrincipalTokens: %v", err)
+	}
+	if len(tokens) != 1 || tokens[0].ID != orphaned.ID || tokens[0].RevokedAt != nil {
+		t.Fatalf("failed recovery audit must roll back the replacement and orphan revocation, got %+v", tokens)
+	}
+	grants, err := cs.ListProjectGrants(ctx, admin.PrincipalID)
+	if err != nil {
+		t.Fatalf("ListProjectGrants: %v", err)
+	}
+	assertProjects(t, grants, []string{"preserved-project"})
+}
+
+func TestPrincipalTokenIssuanceSerializesWithStrandedRecoveryEligibility(t *testing.T) {
+	cases := []struct {
+		name  string
+		issue func(context.Context, *CloudStore, HumanUser) error
+	}{
+		{
+			name: "without audit",
+			issue: func(ctx context.Context, cs *CloudStore, admin HumanUser) error {
+				_, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_normal", TokenHash: "hmac-sha256:v1:normal", Name: "normal", CreatedByPrincipalID: admin.PrincipalID})
+				return err
+			},
+		},
+		{
+			name: "with audit",
+			issue: func(ctx context.Context, cs *CloudStore, admin HumanUser) error {
+				_, err := cs.CreatePrincipalTokenWithAudit(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_audited", TokenHash: "hmac-sha256:v1:audited", Name: "audited", CreatedByPrincipalID: admin.PrincipalID}, AuthAuditEvent{ActorPrincipalID: admin.PrincipalID, ActorSource: "managed", TargetPrincipalID: admin.PrincipalID, Action: "token.create", Outcome: "success", Metadata: map[string]any{"token_prefix": "egc_live_audited"}})
+				return err
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := openIsolatedCloudStore(t)
+			admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "serialized-recovery", DisplayName: "Serialized Recovery"})
+			if err != nil {
+				t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+			}
+
+			blocker, err := cs.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin advisory-lock blocker: %v", err)
+			}
+			defer func() { _ = blocker.Rollback() }()
+			if _, err := blocker.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_active_admin_guard'))`); err != nil {
+				t.Fatalf("acquire advisory-lock blocker: %v", err)
+			}
+
+			issueErrs := make(chan error, 1)
+			go func() { issueErrs <- tt.issue(ctx, cs, admin) }()
+			waitForActiveAdminGuardWaiter(t, cs.db)
+
+			if err := blocker.Commit(); err != nil {
+				t.Fatalf("release advisory-lock blocker: %v", err)
+			}
+			if err := <-issueErrs; err != nil {
+				t.Fatalf("normal token issuance after lock release: %v", err)
+			}
+
+			_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_recovery-race", TokenHash: "hmac-sha256:v1:recovery-race"}, AuthAuditEvent{ActorSource: "bootstrap_cli", Action: "bootstrap.cli", Outcome: "success", Metadata: map[string]any{"recovered": true}})
+			if !errors.Is(err, ErrStrandedAdminRecoveryIneligible) {
+				t.Fatalf("recovery must see the serialized normal issuance and refuse, got %v", err)
+			}
+		})
+	}
+}
+
+func TestHumanCreationSerializesWithStrandedRecoveryEligibility(t *testing.T) {
+	cases := []struct {
+		name       string
+		role       string
+		serialized bool
+	}{
+		{name: "admin creation waits for recovery eligibility", role: PrincipalRoleAdmin, serialized: true},
+		{name: "member creation does not wait for recovery eligibility", role: PrincipalRoleMember},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := openIsolatedCloudStore(t)
+			if _, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "recovery-target", DisplayName: "Recovery Target"}); err != nil {
+				t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+			}
+
+			recovery, err := cs.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin recovery eligibility tx: %v", err)
+			}
+			defer func() { _ = recovery.Rollback() }()
+			if _, err := lockedEnabledHumanAdminIDsTx(ctx, recovery); err != nil {
+				t.Fatalf("lock recovery admin rows: %v", err)
+			}
+			if _, err := recovery.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_active_admin_guard'))`); err != nil {
+				t.Fatalf("acquire recovery eligibility guard: %v", err)
+			}
+			adminIDs, err := lockedEnabledHumanAdminIDsTx(ctx, recovery)
+			if err != nil {
+				t.Fatalf("final recovery eligibility read: %v", err)
+			}
+			if len(adminIDs) != 1 {
+				t.Fatalf("expected one admin at final recovery eligibility read, got %d", len(adminIDs))
+			}
+
+			created := make(chan error, 1)
+			go func() {
+				_, err := cs.CreateHumanUser(ctx, CreateHumanUserParams{Username: "concurrent-" + tt.role, DisplayName: "Concurrent " + tt.role, Role: tt.role})
+				created <- err
+			}()
+			if tt.serialized {
+				waitForActiveAdminGuardWaiter(t, cs.db)
+				select {
+				case err := <-created:
+					t.Fatalf("admin creation committed while recovery held final eligibility guard: %v", err)
+				default:
+				}
+			} else {
+				select {
+				case err := <-created:
+					if err != nil {
+						t.Fatalf("member creation while recovery held guard: %v", err)
+					}
+				case <-time.After(lockOrderOperationTimeout):
+					t.Fatal("member creation was unnecessarily serialized by recovery eligibility guard")
+				}
+			}
+
+			if err := recovery.Commit(); err != nil {
+				t.Fatalf("release recovery eligibility guard: %v", err)
+			}
+			if tt.serialized {
+				if err := <-created; err != nil {
+					t.Fatalf("admin creation after recovery guard release: %v", err)
+				}
+			}
+			_, err = cs.RecoverStrandedAdminTokenWithAudit(ctx, RecoverStrandedAdminTokenParams{TokenPrefix: "egc_live_recovery-race-" + tt.role, TokenHash: "hmac-sha256:v1:recovery-race-" + tt.role}, AuthAuditEvent{ActorSource: "bootstrap_cli", Action: "bootstrap.cli", Outcome: "success", Metadata: map[string]any{"recovered": true}})
+			if tt.serialized && !errors.Is(err, ErrStrandedAdminRecoveryIneligible) {
+				t.Fatalf("recovery must see the serialized admin creation and refuse, got %v", err)
+			}
+			if !tt.serialized && err != nil {
+				t.Fatalf("recovery must remain eligible after concurrent member creation, got %v", err)
+			}
+		})
+	}
+}
+
+func TestTokenIssuanceAndLastAdminGuardLockTargetBeforeAdvisoryGuard(t *testing.T) {
+	cases := []struct {
+		name  string
+		issue func(context.Context, *CloudStore, HumanUser) error
+	}{
+		{
+			name: "without audit",
+			issue: func(ctx context.Context, cs *CloudStore, admin HumanUser) error {
+				_, err := cs.CreatePrincipalToken(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_lock-order", TokenHash: "hmac-sha256:v1:lock-order", Name: "lock-order", CreatedByPrincipalID: admin.PrincipalID})
+				return err
+			},
+		},
+		{
+			name: "with audit",
+			issue: func(ctx context.Context, cs *CloudStore, admin HumanUser) error {
+				_, err := cs.CreatePrincipalTokenWithAudit(ctx, CreatePrincipalTokenParams{PrincipalID: admin.PrincipalID, TokenPrefix: "egc_live_lock-order-audit", TokenHash: "hmac-sha256:v1:lock-order-audit", Name: "lock-order-audit", CreatedByPrincipalID: admin.PrincipalID}, AuthAuditEvent{ActorPrincipalID: admin.PrincipalID, ActorSource: "managed", TargetPrincipalID: admin.PrincipalID, Action: "token.create", Outcome: "success", Metadata: map[string]any{"token_prefix": "egc_live_lock-order-audit"}})
+				return err
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := openIsolatedCloudStore(t)
+			admin, err := cs.CreateFirstAdminHumanUser(ctx, CreateHumanUserParams{Username: "lock-order-admin", DisplayName: "Lock Order Admin"})
+			if err != nil {
+				t.Fatalf("CreateFirstAdminHumanUser: %v", err)
+			}
+
+			blocker, err := cs.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatalf("begin principal-row blocker: %v", err)
+			}
+			defer func() { _ = blocker.Rollback() }()
+			var lockedPrincipalID string
+			if err := blocker.QueryRowContext(ctx, `SELECT id::text FROM cloud_principals WHERE id = $1 FOR UPDATE`, admin.PrincipalID).Scan(&lockedPrincipalID); err != nil {
+				t.Fatalf("acquire principal-row blocker: %v", err)
+			}
+
+			operationCtx, cancel := context.WithTimeout(ctx, lockOrderOperationTimeout)
+			defer cancel()
+			errs := make(chan error, 2)
+			go func() { errs <- tt.issue(operationCtx, cs, admin) }()
+			go func() {
+				errs <- cs.UpdatePrincipal(operationCtx, admin.PrincipalID, UpdatePrincipalParams{Role: PrincipalRoleAdmin, Enabled: true})
+			}()
+			waitForDatabaseLockWaiters(t, cs.db, 2)
+			assertNoActiveAdminGuardHeld(t, cs.db)
+
+			if err := blocker.Commit(); err != nil {
+				t.Fatalf("release principal-row blocker: %v", err)
+			}
+			for range 2 {
+				select {
+				case err := <-errs:
+					if err != nil {
+						t.Fatalf("concurrent operation must complete without a lock-order error: %v", err)
+					}
+				case <-time.After(lockOrderOperationTimeout):
+					t.Fatal("concurrent token issuance and admin update did not complete after the principal-row blocker released")
+				}
+			}
+		})
+	}
+}
+
+const (
+	lockOrderOperationTimeout = 5 * time.Second
+	activeAdminGuardLockWhere = `
+		locktype = 'advisory'
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND classid::bigint = ((hashtext('engram_cloud_active_admin_guard')::bigint >> 32) & 4294967295)
+		AND objid::bigint = (hashtext('engram_cloud_active_admin_guard')::bigint & 4294967295)
+		AND objsubid = 1`
+)
+
+func waitForActiveAdminGuardWaiter(t *testing.T, db *sql.DB) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiters int
+		if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_locks WHERE `+activeAdminGuardLockWhere+` AND granted = FALSE`).Scan(&waiters); err != nil {
+			t.Fatalf("count active-admin guard waiters: %v", err)
+		}
+		if waiters > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("normal token issuance did not wait for engram_cloud_active_admin_guard")
+}
+
+func waitForDatabaseLockWaiters(t *testing.T, db *sql.DB, wantAtLeast int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiters int
+		if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiters); err != nil {
+			t.Fatalf("count database lock waiters: %v", err)
+		}
+		if waiters >= wantAtLeast {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected at least %d database lock waiters", wantAtLeast)
+}
+
+func assertNoActiveAdminGuardHeld(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var held int
+	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_locks WHERE `+activeAdminGuardLockWhere+` AND granted = TRUE`).Scan(&held); err != nil {
+		t.Fatalf("count held advisory locks: %v", err)
+	}
+	if held != 0 {
+		t.Fatalf("token issuance and last-admin guard must wait on the principal row before acquiring the advisory guard, found %d held advisory locks", held)
+	}
+}
+
+func TestActiveAdminGuardLockQueriesIgnoreUnrelatedAdvisoryLocks(t *testing.T) {
+	ctx := context.Background()
+	cs := openIsolatedCloudStore(t)
+	tx, err := cs.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin unrelated advisory-lock tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(42::bigint)`); err != nil {
+		t.Fatalf("acquire unrelated advisory lock: %v", err)
+	}
+	assertNoActiveAdminGuardHeld(t, cs.db)
 }
 
 // TestFindPrincipalTokenByHashResolvesActiveTokenAndRejectsUnknownOrRevoked
@@ -535,6 +1298,31 @@ func TestCloudstoreIdentityPureHelpers(t *testing.T) {
 	}
 	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"events": []map[string]any{{"raw_token": "secret"}}}); !errors.Is(err, ErrSensitiveAuditMetadata) {
 		t.Fatalf("typed nested slice sensitive audit metadata must be rejected, got %v", err)
+	}
+	// Regression: the bootstrap completion audit metadata (created by
+	// cloudBootstrapCompletionMetadata) carries the boolean flag "issued_token".
+	// It is not a secret and must be accepted, otherwise
+	// `engram cloud bootstrap admin --issue-token` fails atomically and no admin
+	// token is ever minted.
+	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"issued_token": true, "username": "admin", "created_admin": true}); err != nil {
+		t.Fatalf("bootstrap completion metadata must be accepted, got %v", err)
+	}
+	// issued_token is false for grant-only bootstraps (no --issue-token); both
+	// boolean values must be accepted.
+	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"issued_token": false}); err != nil {
+		t.Fatalf("false issued_token must be accepted, got %v", err)
+	}
+	// issued_token is exempt ONLY as a boolean flag. A non-boolean value (e.g. a
+	// string that could carry secret material) must NOT bypass the filter, at
+	// the top level or nested.
+	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"issued_token": "egc_live_would_be_leaked"}); !errors.Is(err, ErrSensitiveAuditMetadata) {
+		t.Fatalf("non-boolean issued_token must be rejected, got %v", err)
+	}
+	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"outer": map[string]any{"issued_token": "egc_live_would_be_leaked"}}); !errors.Is(err, ErrSensitiveAuditMetadata) {
+		t.Fatalf("nested non-boolean issued_token must be rejected, got %v", err)
+	}
+	if err := rejectSensitiveAuthAuditMetadata(map[string]any{"outer": map[string]any{"issued_token": true}}); err != nil {
+		t.Fatalf("nested boolean issued_token must be accepted, got %v", err)
 	}
 }
 

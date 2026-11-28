@@ -104,6 +104,79 @@ func migrationFixtureRows() []legacyObsRow {
 	}
 }
 
+func TestMigrateNormalizesBlobProjectsAndPreservesFTS(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.CreateSession("s-blob-project", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	project := "engram"
+	content := "Blob project remains searchable"
+	if _, err := s.db.Exec(`INSERT INTO observations (sync_id, session_id, type, title, content, project, scope) VALUES (?, ?, ?, ?, ?, CAST(? AS BLOB), ?)`, "obs-blob-project", "s-blob-project", "bugfix", "Normalize blob project", content, project, "project"); err != nil {
+		t.Fatalf("insert blob observation: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO observations (sync_id, session_id, type, title, content, project, scope) VALUES
+			('blob-empty', 's-blob-project', 'note', 'Empty blob', 'fixture', X'', 'project'),
+			('blob-binary', 's-blob-project', 'note', 'Binary blob', 'fixture', X'00FF', 'project'),
+			('text-empty', 's-blob-project', 'note', 'Empty text', 'fixture', '', 'project'),
+			('text-other', 's-blob-project', 'note', 'Other text', 'fixture', 'other', 'project'),
+			('null-project', 's-blob-project', 'note', 'NULL project', 'fixture', NULL, 'project');
+		CREATE TABLE project_repair_events (sync_id TEXT);
+		CREATE TRIGGER audit_project_repair AFTER UPDATE OF project ON observations
+		BEGIN INSERT INTO project_repair_events VALUES (old.sync_id); END;
+	`); err != nil {
+		t.Fatalf("seed project storage edge cases: %v", err)
+	}
+
+	if err := s.migrate(); err != nil {
+		t.Fatalf("migrate blob project: %v", err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatalf("repeat migration: %v", err)
+	}
+
+	var storageClass, repairedProject, repairedContent string
+	if err := s.db.QueryRow(`SELECT typeof(project), project, content FROM observations WHERE sync_id = ?`, "obs-blob-project").Scan(&storageClass, &repairedProject, &repairedContent); err != nil {
+		t.Fatalf("read repaired observation: %v", err)
+	}
+	if storageClass != "text" || repairedProject != project || repairedContent != content {
+		t.Fatalf("repaired row = (%q, %q, %q), want (text, %q, %q)", storageClass, repairedProject, repairedContent, project, content)
+	}
+	for _, row := range []struct{ id, storage, bytes string }{
+		{"blob-empty", "text", ""},
+		{"blob-binary", "text", "00FF"},
+		{"text-empty", "text", ""},
+		{"text-other", "text", "6F74686572"},
+		{"null-project", "null", ""},
+	} {
+		var storage, bytes string
+		if err := s.db.QueryRow(`SELECT typeof(project), hex(project) FROM observations WHERE sync_id = ?`, row.id).Scan(&storage, &bytes); err != nil {
+			t.Fatalf("read project %s: %v", row.id, err)
+		}
+		if storage != row.storage || bytes != row.bytes {
+			t.Errorf("project %s = (%s, %s), want (%s, %s)", row.id, storage, bytes, row.storage, row.bytes)
+		}
+	}
+	var updates string
+	if err := s.db.QueryRow(`SELECT group_concat(sync_id, ',') FROM (SELECT sync_id FROM project_repair_events ORDER BY sync_id)`).Scan(&updates); err != nil {
+		t.Fatalf("read project repair events: %v", err)
+	}
+	if want := "blob-binary,blob-empty,obs-blob-project"; updates != want {
+		t.Fatalf("project repair events = %q, want %q", updates, want)
+	}
+	observations, err := s.RecentObservations(project, "project", 10)
+	if err != nil || len(observations) != 1 {
+		t.Fatalf("project filter after repair = %d observations, %v; want 1 and nil", len(observations), err)
+	}
+	var ftsCount int
+	if err := s.db.QueryRow(`SELECT count(*) FROM observations_fts WHERE observations_fts MATCH ?`, "searchable").Scan(&ftsCount); err != nil {
+		t.Fatalf("query repaired FTS row: %v", err)
+	}
+	if ftsCount != 1 {
+		t.Fatalf("FTS matches = %d, want 1", ftsCount)
+	}
+}
+
 // legacyRelationRow holds the columns needed to seed memory_relations in the
 // post-Phase-1 schema. Used by Phase 2 migration tests.
 type legacyRelationRow struct {
@@ -350,11 +423,14 @@ func TestMigrate_Idempotent(t *testing.T) {
 	}
 
 	// Assert new columns still present and queryable.
-	_, err = s2.db.Query(
+	rows, err := s2.db.Query(
 		`SELECT review_after, expires_at FROM observations LIMIT 1`,
 	)
 	if err != nil {
 		t.Fatalf("new columns missing after second migrate: %v (expected red)", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close column query: %v", err)
 	}
 }
 
@@ -428,7 +504,7 @@ func TestMigrate_DoesNotTouchFTS5OrSyncMutations(t *testing.T) {
 		t.Fatalf("smRows.Err: %v", err)
 	}
 
-	requiredSMCols := []string{"seq", "target_key", "entity", "entity_key", "op", "payload", "source", "project", "occurred_at", "acked_at"}
+	requiredSMCols := []string{"seq", "target_key", "entity", "entity_key", "op", "payload", "source", "project", "occurred_at", "acked_at", "disposition", "disposition_reason", "disposition_evidence", "disposition_at"}
 	colSet := make(map[string]bool, len(smCols))
 	for _, c := range smCols {
 		colSet[c] = true
@@ -599,6 +675,27 @@ func TestMigrate_PostPhase1_AddsSyncApplyDeferred(t *testing.T) {
 	// The design specifies idx_sad_status_seen on (apply_status, first_seen_at).
 	if !gotIndexes["idx_sad_status_seen"] {
 		t.Errorf("index idx_sad_status_seen not found on sync_apply_deferred (expected RED until Phase B); got: %v", gotIndexes)
+	}
+}
+
+func TestMigrate_ExtendsExistingDeferredRows(t *testing.T) {
+	s := newTestStoreWithLegacySchemaPostP1(t, nil, nil)
+	if _, err := s.DB().Exec(`DROP TABLE sync_apply_deferred;
+		CREATE TABLE sync_apply_deferred (
+			sync_id TEXT PRIMARY KEY, entity TEXT NOT NULL, payload TEXT NOT NULL,
+			apply_status TEXT NOT NULL DEFAULT 'deferred', retry_count INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT, last_attempted_at TEXT, first_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+		INSERT INTO sync_apply_deferred (sync_id, entity, payload) VALUES ('legacy-deferred', 'relation', '{}')`); err != nil {
+		t.Fatalf("seed legacy deferred table: %v", err)
+	}
+	// Re-running migration is idempotent and must preserve pre-extension rows.
+	if err := s.migrate(); err != nil {
+		t.Fatalf("migrate existing deferred table: %v", err)
+	}
+	row, err := s.GetDeferred("legacy-deferred")
+	if err != nil || row.TargetKey != "" || row.RemoteSeq != 0 || row.ReasonCode != "" {
+		t.Fatalf("legacy deferred row=%+v, err=%v", row, err)
 	}
 }
 
@@ -819,5 +916,156 @@ func TestMigrate_AddsIdxMemrelStatusCreated(t *testing.T) {
 	}
 	if pendingCount != 2 {
 		t.Errorf("pending relations count = %d, want 2 (seeded rows with judgment_status='pending')", pendingCount)
+	}
+}
+
+func TestMigrateAddsSessionsProjectIndex(t *testing.T) {
+	s := newTestStore(t)
+	var name string
+	if err := s.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_sessions_project'`).Scan(&name); err != nil {
+		t.Fatalf("sessions project index: %v", err)
+	}
+	if name != "idx_sessions_project" {
+		t.Fatalf("sessions project index = %q", name)
+	}
+}
+
+func TestMigrate_LegacyDeferredRowsRemainAdministrativeOnly(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "engram.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	if _, err := raw.Exec(legacyDDLPostMemoryConflictAudit); err != nil {
+		raw.Close()
+		t.Fatalf("apply legacy DDL: %v", err)
+	}
+	if _, err := raw.Exec(`
+		INSERT INTO sync_apply_deferred (sync_id, entity, payload, retry_count, apply_status)
+		VALUES ('legacy-deferred', 'relation', '{}', 4, 'deferred')
+	`); err != nil {
+		raw.Close()
+		t.Fatalf("seed legacy deferred row: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close legacy database: %v", err)
+	}
+
+	cfg := mustDefaultConfig(t)
+	cfg.DataDir = dir
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	assertDeferredScope(t, s, "legacy-deferred", "", "", "legacy_unscoped")
+	result, err := s.ReplayDeferredForScope("cloud:project-b", "project-b")
+	if err != nil {
+		t.Fatalf("scoped replay: %v", err)
+	}
+	if result.Retried != 0 {
+		t.Fatalf("scoped replay retried legacy row: %+v", result)
+	}
+	status, retries := getDeferredRow(t, s, "legacy-deferred")
+	if status != "deferred" || retries != 4 {
+		t.Fatalf("legacy row changed by scoped replay: status=%q retries=%d", status, retries)
+	}
+	deferred, dead, err := s.CountDeferredAndDead()
+	if err != nil || deferred != 1 || dead != 0 {
+		t.Fatalf("global administrative visibility = deferred=%d dead=%d err=%v", deferred, dead, err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatalf("second migration must be idempotent: %v", err)
+	}
+}
+
+func TestMigrateSyncDeleteTombstonesRepeatOpenSafe(t *testing.T) {
+	dir := t.TempDir()
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "engram.db"))
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	if _, err := raw.Exec(legacyDDLPostMemoryConflictAudit); err != nil {
+		_ = raw.Close()
+		t.Fatalf("apply legacy DDL: %v", err)
+	}
+	if _, err := raw.Exec(`
+		CREATE TABLE sync_delete_tombstones (
+			entity TEXT NOT NULL, entity_key TEXT NOT NULL, session_id TEXT,
+			project TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+			hard_delete BOOLEAN NOT NULL DEFAULT 1, active BOOLEAN NOT NULL DEFAULT 1,
+			last_mutation_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (entity, entity_key)
+		);
+		INSERT INTO sync_delete_tombstones (entity, entity_key, project, last_mutation_seq)
+		VALUES ('observation', 'migration-floor', 'legacy', 42);
+	`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed legacy tombstone: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close legacy database: %v", err)
+	}
+	cfg := mustDefaultConfig(t)
+	cfg.DataDir = dir
+	first, err := New(cfg)
+	if err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	var defaultFloor sql.NullInt64
+	if err := first.db.QueryRow(`SELECT last_remote_mutation_seq FROM sync_delete_tombstones WHERE entity_key = ?`, "migration-floor").Scan(&defaultFloor); err != nil || defaultFloor.Valid {
+		t.Fatalf("legacy default floor = %+v, want NULL (err=%v)", defaultFloor, err)
+	}
+	var auxiliaryTables int
+	if err := first.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sync_delete_tombstone_remote_floors'`).Scan(&auxiliaryTables); err != nil || auxiliaryTables != 1 {
+		t.Fatalf("auxiliary table count = %d, want 1 (err=%v)", auxiliaryTables, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first store: %v", err)
+	}
+	second, err := New(cfg)
+	if err != nil {
+		t.Fatalf("repeat open: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	var active, floor int
+	if err := second.db.QueryRow(`SELECT active, last_mutation_seq FROM sync_delete_tombstones WHERE entity_key = ?`, "migration-floor").Scan(&active, &floor); err != nil || active != 1 || floor != 42 {
+		t.Fatalf("tombstone data after repeat open = active=%d floor=%d err=%v", active, floor, err)
+	}
+}
+
+func TestMigrate_AddsNullableLastSuccessAtWithoutBackfill(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "engram.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	if _, err := raw.Exec(legacyDDLPostMemoryConflictAudit); err != nil {
+		_ = raw.Close()
+		t.Fatalf("apply legacy DDL: %v", err)
+	}
+	if _, err := raw.Exec(`UPDATE sync_state SET updated_at = '2026-08-30T10:00:00Z' WHERE target_key = 'cloud'`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed legacy state: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close legacy database: %v", err)
+	}
+
+	cfg := mustDefaultConfig(t)
+	cfg.DataDir = dir
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	state, err := s.GetSyncState(DefaultSyncTargetKey)
+	if err != nil {
+		t.Fatalf("get migrated state: %v", err)
+	}
+	if state.LastSuccessAt != nil {
+		t.Fatalf("legacy last success = %q, want NULL", *state.LastSuccessAt)
 	}
 }
