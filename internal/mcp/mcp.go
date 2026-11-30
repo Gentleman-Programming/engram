@@ -2906,9 +2906,15 @@ func handleCompare(s *store.Store, _ *SessionActivity) server.ToolHandlerFunc {
 		if errA != nil {
 			return mcp.NewToolResultError(errA.Error()), nil
 		}
+		if idA == 0 {
+			return mcp.NewToolResultError("memory_id_a is required (integer observation id)"), nil
+		}
 		idB, errB := int64Arg(req, "memory_id_b", 0)
 		if errB != nil {
 			return mcp.NewToolResultError(errB.Error()), nil
+		}
+		if idB == 0 {
+			return mcp.NewToolResultError("memory_id_b is required (integer observation id)"), nil
 		}
 
 		// --- required string fields ---
