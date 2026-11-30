@@ -345,28 +345,57 @@ func cmdCloudRepair(cfg store.Config) {
 // enrolled are left for CleanupForeignSyncTargets to retarget. Run --dry-run
 // first: --apply is final for the affected backlog.
 func cmdCloudRepairDropUnenrolled(cfg store.Config, args []string) {
-	usage := "usage: engram cloud repair drop-unenrolled-mutations [--project <name>] (--dry-run|--apply)"
+	usage := "usage: engram cloud repair drop-unenrolled-mutations [--project <name>|--project=<name>] (--dry-run|--apply)"
 	project := ""
 	mode := ""
 	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
-		case args[i] == "--project":
+		case arg == "--help" || arg == "-h" || arg == "help":
+			fmt.Println(usage)
+			fmt.Println("Pending mutations attributed to foreign (unenrolled) sync targets move to the")
+			fmt.Println("reserved cloud inbox target acknowledged as discarded; journal rows are never")
+			fmt.Println("deleted. Unknown arguments are rejected.")
+			return
+		case arg == "--project":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, usage)
 				fmt.Fprintln(os.Stderr, "error: --project requires a value")
 				exitFunc(1)
 				return
 			}
-			normalized, warning := store.NormalizeProject(args[i+1])
+			i++
+			normalized, warning := store.NormalizeProject(args[i])
 			if warning != "" {
 				fmt.Fprintln(os.Stderr, warning)
 			}
 			project = strings.TrimSpace(normalized)
-			i++
-		case args[i] == "--dry-run":
-			mode = "dry-run"
-		case args[i] == "--apply":
-			mode = "apply"
+		case strings.HasPrefix(arg, "--project="):
+			value := strings.TrimPrefix(arg, "--project=")
+			if strings.TrimSpace(value) == "" {
+				fmt.Fprintln(os.Stderr, usage)
+				fmt.Fprintln(os.Stderr, "error: --project requires a value")
+				exitFunc(1)
+				return
+			}
+			normalized, warning := store.NormalizeProject(value)
+			if warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
+			}
+			project = strings.TrimSpace(normalized)
+		case arg == "--dry-run", arg == "--apply":
+			if mode != "" {
+				fmt.Fprintln(os.Stderr, usage)
+				fmt.Fprintf(os.Stderr, "error: duplicate mode %q (exactly one of --dry-run or --apply is required)\n", arg)
+				exitFunc(1)
+				return
+			}
+			mode = strings.TrimPrefix(arg, "--")
+		default:
+			fmt.Fprintln(os.Stderr, usage)
+			fmt.Fprintf(os.Stderr, "error: unknown argument %q\n", arg)
+			exitFunc(1)
+			return
 		}
 	}
 	if mode == "" {
