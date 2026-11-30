@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -202,6 +203,10 @@ func TestHandleReviewMarkReviewedRejectsFractionalID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed observation: %v", err)
 	}
+	before, err := s.GetObservation(id)
+	if err != nil {
+		t.Fatalf("get observation before: %v", err)
+	}
 
 	args := map[string]any{"observation_id": float64(id) + 0.9, "action": "mark_reviewed"}
 	res, err := handleReview(s, MCPConfig{})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: args}})
@@ -210,5 +215,12 @@ func TestHandleReviewMarkReviewedRejectsFractionalID(t *testing.T) {
 	}
 	if res == nil || !res.IsError || !strings.Contains(textOf(res), "observation_id must be an integer") {
 		t.Fatalf("fractional observation_id must be a tool error naming the key, got %+v", res)
+	}
+	after, err := s.GetObservation(id)
+	if err != nil {
+		t.Fatalf("get observation after: %v", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("rejected review must not mutate observation #%d: before=%+v after=%+v", id, before, after)
 	}
 }
