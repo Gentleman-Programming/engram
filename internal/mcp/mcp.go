@@ -1552,12 +1552,14 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 
 func handlePin(s *store.Store, pinned bool) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id := int64(intArg(req, "id", 0))
+		id, err := int64Arg(req, "id", 0)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
-		var err error
 		if pinned {
 			err = s.PinObservation(id)
 		} else {
@@ -1858,7 +1860,10 @@ func handleUpdate(s *store.Store, _ MCPConfig) server.ToolHandlerFunc {
 		if _, err := store.ValidateExpectedProject(expected); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		id := int64(intArg(req, "id", 0))
+		id, err := int64Arg(req, "id", 0)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
@@ -1980,9 +1985,15 @@ func handleReview(s *store.Store, cfg MCPConfig, activities ...*SessionActivity)
 			return respondWithProject(detRes, b.String(), map[string]any{"observations": structured}), nil
 
 		case "mark_reviewed":
-			id := int64(intArg(req, "observation_id", 0))
+			id, err := int64Arg(req, "observation_id", 0)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			if id == 0 {
-				id = int64(intArg(req, "id", 0))
+				id, err = int64Arg(req, "id", 0)
+				if err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
 			}
 			if id == 0 {
 				return mcp.NewToolResultError("observation_id is required for mark_reviewed"), nil
@@ -2025,7 +2036,10 @@ func handleDelete(s *store.Store) server.ToolHandlerFunc {
 		if _, err := store.ValidateExpectedProject(expected); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		id := int64(intArg(req, "id", 0))
+		id, err := int64Arg(req, "id", 0)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
@@ -2385,7 +2399,10 @@ func handleTimeline(s *store.Store, cfg MCPConfig, activities ...*SessionActivit
 		activity = activities[0]
 	}
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		observationID := int64(intArg(req, "observation_id", 0))
+		observationID, err := int64Arg(req, "observation_id", 0)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if observationID == 0 {
 			return mcp.NewToolResultError("observation_id is required"), nil
 		}
@@ -2453,7 +2470,10 @@ func handleTimeline(s *store.Store, cfg MCPConfig, activities ...*SessionActivit
 func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionActivity) server.ToolHandlerFunc {
 	activity := recoveryActivity(activities)
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id := int64(intArg(req, "id", 0))
+		id, err := int64Arg(req, "id", 0)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
@@ -2876,16 +2896,20 @@ func handleJudge(s *store.Store, activity *SessionActivity) server.ToolHandlerFu
 func handleCompare(s *store.Store, _ *SessionActivity) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// --- required numeric IDs ---
-		rawA, okA := req.GetArguments()["memory_id_a"].(float64)
-		rawB, okB := req.GetArguments()["memory_id_b"].(float64)
-		if !okA {
+		if _, ok := req.GetArguments()["memory_id_a"]; !ok {
 			return mcp.NewToolResultError("memory_id_a is required (integer observation id)"), nil
 		}
-		if !okB {
+		if _, ok := req.GetArguments()["memory_id_b"]; !ok {
 			return mcp.NewToolResultError("memory_id_b is required (integer observation id)"), nil
 		}
-		idA := int64(rawA)
-		idB := int64(rawB)
+		idA, errA := int64Arg(req, "memory_id_a", 0)
+		if errA != nil {
+			return mcp.NewToolResultError(errA.Error()), nil
+		}
+		idB, errB := int64Arg(req, "memory_id_b", 0)
+		if errB != nil {
+			return mcp.NewToolResultError(errB.Error()), nil
+		}
 
 		// --- required string fields ---
 		relation, _ := req.GetArguments()["relation"].(string)
@@ -4025,6 +4049,23 @@ func historyCursorArg(req mcp.CallToolRequest) (int64, error) {
 	f, ok := raw.(float64)
 	if !ok || f < 0 || math.Trunc(f) != f || f >= 0x1p63 {
 		return 0, fmt.Errorf("history_cursor must be a non-negative integer")
+	}
+	return int64(f), nil
+}
+
+// int64Arg reads a numeric observation ID (or relation ID) argument,
+// rejecting fractional, NaN and out-of-range values instead of silently
+// truncating them: int(2.9) would otherwise address observation #2, so a
+// malformed id could update or delete a different memory than the caller
+// named. It mirrors historyCursorArg's contract.
+func int64Arg(req mcp.CallToolRequest, key string, defaultVal int64) (int64, error) {
+	raw, ok := req.GetArguments()[key]
+	if !ok || raw == nil {
+		return defaultVal, nil
+	}
+	f, ok := raw.(float64)
+	if !ok || math.Trunc(f) != f || f >= 0x1p63 || f < -0x1p63 {
+		return 0, fmt.Errorf("%s must be an integer", key)
 	}
 	return int64(f), nil
 }
