@@ -207,6 +207,10 @@ func TestHandleReviewMarkReviewedRejectsFractionalID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get observation before: %v", err)
 	}
+	// This equality assumes GetObservation is a pure read: if it ever gains
+	// read-time bookkeeping (last-seen updates, truncation), a failure here
+	// would blame the fractional-id path for the getter's own side effects.
+	// (Addressed review note R3-001.)
 
 	args := map[string]any{"observation_id": float64(id) + 0.9, "action": "mark_reviewed"}
 	res, err := handleReview(s, MCPConfig{})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: args}})
