@@ -267,7 +267,7 @@ func cmdCloud(cfg store.Config) {
 	case "upgrade":
 		cmdCloudUpgrade(cfg)
 	case "repair":
-		cmdCloudRepair()
+		cmdCloudRepair(cfg)
 	case "bootstrap":
 		cmdCloudBootstrap()
 	case "attest-prompt-source":
@@ -279,9 +279,10 @@ func cmdCloud(cfg store.Config) {
 	}
 }
 
-func cmdCloudRepair() {
+func cmdCloudRepair(cfg store.Config) {
 	if len(os.Args) < 4 || os.Args[3] == "--help" || os.Args[3] == "-h" || os.Args[3] == "help" {
 		fmt.Println("usage: engram cloud repair materialize-mutations --project <name> (--dry-run|--apply)")
+		fmt.Println("       engram cloud repair drop-unenrolled-mutations [--project <name>] (--dry-run|--apply)")
 		fmt.Println("       engram cloud repair prepare-startup-receipt")
 		fmt.Println("repairs existing cloud_mutations into compatible cloud_chunks without deleting remote data")
 		return
@@ -291,9 +292,13 @@ func cmdCloudRepair() {
 		cmdCloudPrepareStartupReceipt(os.Args[4:])
 		return
 	}
+	if command == "drop-unenrolled-mutations" {
+		cmdCloudRepairDropUnenrolled(cfg, os.Args[4:])
+		return
+	}
 	if command != "materialize-mutations" {
 		fmt.Fprintf(os.Stderr, "unknown cloud repair command: %s\n", command)
-		fmt.Fprintln(os.Stderr, "supported cloud repair commands: materialize-mutations, prepare-startup-receipt")
+		fmt.Fprintln(os.Stderr, "supported cloud repair commands: materialize-mutations, drop-unenrolled-mutations, prepare-startup-receipt")
 		exitFunc(1)
 		return
 	}
@@ -320,6 +325,65 @@ func cmdCloudRepair() {
 	}
 	defer cs.Close()
 	report, err := cs.BackfillMutationChunks(context.Background(), project, apply)
+	if err != nil {
+		fatal(err)
+		return
+	}
+	encoded, err := jsonMarshalIndent(report, "", "  ")
+	if err != nil {
+		fatal(err)
+		return
+	}
+	fmt.Println(string(encoded))
+}
+
+// cmdCloudRepairDropUnenrolled implements the explicit drop operation from the
+// approved cloud-inbox design (issue #1013): pending mutations recorded for
+// foreign (unenrolled) sync targets are acknowledged as discarded with an
+// audit reason and their sync_state rows are removed once nothing pending
+// remains. Journal rows are never deleted; mutations whose project is
+// enrolled are left for CleanupForeignSyncTargets to retarget. Run --dry-run
+// first: --apply is final for the affected backlog.
+func cmdCloudRepairDropUnenrolled(cfg store.Config, args []string) {
+	usage := "usage: engram cloud repair drop-unenrolled-mutations [--project <name>] (--dry-run|--apply)"
+	project := ""
+	mode := ""
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--project":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, usage)
+				fmt.Fprintln(os.Stderr, "error: --project requires a value")
+				exitFunc(1)
+				return
+			}
+			normalized, warning := store.NormalizeProject(args[i+1])
+			if warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
+			}
+			project = strings.TrimSpace(normalized)
+			i++
+		case args[i] == "--dry-run":
+			mode = "dry-run"
+		case args[i] == "--apply":
+			mode = "apply"
+		}
+	}
+	if mode == "" {
+		fmt.Fprintln(os.Stderr, usage)
+		fmt.Fprintln(os.Stderr, "error: exactly one of --dry-run or --apply is required")
+		exitFunc(1)
+		return
+	}
+
+	s, err := storeNew(cfg)
+	if err != nil {
+		fatal(err)
+		return
+	}
+	defer func() { _ = s.Close() }()
+
+	report, err := s.DropForeignSyncTargetMutations(mode == "apply", project)
 	if err != nil {
 		fatal(err)
 		return
