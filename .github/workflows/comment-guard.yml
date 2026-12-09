@@ -1,0 +1,43 @@
+name: Comment guard
+
+# Spam accounts answer bug reports with a fake fix that ends in a command that
+# downloads a script and runs it (`iex (irm …)`, `curl … | sh`). This deletes
+# such a comment, or blanks, closes and locks such an issue, and leaves a note.
+# The rules are in .github/scripts/comment_guard.py.
+#
+# `issue_comment` and `issues` run the default branch's copy of this file with
+# a token that can write issues. So the job runs only the default branch's
+# script, never a pull request's code, and the script reads the event file (no
+# `${{ }}` inside `run`). People with write access and bots are skipped.
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+
+permissions: {}
+
+jobs:
+  guard:
+    if: >-
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+      github.event.comment.author_association || github.event.issue.author_association) &&
+      (github.event.comment.user.type || github.event.issue.user.type) != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Remove download-and-run commands
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/.github/scripts/comment_guard.py?ref=$DEFAULT_BRANCH" \
+            -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/comment_guard.py"
+          python3 "$RUNNER_TEMP/comment_guard.py"
