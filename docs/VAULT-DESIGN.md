@@ -1,0 +1,138 @@
+# Engram Vault — design and threat model
+
+Status: draft, not approved. Tracking document: `odd/tasks/engram-vault.md`.
+
+## What it is
+
+A local store of credentials and access targets that an AI agent can **use** but
+never **read**. The user turns on switches that say which session may use which
+entry. Everything is off by default. Once a switch is on, the agent uses the
+entry without asking again.
+
+## Two different guarantees
+
+Password managers such as Bitwarden give one guarantee; the vault needs two.
+
+| Guarantee | Adversary | How it is met |
+|---|---|---|
+| Vendor zero-knowledge | Gentleman Programming, Engram Cloud, anyone with a copy of the file | Secrets are encrypted on the user's machine with a key derived from the user's passphrase. The vault is never synced, exported or uploaded. |
+| Agent non-disclosure | The model, and whatever it runs | The vault has no read operation. A broker process holds the key and performs the operation on the agent's behalf. |
+
+The first is cryptography and is fully achievable. The second depends on a
+process boundary and has limits, stated below.
+
+## Architecture
+
+```
+user ──(TTY or desktop panel)──> engram vault CLI ──> vault file (encrypted)
+                                                          │
+agent ──(session token)──> broker (engram vault serve) ───┘
+                              │  holds the key in memory only
+                              ├─ SSH: runs/authenticates the connection
+                              ├─ HTTP: proxy adds the credential for allowed hosts
+                              └─ web login: fills and submits in one step
+```
+
+- **Vault file**: `<DataDir>/vault/`, separate from `engram.db`, so sync, export,
+  cloud autosync and the Obsidian export cannot reach it by construction.
+- **Broker**: started by the harness launcher (Gentle Shell), never by the
+  agent. It is unlocked by the user. Each agent session gets its own random
+  token; grants are attached to that token and die with the session.
+- **Human surface**: secrets are typed only into a TTY prompt or the desktop
+  panel. No CLI argument, MCP tool or HTTP route accepts a secret value.
+- **Agent surface**: list entry names and kinds, and use a granted entry.
+  Nothing returns a value.
+
+## Entry kinds
+
+| Kind | Stored | How the agent uses it | What the agent ends up holding |
+|---|---|---|---|
+| `ssh-target` | name, host, port, user; optionally a private key | `ssh` through the broker to that host and user only | A shell on that host. The key never leaves the broker. |
+| `http-credential` | name, secret, allowed hosts, header template | Requests through the local proxy; the broker adds the header for allowed hosts only | Responses. Never the credential. |
+| `web-login` | name, username, password, allowed origin | A vault-owned tool fills and submits the login form in one step | A logged-in browser session for that origin. |
+
+An `ssh-target` without a key covers hosts that authenticate the device itself
+(signed devices, Tailscale SSH). The vault then stores only the permission.
+
+## Grants (the switches)
+
+- A grant is `(session, entry)`. No grant, no use. Default: none.
+- Only the user creates grants, from the TUI (`/gentle:customize`) or the
+  desktop panel. The desktop RPC that sets them is not callable by the agent.
+- "Default grants" per project may be saved by the user so that new sessions in
+  that project start with them on.
+- A granted use needs no confirmation. Every use is written to an audit log
+  (time, session, entry, destination, outcome; never a value).
+
+## Threat model
+
+Assets: secret values; the vault key; the grants.
+
+| # | Threat | Mitigation | Residual risk |
+|---|---|---|---|
+| 1 | Secret appears in the model context, transcript, logs or Engram memories | No read operation; values are never arguments or output; secret type redacts itself when printed | None known |
+| 2 | Prompt injection asks the agent to reveal a secret | Same as 1: the agent has nothing to reveal | None known |
+| 3 | Vault file is copied or backed up | Authenticated encryption with a passphrase-derived key | Weak passphrase |
+| 4 | Vault leaves the machine through sync, export or cloud | Separate file outside every sync and export path; test that pins it | None known |
+| 5 | Agent uses a credential against another destination | Each entry is bound to hosts or an origin; the broker refuses others | None known |
+| 6 | Agent grants itself access | Grants are set only through the human surface; broker binds them to a session token the agent does not choose | Agent drives the desktop UI through computer use, if the user allowed that |
+| 7 | Agent reads the vault file or the key from disk | File is encrypted; key exists only in broker memory after unlock; harness denies the vault directory | None for the file itself |
+| 8 | Agent reads the broker's memory or attaches a debugger | Broker marks itself non-dumpable and tightens its process ACL | **Same OS user**: a determined process can defeat this on some systems |
+| 9 | Agent reads a password after the login form is filled | Fill and submit are one broker step; the agent cannot run page scripts in between | Page scripts of the target site see the password, as with any login |
+| 10 | Agent abuses what a grant gives (shell on the VPS, logged-in session) | Out of scope: that is the capability the user granted. Use least-privilege accounts and isolated test tenants | By design |
+| 11 | Ambient credentials bypass the vault (user's `ssh-agent`, `~/.ssh/config`) | Harness removes `SSH_AUTH_SOCK` and similar from agent subprocesses and denies remote commands that do not go through the broker | Lexical guards are bypassable without a sandbox |
+
+### Honest limit
+
+Rows 8 and 11 share one cause: the agent and the broker run as the same
+operating-system user, and Gentle Shell is not a sandbox
+(`docs/permission-modes.md`). Three levels are possible:
+
+1. **Level 1 — no disclosure path.** Rows 1 to 7. Stops accidental leaks and
+   ordinary prompt injection. This is what the first release delivers.
+2. **Level 2 — hardened broker.** Row 8 mitigations. Raises the cost of a
+   deliberate attack; not a guarantee.
+3. **Level 3 — real boundary.** The agent runs in an OS sandbox, or the broker
+   runs as a different OS user. Only this level supports the claim "cannot be
+   read in any way".
+
+Until level 3 exists, documentation must say "the model is never given the
+secret", not "the secret cannot be stolen".
+
+## Cryptography
+
+- Standard library only; no new dependency.
+- Key derivation: PBKDF2-HMAC-SHA256, 600,000 iterations, 16-byte random salt.
+- A random 256-bit data key encrypts the payload; the passphrase-derived key
+  wraps the data key. Changing the passphrase rewraps the data key only.
+- Cipher: AES-256-GCM, random 96-bit nonce per write, header bound as
+  additional authenticated data so parameters cannot be downgraded.
+- Writes are atomic (temporary file, then rename); file mode `0600`, directory
+  `0700` on POSIX.
+- The iteration count in a vault file is accepted only between the default and
+  ten times the default.
+
+Known limits of the file format:
+
+- Changing the passphrase does not revoke an older copy of the file: the data
+  key is unchanged, so the old copy and the old passphrase still unlock it.
+  Revocation needs a rotation that creates a new data key (not built yet).
+- Replacing the file with an older valid copy is not detected.
+- A header altered by someone who also recomputes its checksum is reported as a
+  wrong passphrase, not as tampering. Either way the vault does not open.
+
+## Where each piece lives
+
+| Project | Piece |
+|---|---|
+| Engram | `internal/vault` (store, crypto), `engram vault` CLI, broker, SSH and HTTP brokering, audit log |
+| Gentle Shell | Session grants, tool-call guard, environment injection, TUI and desktop panel |
+| Gentle AI | Installer rules that deny the vault directory in other agents |
+
+## Non-goals
+
+- Syncing or sharing vaults between machines or people.
+- Injecting secrets as environment variables into arbitrary commands. It cannot
+  be made non-disclosing.
+- Protecting against an attacker who already controls the user's OS account
+  outside the agent.
