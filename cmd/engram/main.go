@@ -4231,9 +4231,11 @@ Commands:
                        --graph-config  Graph layout mode: preserve|force|skip (default: preserve)
                        --watch         Enable auto-sync mode (runs on interval until Ctrl+C)
                        --interval      Sync interval for --watch mode (default: 10m, minimum: 1m)
-  vault <command>    Manage the local vault of credentials and access targets (human only;
-                     secrets are typed into a terminal, never passed as arguments)
+  vault <command>    Manage the local vault of credentials and access targets (secrets are
+                     typed into a terminal, never passed as arguments)
                        init, add <name> --kind KIND, list, remove <name>, passphrase
+                       Broker: serve, session <name>, grant <session> <entry>, revoke <session> <entry>, grants
+                       Agent (token in ENGRAM_VAULT_SESSION): entries, ssh <entry> -- <command...>
                        Run "engram vault --help" for options; see docs/VAULT.md
 
   version            Print version

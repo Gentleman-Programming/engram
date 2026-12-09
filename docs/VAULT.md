@@ -1,9 +1,10 @@
 # Engram Vault — user guide
 
 The vault is a local, encrypted store of credentials and access targets: SSH
-hosts, API keys for HTTP services and web logins. It is meant to let AI agents
-*use* those entries later without ever being given the values. This guide
-covers what exists today: the `engram vault` commands you run yourself.
+hosts, API keys for HTTP services and web logins. It lets AI agents *use*
+entries you allow without ever being given the values. This guide covers what
+exists today: the `engram vault` commands, and the broker that lets an agent
+run commands on an SSH target you granted.
 
 For the design, the threat model and the limits of each guarantee, read
 [VAULT-DESIGN.md](VAULT-DESIGN.md).
@@ -12,16 +13,20 @@ For the design, the threat model and the limits of each guarantee, read
 
 Built:
 
-- The encrypted vault file and the five commands below.
+- The encrypted vault file and the commands to manage it.
 - Entry metadata (names, kinds, hosts, users) can be listed; secret values are
   never printed by any command.
+- The broker (`engram vault serve`): sessions, grants, an audit log, and SSH to
+  granted `ssh-target` entries that have no stored key. See
+  [Letting an agent use an entry](#letting-an-agent-use-an-entry).
 
 Not built yet:
 
-- The broker (`engram vault serve`) that lets an agent session use an entry.
-  Until it exists, agents cannot use vault entries at all.
-- Session switches (grants): turning access to an entry on or off for one
-  agent session, from the terminal UI or the desktop panel.
+- SSH targets with a stored private key, HTTP credentials and web logins
+  through the broker. Those entries can be stored and granted, but an agent
+  cannot use them yet.
+- Session switches in the terminal UI or the desktop panel; today grants are
+  set with `engram vault grant` and `engram vault revoke`.
 
 ## Secrets are typed only into a terminal
 
@@ -155,6 +160,11 @@ Repeat new passphrase:
 Passphrase changed.
 ```
 
+### Broker commands
+
+`serve`, `session`, `grant`, `revoke` and `grants` are described in
+[Letting an agent use an entry](#letting-an-agent-use-an-entry).
+
 ### Help
 
 `engram vault`, `engram vault --help` and `engram vault <command> --help`
@@ -164,27 +174,237 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
 
 | Situation | Message on stderr | Exit code |
 |---|---|---|
-| Standard input is not a terminal | `engram vault: this command needs an interactive terminal; ...` | 2 |
+| Standard input is not a terminal (human commands) | `engram vault: this command needs an interactive terminal; ...` | 2 |
 | Invalid arguments or unknown command | `engram vault: <what is wrong>` | 2 |
+| `ENGRAM_VAULT_SESSION` not set (agent commands) | `engram vault: ENGRAM_VAULT_SESSION is not set; ...` | 2 |
 | Wrong passphrase | `engram vault: wrong passphrase` | 1 |
 | No vault yet | `engram vault: no vault found; run "engram vault init"` | 1 |
+| No broker running | `engram vault: no broker is running; start one with "engram vault serve"` | 1 |
+| An administrative request was sent but no complete reply came back | `engram vault: no reply from the broker; the change may or may not have been applied. ...` | 1 |
+| An administrative reply without a valid broker signature | `engram vault: the reply did not come from the broker that holds this vault; ...` | 1 |
+| The broker did not accept an administrative proof | `engram vault: the broker refused the request as not authorized: ...` | 1 |
+| The broker refused a request | `engram vault: <message from the broker>` | 1 |
+| `engram vault ssh` ran the command | the command's own output | the remote exit status |
 | Any other vault error | `engram vault: <error>` | 1 |
 
 ## Operating systems
 
 - **Linux and macOS**: any terminal works. The vault directory has mode `0700`
-  and the file `0600`.
+  and the file `0600`. The broker socket, `broker.sock`, has mode `0600`.
 - **Windows**: run the commands in a Windows console (Windows Terminal,
   PowerShell, `cmd`). Git Bash's default terminal (mintty) does not present a
   console to the program, so the commands refuse to run there; use
   `winpty engram vault ...` or another terminal. The vault directory
   and file get an access list with a single entry, for your user, and do not
-  inherit permissions from the folder above.
+  inherit permissions from the folder above. The broker listens on a Unix
+  domain socket in that directory, which needs Windows 10 version 1803 or
+  later; the directory's access list controls who can connect. The agent
+  commands (`entries`, `ssh`) need no console. `engram vault ssh` runs the
+  OpenSSH client that ships with Windows (`ssh` on the `PATH` of the terminal
+  where the broker runs).
 - **Other systems**: the vault commands refuse to run.
+
+## Letting an agent use an entry
+
+The broker is a process you run in a terminal. It keeps the vault unlocked in
+memory and lets agent sessions use the entries you grant them, without giving
+them the values. Everything is off by default: a new session can use nothing.
+
+### The flow
+
+1. Start the broker in a terminal of your own and leave it running:
+
+   ```
+   $ engram vault serve
+   Vault passphrase:
+   engram vault: broker listening on /home/you/.engram/vault/broker.sock
+   ```
+
+   It runs in the foreground until you press Ctrl+C (or it receives SIGTERM).
+
+2. In another terminal, create a session for the agent. The token is printed
+   alone on stdout, so you can capture it:
+
+   ```
+   $ engram vault session deploy-check
+   Vault passphrase:
+   3f9c...e1a0
+   engram vault: created session "deploy-check"; give the token above to the agent as ENGRAM_VAULT_SESSION. It can use only the entries you grant to this session.
+   ```
+
+3. Grant the session the entries it may use:
+
+   ```
+   $ engram vault grant deploy-check vps
+   Vault passphrase:
+   Granted "vps" to session "deploy-check".
+   ```
+
+   `engram vault revoke deploy-check vps` takes it back, and `engram vault
+   grants` lists every session and its grants (never tokens). Revoking stops
+   new uses; it does not stop a command that is already running. Stop the
+   broker to end those.
+
+4. Start the agent with the token in its environment:
+
+   ```
+   $ ENGRAM_VAULT_SESSION=3f9c...e1a0 your-agent
+   ```
+
+5. The agent lists what it may use and runs commands on a granted SSH target.
+   These commands need no terminal and no passphrase:
+
+   ```
+   $ engram vault entries
+   vps  ssh-target  host=100.64.0.1 user=deploy  secret: no
+   $ engram vault ssh vps -- systemctl status app
+   ...output of the command on the host...
+   ```
+
+   `engram vault ssh` joins the words after `--` with single spaces into one
+   command line, streams its standard output and standard error as they are
+   produced, and exits with the remote exit status. Without `--`, or with
+   nothing after it, it is a usage error (exit code 2).
+
+Session, grant, revoke and grants ask for your passphrase to prove to the
+broker that you are the vault's owner. The passphrase is not sent: the command
+unlocks the vault locally and sends a proof that is valid for that one request
+only, for one minute, only once, and only by a broker that was already
+running when the command started. The broker signs its answer with the
+same key, and the command checks that signature before it prints anything, so
+a program that took the broker's place cannot tell you a change was made when
+it was not. If no broker is running they stop before asking for the
+passphrase.
+
+Session and grant names are checked before anything is sent. An invalid name
+is refused with a message that says which name is wrong, without repeating
+it, in case it is a secret typed in the wrong place.
+
+If an administrative command prints
+
+```
+engram vault: the reply did not come from the broker that holds this vault; stop the broker, check the vault directory, and start it again
+```
+
+the answer was missing the broker's signature or the signature did not match.
+Something other than your broker answered on its socket, or changed the
+answer on the way. Do not trust what it reported: stop your broker (Ctrl+C),
+look in the vault directory for files you did not expect, start the broker
+again and repeat the command. Nothing was printed from the unsigned answer.
+
+If it prints
+
+```
+engram vault: no reply from the broker; the change may or may not have been applied. Check with "engram vault grants".
+```
+
+the request was sent but no complete answer came back: the connection
+dropped, or something on the socket kept the request. Run
+`engram vault grants` to see what the broker holds now, and repeat the
+command if the change is missing. If `grants` prints the "reply did not come
+from the broker" message above, restart the broker first.
+
+If it prints `the broker refused the request as not authorized: ...`, the
+broker did not accept the proof. The proof carries the time, and the broker
+accepts it only within a minute of its own clock. The command and the broker
+run on the same machine and read the same clock, so this only happens if the
+clock jumps between the moment you start the command and the moment it is
+sent, or if something changed the request on the way.
+
+### What the agent can and cannot do
+
+The agent can:
+
+- list the entries granted to its session: names, kinds and metadata;
+- run one command at a time on a granted `ssh-target`, as the user and on the
+  host and port stored in the entry.
+
+Through the broker, the agent cannot:
+
+- read a secret value: no broker request returns one;
+- create sessions or grants, or change them: those requests need the proof
+  that only the passphrase gives;
+- learn which entries exist beyond its grants: an entry that is not granted,
+  does not exist, or is not an SSH target gets the same refusal;
+- pass options to `ssh`: the broker runs the system `ssh` client with a fixed
+  set of options (`-T`, `BatchMode=yes`, `ForwardAgent=no`,
+  `ClearAllForwardings=yes`, `PermitLocalCommand=no`), the port and user from
+  the entry, and `--` before the host. The agent's command is one argument
+  after the host, and standard input is empty.
+
+These limits hold against what the agent sends to the broker. They do not
+make the agent's other actions safe: an agent runs as your operating-system
+user, and a program running as you can do what you can do outside the broker
+(see the same-user limit under
+[What the vault promises](#what-the-vault-promises-and-what-it-does-not)).
+
+The session token is an identifier the agent holds, not a secret kept from
+it. What the agent can do with it is limited by the grants you set. Anyone who
+has the token can do what the session may do while the broker runs.
+
+Sessions keep cooperating agents apart: each uses its own token and gets its
+own grants. They do not keep a hostile agent out of another session. The
+token sits in the agent's environment, and another process running as the
+same user can read that environment and use the token.
+
+### Only keyless SSH targets, with the broker's credentials
+
+In this version only `ssh-target` entries without a stored secret work.
+Granting one with a stored key is allowed, but using it is refused with
+`ssh targets with a stored key are not supported yet`.
+
+The connection authenticates with the credentials of the terminal where the
+broker runs: your SSH agent, your `~/.ssh` configuration and keys, or device
+authentication such as Tailscale SSH. The agent never sees those credentials,
+but what they can reach is what a granted target can reach.
+
+The broker runs the `ssh` it finds on its own `PATH` and that program reads
+your own ssh configuration (`~/.ssh/config`). A process that can edit that
+file or put another `ssh` earlier on that `PATH` can redirect a granted
+connection, for example to another host or through a command of its choice.
+Any process running as your user can do that. This is the same-user limit
+described below; the broker does not defend against it.
+
+### The audit log
+
+`audit.log` in the vault directory gets one JSON line for every
+`engram vault ssh` attempt, whether it ran or was refused, one line for every
+session created and every grant added or removed, and one line for every
+administrative request refused because its proof was missing, stale, reused
+or wrong. Listing entries is not recorded.
+
+```
+{"time":"2026-12-09T14:02:11Z","session":"deploy-check","entry":"vps","operation":"ssh","destination":"deploy@100.64.0.1","command":"systemctl status app","outcome":"exit:0"}
+```
+
+Fields: `time` (RFC 3339, UTC), `session` (empty when the token was unknown,
+and for refused administrative requests), `entry`, `operation` (`ssh`,
+`session-create`, `grant-add`, `grant-remove`, `grants-list`), `destination`
+(`user@host`, with `:port` when the entry has one; only when the entry was
+granted and found), `command`, and `outcome` (`exit:N`, `denied`, `error`, or
+`ok` for administrative changes). For a refused request (`denied`) the
+command is cut to its first 256 bytes and `"command_truncated":true` is
+added; a command that ran is recorded whole. It never contains a token, a
+proof, the passphrase or a secret value. If the log cannot be written, the
+broker refuses to run the command.
+
+On Linux and macOS the file has mode `0600`; on Windows it inherits the vault
+directory's owner-only access list.
+
+### Stopping the broker turns everything off
+
+Sessions and grants live only in the broker's memory. When you stop it, every
+session ends, every grant is gone, any command still running is stopped, the
+socket file is removed and the vault key is cleared from memory. The next
+`engram vault serve` starts with no sessions.
+
+Only one broker runs per vault. A second `engram vault serve` fails with
+`a broker is already running for this vault`. A socket file left behind by a
+broker that crashed is replaced on the next start.
 
 ## What the vault promises, and what it does not
 
-The model is never given the secret: no command, and in future no agent tool,
+The model is never given the secret: no command and no broker request
 returns a value. That is not the same as "the secret cannot be stolen". Agents
 run as your operating-system user, so a determined process running as you can
 defeat protections that live in the same account. See "Honest limit" in

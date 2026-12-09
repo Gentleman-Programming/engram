@@ -81,10 +81,12 @@ Assets: secret values; the vault key; the grants.
 | 9 | Agent reads a password after the login form is filled | Fill and submit are one broker step; the agent cannot run page scripts in between | Page scripts of the target site see the password, as with any login |
 | 10 | Agent abuses what a grant gives (shell on the VPS, logged-in session) | Out of scope: that is the capability the user granted. Use least-privilege accounts and isolated test tenants | By design |
 | 11 | Ambient credentials bypass the vault (user's `ssh-agent`, `~/.ssh/config`) | Harness removes `SSH_AUTH_SOCK` and similar from agent subprocesses and denies remote commands that do not go through the broker | Lexical guards are bypassable without a sandbox |
+| 12 | Another process impersonates the broker's socket (renames it and binds its own) | Request proofs bound to one request, a one-minute window and single-use nonces; response proofs checked before the command reports anything | It can still make administrative commands fail, which is loud: the command reports that the reply did not come from the broker |
+| 13 | One session takes another session's token | Not mitigated at this level: the token is in the agent's environment, which another process of the same user can read | Sessions separate cooperating agents, not hostile ones |
 
 ### Honest limit
 
-Rows 8 and 11 share one cause: the agent and the broker run as the same
+Rows 8, 11, 12 and 13 share one cause: the agent and the broker run as the same
 operating-system user, and Gentle Shell is not a sandbox
 (`docs/permission-modes.md`). Three levels are possible:
 
@@ -144,14 +146,39 @@ socket, `broker.sock`, inside the vault directory, and speaks HTTP over it.
   the entries granted to its session and use them. It learns nothing about
   entries it was not granted, including whether they exist.
 - *Administrator* (the human, later the harness): creates sessions and sets
-  grants. Each administrative request carries a proof that the caller knows
-  the passphrase, without sending it: the caller opens the vault locally,
-  asks the broker for a single-use nonce and sends
-  `HMAC(key derived from the data key, nonce, method, path, body)`.
-  Because the proof covers the request, something that impersonates the broker
-  cannot capture the passphrase and cannot reuse a proof for a different
-  request. Administrative commands read the passphrase from a terminal, like
-  the other human commands.
+  grants. Administrative commands read the passphrase from a terminal, like
+  the other human commands, and open the vault locally. The passphrase is
+  never sent. Both directions are authenticated with a proof key derived from
+  the data key (HKDF-SHA256, info `engram vault admin proof v1`), which never
+  leaves `internal/vault`:
+  - *Request proof.* The caller picks a random 16-byte nonce, takes the
+    current Unix time in nanoseconds and sends
+    `X-Vault-Proof: <nonce hex>:<nanoseconds>:<proof hex>`, where proof is
+    `HMAC(proof key, "req", nonce, nanoseconds, method, path, body)`, every
+    field length-prefixed. The broker first checks that the time is within 60
+    seconds of its own clock, then verifies the proof and that the nonce was
+    not used, in one step. It remembers a nonce only after its proof verified
+    and forgets it once its time is more than 60 seconds old, so a caller
+    without the key can add nothing to the broker's memory, and a captured
+    request cannot be replayed.
+    Before any of that, the broker refuses a request stamped before it
+    started. Used nonces live only in its memory, so without this a request
+    held back by something on the socket, or already delivered to an earlier
+    broker, could be replayed against a broker restarted within the minute,
+    and stopping the broker would not end every session and grant.
+  - *Response proof.* Every answer to a request whose proof verified carries
+    `X-Vault-Response-Proof: HMAC(proof key, "resp", nonce, status, body)`.
+    The command checks it against the exact status and body before it prints
+    anything. Answers to requests whose proof failed carry no response proof,
+    so the broker signs nothing for a caller without the key.
+
+  Why the response is authenticated: a process running as the same user can
+  rename `broker.sock` (a Unix socket stays connectable after a rename) and
+  bind its own socket in its place. Without a response proof it could pass
+  requests through and answer one of them, such as a revoke, with a forged
+  success, so the human would believe a grant was removed while it is still
+  active. With it, the forged answer is refused and the command says the
+  reply did not come from the broker that holds the vault.
 
 Sessions and grants live only in the broker's memory. Stopping the broker
 ends every session and turns every switch off.

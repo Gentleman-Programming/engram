@@ -41,6 +41,21 @@ Commands:
   remove <name>            Remove an entry
   passphrase               Change the vault passphrase
 
+Broker commands (you run these in a terminal; they ask for the passphrase):
+  serve                    Run the broker in this terminal until Ctrl+C; agents can
+                           use only what you grant while it runs
+  session <name>           Create an agent session and print its token on stdout
+  grant <session> <entry>  Let a session use an entry
+  revoke <session> <entry> Take a grant back
+  grants                   List sessions and their grants (never tokens)
+
+Agent commands (no terminal or passphrase; the session token is read from
+ENGRAM_VAULT_SESSION):
+  entries                  List the entries granted to this session, never values
+  ssh <entry> -- <command...>
+                           Run one command on a granted ssh-target; its output and
+                           exit status come back as if ssh ran it here
+
 Options for add:
   --kind KIND        ssh-target, http-credential or web-login (required)
   --host H           ssh-target: host name or IP address
@@ -60,6 +75,10 @@ Examples:
   engram vault add github-api --kind http-credential --allow-host api.github.com --header "Authorization: Bearer {secret}"
   engram vault add staging-admin --kind web-login --user qa@example.com --origin https://staging.example.com
   engram vault list
+  engram vault serve
+  engram vault session deploy-check
+  engram vault grant deploy-check vps
+  ENGRAM_VAULT_SESSION=<token> engram vault ssh vps -- systemctl status app
 
 The vault lives in <data dir>/vault; ENGRAM_DATA_DIR sets the data directory.
 See docs/VAULT.md.
@@ -80,6 +99,9 @@ func runVault(dir string, args []string) int {
 		return 0
 	}
 	for _, a := range args {
+		if a == "--" {
+			break // what follows is a command for "engram vault ssh"
+		}
 		if a == "--help" || a == "-h" {
 			fmt.Print(vaultUsageText)
 			return 0
@@ -100,6 +122,20 @@ func runVault(dir string, args []string) int {
 		return vaultRemove(dir, rest)
 	case "passphrase":
 		return vaultPassphrase(dir, rest)
+	case "serve":
+		return vaultServe(dir, rest)
+	case "session":
+		return vaultSession(dir, rest)
+	case "grant":
+		return vaultGrant(dir, rest, false)
+	case "revoke":
+		return vaultGrant(dir, rest, true)
+	case "grants":
+		return vaultGrants(dir, rest)
+	case "entries":
+		return vaultEntries(dir, rest)
+	case "ssh":
+		return vaultSSH(dir, rest)
 	default:
 		// The word is not repeated: it may be a secret typed in the wrong place.
 		fmt.Fprintf(os.Stderr, "engram vault: unknown command (not shown)\n\n%s", vaultUsageText)

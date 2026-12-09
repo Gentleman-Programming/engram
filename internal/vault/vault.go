@@ -46,6 +46,8 @@ var (
 	ErrInvalidName = errors.New("vault: invalid entry name (1-64 characters: letters, digits, '.', '_', '-'; must start with a letter or digit)")
 	// ErrInvalidKind is returned for an unknown entry kind.
 	ErrInvalidKind = errors.New("vault: unknown entry kind")
+	// ErrClosed is returned by every operation on a Vault after Close.
+	ErrClosed = errors.New("vault: the vault is closed")
 )
 
 // Kind is the type of a vault entry.
@@ -62,6 +64,10 @@ func (k Kind) valid() bool {
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidName reports whether name has the form of an entry name: 1-64
+// letters, digits, '.', '_' or '-', starting with a letter or digit.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
 
 // Metadata is the non-secret description of an entry. Which fields apply
 // depends on the kind; see docs/VAULT-DESIGN.md, "Entry kinds".
@@ -244,6 +250,36 @@ func (v *Vault) List() ([]EntryInfo, error) {
 	return out, nil
 }
 
+// Entry returns the entry with the given name, without its value. It returns
+// ErrEntryNotFound if there is none.
+func (v *Vault) Entry(name string) (EntryInfo, error) {
+	if !namePattern.MatchString(name) {
+		return EntryInfo{}, ErrInvalidName
+	}
+	var out EntryInfo
+	err := v.transact(false, func(_ *fileDoc, entries map[string]storedEntry) error {
+		e, ok := entries[name]
+		if !ok {
+			return ErrEntryNotFound
+		}
+		out = EntryInfo{Name: e.Name, Kind: e.Kind, Metadata: e.Metadata.clone(), HasSecret: len(e.Value) > 0}
+		return nil
+	})
+	if err != nil {
+		return EntryInfo{}, err
+	}
+	return out, nil
+}
+
+// Close zeroes the data key. Every later operation returns ErrClosed. Closing
+// twice is harmless.
+func (v *Vault) Close() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	clear(v.dataKey)
+	v.dataKey = nil
+}
+
 // Put creates or replaces the entry with e.Name and writes the vault. It
 // returns *InvalidEntryError if the entry is not bound to a valid destination.
 func (v *Vault) Put(e Entry) error {
@@ -331,6 +367,9 @@ func (v *Vault) ChangePassphrase(newPassphrase string) error {
 func (v *Vault) transact(write bool, fn func(f *fileDoc, entries map[string]storedEntry) error) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.dataKey == nil {
+		return ErrClosed
+	}
 	return withFileLock(v.dir, func() error {
 		f, err := readFileDoc(v.dir)
 		if err != nil {
