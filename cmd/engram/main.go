@@ -902,6 +902,8 @@ func main() {
 		cmdSetup(cfg)
 	case "protocol-mode":
 		cmdProtocolMode(cfg)
+	case "vault":
+		cmdVault(cfg)
 	case "version", "--version", "-v":
 		fmt.Printf("engram %s\n", version)
 	case "help", "--help", "-h":
@@ -919,7 +921,7 @@ func shouldCheckForUpdates(args []string) bool {
 	}
 	command := strings.ToLower(strings.TrimSpace(args[0]))
 	switch command {
-	case "mcp", "serve", "run", "ps", "stop", "logs", "restart", "protocol-mode", "tui", "doctor", "version", "--version", "-v", "help", "--help", "-h", "init", "hook":
+	case "mcp", "serve", "run", "ps", "stop", "logs", "restart", "protocol-mode", "tui", "doctor", "version", "--version", "-v", "help", "--help", "-h", "init", "hook", "vault":
 		return false
 	case "cloud":
 		return len(args) < 2 || strings.ToLower(strings.TrimSpace(args[1])) != "serve"
@@ -4229,6 +4231,10 @@ Commands:
                        --graph-config  Graph layout mode: preserve|force|skip (default: preserve)
                        --watch         Enable auto-sync mode (runs on interval until Ctrl+C)
                        --interval      Sync interval for --watch mode (default: 10m, minimum: 1m)
+  vault <command>    Manage the local vault of credentials and access targets (human only;
+                     secrets are typed into a terminal, never passed as arguments)
+                       init, add <name> --kind KIND, list, remove <name>, passphrase
+                       Run "engram vault --help" for options; see docs/VAULT.md
 
   version            Print version
   help               Show this help
