@@ -128,9 +128,47 @@ The vault must work on Linux, macOS and Windows.
 | Piece | Linux and macOS | Windows |
 |---|---|---|
 | File protection | mode `0600`, directory `0700` | protected ACL with one entry, for the owner |
-| Broker transport | Unix socket, mode `0600` | named pipe with an owner-only ACL |
+| Broker transport | Unix domain socket inside the vault directory | Unix domain socket inside the vault directory (Windows 10 1803 or later); the directory's owner-only ACL controls access |
 | Ambient SSH credentials to remove | `SSH_AUTH_SOCK` | OpenSSH agent named pipe |
 | Broker hardening | non-dumpable process | restricted process ACL |
+
+## Broker (first version)
+
+`engram vault serve` runs in the foreground in a terminal, asks for the
+passphrase and keeps the vault open in memory. It listens on a Unix domain
+socket, `broker.sock`, inside the vault directory, and speaks HTTP over it.
+
+**Two kinds of caller.**
+
+- *Agent*: sends a session token (`Authorization: Bearer ...`). It can list
+  the entries granted to its session and use them. It learns nothing about
+  entries it was not granted, including whether they exist.
+- *Administrator* (the human, later the harness): creates sessions and sets
+  grants. Each administrative request carries a proof that the caller knows
+  the passphrase, without sending it: the caller opens the vault locally,
+  asks the broker for a single-use nonce and sends
+  `HMAC(key derived from the data key, nonce, method, path, body)`.
+  Because the proof covers the request, something that impersonates the broker
+  cannot capture the passphrase and cannot reuse a proof for a different
+  request. Administrative commands read the passphrase from a terminal, like
+  the other human commands.
+
+Sessions and grants live only in the broker's memory. Stopping the broker
+ends every session and turns every switch off.
+
+**SSH targets.** The agent sends an entry name and one command line. The
+broker runs the system `ssh` client itself, with a fixed set of options (batch
+mode, no terminal, no agent or port forwarding, no local commands), the port
+and user from the entry, and `--` before the host. Nothing the agent sends can
+become an `ssh` option. Output is streamed back and the remote exit status is
+returned. The connection authenticates with whatever the broker's own
+environment has (the user's SSH agent, device authentication); the harness
+removes those from the agent's environment. Targets with a stored private key
+are not supported in this version.
+
+**Audit log.** `audit.log` in the vault directory, one JSON line per attempt,
+granted or denied: time, session, entry, operation, destination, command and
+outcome. Never a secret value.
 
 ## Where each piece lives
 
