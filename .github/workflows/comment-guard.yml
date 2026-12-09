@@ -2,15 +2,13 @@ name: Comment guard
 
 # Spam accounts answer bug reports with a fake fix that ends in a command that
 # downloads a script and runs it (`iex (irm …)`, `curl … | sh`). This deletes
-# such a comment, or blanks, closes and locks such an issue, as soon as it is
-# posted or edited, and leaves a note. The rules are in
-# .github/scripts/comment_guard.py.
+# such a comment, or blanks, closes and locks such an issue, and leaves a note.
+# The rules are in .github/scripts/comment_guard.py.
 #
 # `issue_comment` and `issues` run the default branch's copy of this file with
 # a token that can write issues. So the job runs only the default branch's
-# script, never a pull request's code, and the script reads the comment from
-# the event file (no `${{ }}` inside `run`). People with write access and bots
-# are skipped.
+# script, never a pull request's code, and the script reads the event file (no
+# `${{ }}` inside `run`). People with write access and bots are skipped.
 
 on:
   issue_comment:
