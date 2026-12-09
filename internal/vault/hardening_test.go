@@ -88,3 +88,59 @@ func TestOpenRejectsExcessiveIterations(t *testing.T) {
 		t.Fatalf("Open took %v; the count must be rejected before deriving a key", elapsed)
 	}
 }
+
+func mustList(t *testing.T, v *Vault) []EntryInfo {
+	t.Helper()
+	entries, err := v.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	return entries
+}
+
+// List reads the file each time, so a file that can no longer be read must
+// surface as an error and not as an empty vault.
+func TestListReportsUnreadableVault(t *testing.T) {
+	dir, v := newVaultWithEntry(t)
+	writeRaw(t, dir, []byte("not a vault"))
+	if entries, err := v.List(); err == nil {
+		t.Fatalf("List = %v, nil; want an error", entries)
+	}
+}
+
+func TestPutRejectsUnsafeDestinationMetadata(t *testing.T) {
+	_, v := newVaultWithEntry(t)
+	sec := NewSecret([]byte("x"))
+	httpEntry := func(tpl string) Entry {
+		return Entry{Name: "h", Kind: KindHTTPCredential, Secret: sec,
+			Metadata: Metadata{AllowedHosts: []string{"api.example.com"}, HeaderTemplate: tpl}}
+	}
+	sshEntry := func(host, user string) Entry {
+		return Entry{Name: "s", Kind: KindSSHTarget, Metadata: Metadata{Host: host, User: user}}
+	}
+	for name, e := range map[string]Entry{
+		"ssh host with user info":  sshEntry("root:hunter2@10.0.0.1", "root"),
+		"ssh host starting with -": sshEntry("-oProxyCommand=calc", "root"),
+		"ssh host with newline":    sshEntry("10.0.0.1\nx", "root"),
+		"ssh host with port":       sshEntry("10.0.0.1:22", "root"),
+		"ssh user starting with -": sshEntry("10.0.0.1", "-oProxyCommand=calc"),
+		"ssh user with newline":    sshEntry("10.0.0.1", "root\nx"),
+		"ssh user with host":       sshEntry("10.0.0.1", "root@other"),
+		"header with CRLF":         httpEntry("X-Key: {secret}\r\nAuthorization: Bearer literal"),
+		"header with NUL":          httpEntry("X-Key: {secret}\x00"),
+		"header without a name":    httpEntry(SecretPlaceholder),
+		"placeholder in the name":  httpEntry(SecretPlaceholder + ": x"),
+		"web login user with newline": {Name: "w", Kind: KindWebLogin, Secret: sec,
+			Metadata: Metadata{User: "qa\nx", AllowedOrigin: "https://app.example.com"}},
+	} {
+		var invalidErr *InvalidEntryError
+		if err := v.Put(e); !errors.As(err, &invalidErr) {
+			t.Errorf("%s: Put = %v, want *InvalidEntryError", name, err)
+		}
+	}
+	for _, e := range mustList(t, v) {
+		if e.Name == "h" || e.Name == "s" || e.Name == "w" {
+			t.Errorf("rejected entry %q was stored", e.Name)
+		}
+	}
+}

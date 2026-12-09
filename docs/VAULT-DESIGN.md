@@ -127,7 +127,7 @@ The vault must work on Linux, macOS and Windows.
 
 | Piece | Linux and macOS | Windows |
 |---|---|---|
-| File protection | mode `0600`, directory `0700` | owner-only ACL (planned); until then the ACL inherited from the user profile |
+| File protection | mode `0600`, directory `0700` | protected ACL with one entry, for the owner |
 | Broker transport | Unix socket, mode `0600` | named pipe with an owner-only ACL |
 | Ambient SSH credentials to remove | `SSH_AUTH_SOCK` | OpenSSH agent named pipe |
 | Broker hardening | non-dumpable process | restricted process ACL |

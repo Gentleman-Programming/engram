@@ -63,7 +63,13 @@ func TestNewSecretCopiesInput(t *testing.T) {
 	s := NewSecret(in)
 	in[0] = 'X'
 	_, v := newVaultWithEntry(t)
-	if err := v.Put(Entry{Name: "copy", Kind: KindHTTPCredential, Secret: s}); err != nil {
+	e := Entry{
+		Name:     "copy",
+		Kind:     KindHTTPCredential,
+		Metadata: Metadata{AllowedHosts: []string{"api.example.com"}, HeaderTemplate: "Authorization: Bearer " + SecretPlaceholder},
+		Secret:   s,
+	}
+	if err := v.Put(e); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if got := useValue(t, v, "copy"); got != testValue {

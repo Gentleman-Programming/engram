@@ -1,0 +1,201 @@
+package vault
+
+import (
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// SecretPlaceholder marks where an http-credential header template takes the
+// secret value. A template must contain it exactly once.
+const SecretPlaceholder = "{secret}"
+
+// InvalidEntryError reports an entry that Put refuses. It names the field
+// and the rule it breaks, never the field's value.
+type InvalidEntryError struct {
+	Field  string
+	Reason string
+}
+
+func (e *InvalidEntryError) Error() string {
+	return "vault: invalid entry: " + e.Field + ": " + e.Reason
+}
+
+func invalid(field, reason string) error {
+	return &InvalidEntryError{Field: field, Reason: reason}
+}
+
+// validateEntry binds every entry to a destination and keeps metadata free of
+// places where a secret could sit unnoticed: List returns metadata to the
+// agent, so a field the kind does not use must stay empty.
+func validateEntry(e Entry) error {
+	m := e.Metadata
+	hasSecret := len(e.Secret.value) > 0
+	switch e.Kind {
+	case KindSSHTarget:
+		if err := onlyFields(m, "host", "port", "user"); err != nil {
+			return err
+		}
+		if m.Host == "" {
+			return invalid("host", "required")
+		}
+		if !validSSHHost(m.Host) {
+			return invalid("host", "must be a bare host name or address: no user, port, option or whitespace")
+		}
+		if m.User == "" {
+			return invalid("user", "required")
+		}
+		if !validSSHUser(m.User) {
+			return invalid("user", "must not start with - or contain @, :, whitespace or control characters")
+		}
+		if m.Port != 0 && !validPort(m.Port) {
+			return invalid("port", "must be between 1 and 65535")
+		}
+	case KindHTTPCredential:
+		if err := onlyFields(m, "allowed_hosts", "header_template"); err != nil {
+			return err
+		}
+		if !hasSecret {
+			return invalid("secret", "required")
+		}
+		if len(m.AllowedHosts) == 0 {
+			return invalid("allowed_hosts", "at least one host is required")
+		}
+		for _, h := range m.AllowedHosts {
+			if !validBareHost(h) {
+				return invalid("allowed_hosts", "each entry must be a bare host name with an optional port: no scheme, path, wildcard or whitespace")
+			}
+		}
+		if strings.Count(m.HeaderTemplate, SecretPlaceholder) != 1 {
+			return invalid("header_template", "must contain "+SecretPlaceholder+" exactly once")
+		}
+		if !validHeaderTemplate(m.HeaderTemplate) {
+			return invalid("header_template", "must be \"Name: value\" on one line, with "+SecretPlaceholder+" in the value")
+		}
+	case KindWebLogin:
+		if err := onlyFields(m, "user", "allowed_origin"); err != nil {
+			return err
+		}
+		if !hasSecret {
+			return invalid("secret", "required")
+		}
+		if m.User == "" {
+			return invalid("user", "required")
+		}
+		if hasControl(m.User) {
+			return invalid("user", "must not contain control characters")
+		}
+		if !validOrigin(m.AllowedOrigin) {
+			return invalid("allowed_origin", "must be https://host or https://host:port (http only for localhost and 127.0.0.1)")
+		}
+	}
+	return nil
+}
+
+// onlyFields refuses any metadata field the kind does not use.
+func onlyFields(m Metadata, used ...string) error {
+	set := []struct {
+		field string
+		set   bool
+	}{
+		{"host", m.Host != ""},
+		{"port", m.Port != 0},
+		{"user", m.User != ""},
+		{"allowed_hosts", len(m.AllowedHosts) > 0},
+		{"allowed_origin", m.AllowedOrigin != ""},
+		{"header_template", m.HeaderTemplate != ""},
+	}
+	for _, f := range set {
+		if f.set && !slices.Contains(used, f.field) {
+			return invalid(f.field, "not used by this kind")
+		}
+	}
+	return nil
+}
+
+func validPort(p int) bool { return p >= 1 && p <= 65535 }
+
+// validPortText accepts the decimal form of a valid port and nothing else.
+func validPortText(s string) bool {
+	if s == "" || strings.TrimLeft(s, "0123456789") != "" {
+		return false
+	}
+	p, err := strconv.Atoi(s)
+	return err == nil && validPort(p)
+}
+
+// hasControl reports an ASCII control character, which could split a header
+// or a command line where the value is later used.
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// validSSHHost accepts a bare host name or IPv4 address. A leading "-" would
+// be read as an ssh option, and "user@host" or "host:port" belong in their
+// own fields.
+func validSSHHost(h string) bool {
+	return validBareHost(h) && !strings.HasPrefix(h, "-") && !strings.Contains(h, ":")
+}
+
+// validSSHUser refuses anything that ssh could read as an option or as part
+// of the destination.
+func validSSHUser(u string) bool {
+	return !strings.HasPrefix(u, "-") && !hasControl(u) && !strings.ContainsAny(u, "@: ")
+}
+
+// validHeaderTemplate accepts one header line, "Name: value", whose name is
+// made of token characters and whose value holds the placeholder.
+func validHeaderTemplate(t string) bool {
+	name, value, found := strings.Cut(t, ":")
+	if !found || name == "" || hasControl(t) {
+		return false
+	}
+	for _, r := range name {
+		letter := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !letter && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return strings.Contains(value, SecretPlaceholder)
+}
+
+// validBareHost accepts "host" or "host:port".
+func validBareHost(h string) bool {
+	if h == "" || hasControl(h) || strings.ContainsAny(h, "/\\*?#@ \t\r\n") {
+		return false
+	}
+	u, err := url.Parse("//" + h)
+	if err != nil || u.Host != h || u.Hostname() == "" {
+		return false
+	}
+	if strings.HasSuffix(h, ":") {
+		return false
+	}
+	return u.Port() == "" || validPortText(u.Port())
+}
+
+// validOrigin accepts exactly "https://host" or "https://host:port", and the
+// same with http:// for localhost and 127.0.0.1.
+func validOrigin(o string) bool {
+	u, err := url.Parse(o)
+	if err != nil || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return false
+	}
+	if o != u.Scheme+"://"+u.Host {
+		return false
+	}
+	if strings.ContainsAny(u.Host, "*\\ \t\r\n") || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if u.Port() != "" && !validPortText(u.Port()) {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		return u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+	}
+	return false
+}

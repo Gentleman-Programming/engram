@@ -19,10 +19,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 )
 
 // FileName is the name of the vault file inside the vault directory.
 const FileName = "vault.json"
+
+// LockFileName is the empty file in the vault directory whose operating-system
+// lock serializes writers across processes. It is kept, never removed.
+const LockFileName = "vault.lock"
 
 var (
 	// ErrVaultExists is returned by Create when the directory already holds a vault.
@@ -111,13 +116,16 @@ type fileDoc struct {
 	Payload      []byte          `json:"payload"`
 }
 
-// Vault is an unlocked vault. It is not safe for concurrent use.
+// Vault is an unlocked vault. It keeps only the data key in memory: every
+// operation reads and decrypts the file as it is now, so several handles,
+// in one process or in several, see each other's changes. Create, Put,
+// Remove and ChangePassphrase hold an exclusive cross-process lock on
+// LockFileName for the whole read-modify-write, so no update is lost. A Vault
+// is safe for concurrent use by multiple goroutines.
 type Vault struct {
+	mu      *sync.Mutex
 	dir     string
-	file    fileDoc
-	hdr     header
 	dataKey []byte
-	entries map[string]storedEntry
 }
 
 // Create makes a new vault in dir, creating dir if needed. It fails with
@@ -129,40 +137,41 @@ func Create(dir, passphrase string) (*Vault, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("vault: create directory: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("vault: set directory mode: %w", err)
+	if err := restrictToOwner(dir, true); err != nil {
+		return nil, fmt.Errorf("vault: restrict directory to its owner: %w", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {
-		return nil, ErrVaultExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("vault: check existing vault: %w", err)
-	}
-
-	salt, err := randomBytes(saltSize)
+	var v *Vault
+	err := withFileLock(dir, func() error {
+		if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {
+			return ErrVaultExists
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("vault: check existing vault: %w", err)
+		}
+		salt, err := randomBytes(saltSize)
+		if err != nil {
+			return err
+		}
+		hdr := header{Version: formatVersion, KDF: kdfName, Iterations: iterations, Salt: salt}
+		hdrRaw, err := json.Marshal(hdr)
+		if err != nil {
+			return fmt.Errorf("vault: encode header: %w", err)
+		}
+		dataKey, err := randomBytes(keySize)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(hdrRaw)
+		f := fileDoc{Header: hdrRaw, HeaderSHA256: sum[:]}
+		if err := wrapKey(&f, hdr, dataKey, passphrase); err != nil {
+			return err
+		}
+		if err := writeEntries(dir, f, dataKey, map[string]storedEntry{}); err != nil {
+			return err
+		}
+		v = &Vault{mu: new(sync.Mutex), dir: dir, dataKey: dataKey}
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	hdr := header{Version: formatVersion, KDF: kdfName, Iterations: iterations, Salt: salt}
-	hdrRaw, err := json.Marshal(hdr)
-	if err != nil {
-		return nil, fmt.Errorf("vault: encode header: %w", err)
-	}
-	dataKey, err := randomBytes(keySize)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(hdrRaw)
-	v := &Vault{
-		dir:     dir,
-		file:    fileDoc{Header: hdrRaw, HeaderSHA256: sum[:]},
-		hdr:     hdr,
-		dataKey: dataKey,
-		entries: map[string]storedEntry{},
-	}
-	if err := v.wrapKey(passphrase); err != nil {
-		return nil, err
-	}
-	if err := v.persist(v.entries); err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -172,86 +181,71 @@ func Create(dir, passphrase string) (*Vault, error) {
 // ErrWrongPassphrase if the passphrase does not match, and ErrTampered if the
 // file fails authentication or asks for weaker key derivation than the default.
 func Open(dir, passphrase string) (*Vault, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, FileName))
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, FileName)); errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoVault
 	}
-	if err != nil {
-		return nil, fmt.Errorf("vault: read: %w", err)
-	}
-	var f fileDoc
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, ErrTampered
-	}
-	sum := sha256.Sum256(f.Header)
-	if !bytes.Equal(sum[:], f.HeaderSHA256) {
-		return nil, ErrTampered
-	}
-	var hdr header
-	if err := json.Unmarshal(f.Header, &hdr); err != nil {
-		return nil, ErrTampered
-	}
-	if hdr.Version != formatVersion {
-		return nil, fmt.Errorf("vault: unsupported format version %d", hdr.Version)
-	}
-	if hdr.KDF != kdfName {
-		return nil, fmt.Errorf("vault: unsupported key derivation %q", hdr.KDF)
-	}
-	if hdr.Iterations < iterations {
-		return nil, fmt.Errorf("%w: key derivation iteration count %d is below the minimum %d", ErrTampered, hdr.Iterations, iterations)
-	}
-	if hdr.Iterations > maxIterations {
-		return nil, fmt.Errorf("%w: key derivation iteration count %d is above the maximum %d", ErrTampered, hdr.Iterations, maxIterations)
-	}
-	if len(hdr.Salt) != saltSize {
-		return nil, ErrTampered
-	}
-
-	kek, check, err := passphraseKeys(passphrase, hdr)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(kek)
-	if subtle.ConstantTimeCompare(check, f.KeyCheck) != 1 {
-		return nil, ErrWrongPassphrase
-	}
-	dataKey, err := unseal(kek, f.WrappedKey, f.Header)
+	var v *Vault
+	err := withFileLock(dir, func() error {
+		f, err := readFileDoc(dir)
+		if err != nil {
+			return err
+		}
+		hdr, err := parseHeader(f)
+		if err != nil {
+			return err
+		}
+		kek, check, err := passphraseKeys(passphrase, hdr)
+		if err != nil {
+			return err
+		}
+		defer clear(kek)
+		if subtle.ConstantTimeCompare(check, f.KeyCheck) != 1 {
+			return ErrWrongPassphrase
+		}
+		dataKey, err := unseal(kek, f.WrappedKey, f.Header)
+		if err != nil {
+			return err
+		}
+		if len(dataKey) != keySize {
+			clear(dataKey)
+			return ErrTampered
+		}
+		entries, err := decryptEntries(dataKey, f)
+		if err != nil {
+			clear(dataKey)
+			return err
+		}
+		wipe(entries)
+		v = &Vault{mu: new(sync.Mutex), dir: dir, dataKey: dataKey}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(dataKey) != keySize {
-		clear(dataKey)
-		return nil, ErrTampered
-	}
-	plain, err := unseal(dataKey, f.Payload, f.Header)
-	if err != nil {
-		clear(dataKey)
-		return nil, err
-	}
-	defer clear(plain)
-	var doc payloadDoc
-	if err := json.Unmarshal(plain, &doc); err != nil {
-		clear(dataKey)
-		return nil, ErrTampered
-	}
-	entries := make(map[string]storedEntry, len(doc.Entries))
-	for _, e := range doc.Entries {
-		entries[e.Name] = e
-	}
-	return &Vault{dir: dir, file: f, hdr: hdr, dataKey: dataKey, entries: entries}, nil
+	return v, nil
 }
 
-// List returns every entry sorted by name, without values.
-func (v *Vault) List() []EntryInfo {
-	out := make([]EntryInfo, 0, len(v.entries))
-	for _, name := range slices.Sorted(maps.Keys(v.entries)) {
-		e := v.entries[name]
-		out = append(out, EntryInfo{Name: e.Name, Kind: e.Kind, Metadata: e.Metadata.clone(), HasSecret: len(e.Value) > 0})
+// List returns every entry sorted by name, without values. It reads the file
+// as it is now, so a failure to read or decrypt it is an error, never an
+// empty list.
+func (v *Vault) List() ([]EntryInfo, error) {
+	var out []EntryInfo
+	err := v.transact(false, func(_ *fileDoc, entries map[string]storedEntry) error {
+		out = make([]EntryInfo, 0, len(entries))
+		for _, name := range slices.Sorted(maps.Keys(entries)) {
+			e := entries[name]
+			out = append(out, EntryInfo{Name: e.Name, Kind: e.Kind, Metadata: e.Metadata.clone(), HasSecret: len(e.Value) > 0})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
-// Put creates or replaces the entry with e.Name and writes the vault.
+// Put creates or replaces the entry with e.Name and writes the vault. It
+// returns *InvalidEntryError if the entry is not bound to a valid destination.
 func (v *Vault) Put(e Entry) error {
 	if !namePattern.MatchString(e.Name) {
 		return ErrInvalidName
@@ -259,14 +253,19 @@ func (v *Vault) Put(e Entry) error {
 	if !e.Kind.valid() {
 		return ErrInvalidKind
 	}
-	next := maps.Clone(v.entries)
-	next[e.Name] = storedEntry{
-		Name:     e.Name,
-		Kind:     e.Kind,
-		Metadata: e.Metadata.clone(),
-		Value:    slices.Clone(e.Secret.value),
+	if err := validateEntry(e); err != nil {
+		return err
 	}
-	return v.persist(next)
+	return v.transact(true, func(_ *fileDoc, entries map[string]storedEntry) error {
+		clear(entries[e.Name].Value)
+		entries[e.Name] = storedEntry{
+			Name:     e.Name,
+			Kind:     e.Kind,
+			Metadata: e.Metadata.clone(),
+			Value:    slices.Clone(e.Secret.value),
+		}
+		return nil
+	})
 }
 
 // Remove deletes the entry with the given name and writes the vault.
@@ -274,22 +273,33 @@ func (v *Vault) Remove(name string) error {
 	if !namePattern.MatchString(name) {
 		return ErrInvalidName
 	}
-	if _, ok := v.entries[name]; !ok {
-		return ErrEntryNotFound
-	}
-	next := maps.Clone(v.entries)
-	delete(next, name)
-	return v.persist(next)
+	return v.transact(true, func(_ *fileDoc, entries map[string]storedEntry) error {
+		e, ok := entries[name]
+		if !ok {
+			return ErrEntryNotFound
+		}
+		clear(e.Value)
+		delete(entries, name)
+		return nil
+	})
 }
 
 // Use lends a copy of the entry's secret value to fn and zeroes that copy when
-// fn returns. It returns fn's error. fn must not retain the slice.
+// fn returns. It returns fn's error. fn must not retain the slice. No lock is
+// held while fn runs.
 func (v *Vault) Use(name string, fn func(secret []byte) error) error {
-	e, ok := v.entries[name]
-	if !ok {
-		return ErrEntryNotFound
+	var secret []byte
+	err := v.transact(false, func(_ *fileDoc, entries map[string]storedEntry) error {
+		e, ok := entries[name]
+		if !ok {
+			return ErrEntryNotFound
+		}
+		secret = slices.Clone(e.Value)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	secret := slices.Clone(e.Value)
 	defer clear(secret)
 	return fn(secret)
 }
@@ -300,39 +310,154 @@ func (v *Vault) ChangePassphrase(newPassphrase string) error {
 	if newPassphrase == "" {
 		return ErrEmptyPassphrase
 	}
-	prev := v.file
-	if err := v.wrapKey(newPassphrase); err != nil {
-		v.file = prev
-		return err
-	}
-	if err := writeAtomic(v.dir, v.file); err != nil {
-		v.file = prev
-		return err
-	}
-	return nil
+	return v.transact(false, func(f *fileDoc, _ map[string]storedEntry) error {
+		// The payload decrypted with f.Header as additional data, so the
+		// header is authentic.
+		hdr, err := parseHeader(*f)
+		if err != nil {
+			return err
+		}
+		if err := wrapKey(f, hdr, v.dataKey, newPassphrase); err != nil {
+			return err
+		}
+		return writeAtomic(v.dir, *f)
+	})
 }
 
-// wrapKey sets the key check and wrapped data key for passphrase. The header,
-// and with it the salt, stays the same for the life of the vault because it is
-// the additional authenticated data of the payload too.
-func (v *Vault) wrapKey(passphrase string) error {
-	kek, check, err := passphraseKeys(passphrase, v.hdr)
+// transact runs fn on the vault file and entries as they are now, holding the
+// in-process mutex and the cross-process file lock, then zeroes every value.
+// If write is true and fn succeeds, the entries are encrypted and written
+// before the lock is released.
+func (v *Vault) transact(write bool, fn func(f *fileDoc, entries map[string]storedEntry) error) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return withFileLock(v.dir, func() error {
+		f, err := readFileDoc(v.dir)
+		if err != nil {
+			return err
+		}
+		entries, err := decryptEntries(v.dataKey, f)
+		if err != nil {
+			return err
+		}
+		defer wipe(entries)
+		if err := fn(&f, entries); err != nil {
+			return err
+		}
+		if !write {
+			return nil
+		}
+		return writeEntries(v.dir, f, v.dataKey, entries)
+	})
+}
+
+// withFileLock runs fn while holding the exclusive cross-process lock on
+// LockFileName in dir. The operating system releases the lock if the process
+// dies, so the lock file never goes stale and is never removed.
+func withFileLock(dir string, fn func() error) error {
+	lock, err := os.OpenFile(filepath.Join(dir, LockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("vault: open lock file: %w", err)
+	}
+	defer lock.Close()
+	if err := lockFile(lock); err != nil {
+		return fmt.Errorf("vault: lock: %w", err)
+	}
+	defer func() { _ = unlockFile(lock) }()
+	return fn()
+}
+
+// readFileDoc reads FileName and checks the header checksum.
+func readFileDoc(dir string) (fileDoc, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, FileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileDoc{}, ErrNoVault
+	}
+	if err != nil {
+		return fileDoc{}, fmt.Errorf("vault: read: %w", err)
+	}
+	var f fileDoc
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return fileDoc{}, ErrTampered
+	}
+	sum := sha256.Sum256(f.Header)
+	if !bytes.Equal(sum[:], f.HeaderSHA256) {
+		return fileDoc{}, ErrTampered
+	}
+	return f, nil
+}
+
+// parseHeader decodes the header and refuses parameters this version does
+// not accept.
+func parseHeader(f fileDoc) (header, error) {
+	var hdr header
+	if err := json.Unmarshal(f.Header, &hdr); err != nil {
+		return header{}, ErrTampered
+	}
+	if hdr.Version != formatVersion {
+		return header{}, fmt.Errorf("vault: unsupported format version %d", hdr.Version)
+	}
+	if hdr.KDF != kdfName {
+		return header{}, fmt.Errorf("vault: unsupported key derivation %q", hdr.KDF)
+	}
+	if hdr.Iterations < iterations {
+		return header{}, fmt.Errorf("%w: key derivation iteration count %d is below the minimum %d", ErrTampered, hdr.Iterations, iterations)
+	}
+	if hdr.Iterations > maxIterations {
+		return header{}, fmt.Errorf("%w: key derivation iteration count %d is above the maximum %d", ErrTampered, hdr.Iterations, maxIterations)
+	}
+	if len(hdr.Salt) != saltSize {
+		return header{}, ErrTampered
+	}
+	return hdr, nil
+}
+
+// decryptEntries decrypts the payload of f. The caller must wipe the result.
+func decryptEntries(dataKey []byte, f fileDoc) (map[string]storedEntry, error) {
+	plain, err := unseal(dataKey, f.Payload, f.Header)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	var doc payloadDoc
+	if err := json.Unmarshal(plain, &doc); err != nil {
+		return nil, ErrTampered
+	}
+	entries := make(map[string]storedEntry, len(doc.Entries))
+	for _, e := range doc.Entries {
+		entries[e.Name] = e
+	}
+	return entries, nil
+}
+
+// wipe zeroes every secret value in entries.
+func wipe(entries map[string]storedEntry) {
+	for _, e := range entries {
+		clear(e.Value)
+	}
+}
+
+// wrapKey sets the key check and wrapped data key of f for passphrase. The
+// header, and with it the salt, stays the same for the life of the vault
+// because it is the additional authenticated data of the payload too.
+func wrapKey(f *fileDoc, hdr header, dataKey []byte, passphrase string) error {
+	kek, check, err := passphraseKeys(passphrase, hdr)
 	if err != nil {
 		return err
 	}
 	defer clear(kek)
-	wrapped, err := seal(kek, v.dataKey, v.file.Header)
+	wrapped, err := seal(kek, dataKey, f.Header)
 	if err != nil {
 		return err
 	}
-	v.file.KeyCheck = check
-	v.file.WrappedKey = wrapped
+	f.KeyCheck = check
+	f.WrappedKey = wrapped
 	return nil
 }
 
-// persist encrypts entries with a fresh nonce, writes the file and, only on
-// success, makes entries the in-memory state.
-func (v *Vault) persist(entries map[string]storedEntry) error {
+// writeEntries encrypts entries with a fresh nonce into the payload of f and
+// writes the file.
+func writeEntries(dir string, f fileDoc, dataKey []byte, entries map[string]storedEntry) error {
 	doc := payloadDoc{Entries: make([]storedEntry, 0, len(entries))}
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		doc.Entries = append(doc.Entries, entries[name])
@@ -342,18 +467,12 @@ func (v *Vault) persist(entries map[string]storedEntry) error {
 		return fmt.Errorf("vault: encode entries: %w", err)
 	}
 	defer clear(plain)
-	sealed, err := seal(v.dataKey, plain, v.file.Header)
+	sealed, err := seal(dataKey, plain, f.Header)
 	if err != nil {
 		return err
 	}
-	f := v.file
 	f.Payload = sealed
-	if err := writeAtomic(v.dir, f); err != nil {
-		return err
-	}
-	v.file = f
-	v.entries = entries
-	return nil
+	return writeAtomic(dir, f)
 }
 
 // writeAtomic writes f to a temporary file in dir, syncs it and renames it over
@@ -375,8 +494,8 @@ func writeAtomic(dir string, f fileDoc) error {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("vault: set file mode: %w", err)
+	if err := restrictToOwner(tmpName, false); err != nil {
+		return fmt.Errorf("vault: restrict file to its owner: %w", err)
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("vault: write: %w", err)

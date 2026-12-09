@@ -64,7 +64,7 @@ func newVaultWithEntry(t *testing.T) (string, *Vault) {
 		Kind: KindHTTPCredential,
 		Metadata: Metadata{
 			AllowedHosts:   []string{"api.example.com"},
-			HeaderTemplate: "Authorization: Bearer {{secret}}",
+			HeaderTemplate: "Authorization: Bearer {secret}",
 		},
 		Secret: NewSecret([]byte(testValue)),
 	})
@@ -104,10 +104,10 @@ func TestCreateOpenRoundTrip(t *testing.T) {
 		t.Fatalf("Use after reopen = %q, want stored value", got)
 	}
 	want := []EntryInfo{
-		{Name: "prod-api", Kind: KindHTTPCredential, Metadata: Metadata{AllowedHosts: []string{"api.example.com"}, HeaderTemplate: "Authorization: Bearer {{secret}}"}, HasSecret: true},
+		{Name: "prod-api", Kind: KindHTTPCredential, Metadata: Metadata{AllowedHosts: []string{"api.example.com"}, HeaderTemplate: "Authorization: Bearer {secret}"}, HasSecret: true},
 		{Name: "vps", Kind: KindSSHTarget, Metadata: Metadata{Host: "100.1.2.3", Port: 22, User: "deco"}},
 	}
-	got := reopened.List()
+	got := mustList(t, reopened)
 	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)
 	if !bytes.Equal(gotJSON, wantJSON) {
@@ -257,7 +257,7 @@ func TestSameContentEncryptsDifferently(t *testing.T) {
 		Kind: KindHTTPCredential,
 		Metadata: Metadata{
 			AllowedHosts:   []string{"api.example.com"},
-			HeaderTemplate: "Authorization: Bearer {{secret}}",
+			HeaderTemplate: "Authorization: Bearer {secret}",
 		},
 		Secret: NewSecret([]byte(testValue)),
 	}); err != nil {
@@ -274,7 +274,7 @@ func TestSameContentEncryptsDifferently(t *testing.T) {
 
 func TestListExposesNoValue(t *testing.T) {
 	_, v := newVaultWithEntry(t)
-	list := v.List()
+	list := mustList(t, v)
 	if len(list) != 1 || list[0].Name != "prod-api" || list[0].Kind != KindHTTPCredential || !list[0].HasSecret {
 		t.Fatalf("List = %+v", list)
 	}
@@ -289,7 +289,12 @@ func TestListExposesNoValue(t *testing.T) {
 
 func TestPutReplacesAndRemoveDeletes(t *testing.T) {
 	dir, v := newVaultWithEntry(t)
-	if err := v.Put(Entry{Name: "prod-api", Kind: KindHTTPCredential, Secret: NewSecret([]byte("rotated"))}); err != nil {
+	if err := v.Put(Entry{
+		Name:     "prod-api",
+		Kind:     KindHTTPCredential,
+		Metadata: Metadata{AllowedHosts: []string{"api.example.com"}, HeaderTemplate: "Authorization: Bearer {secret}"},
+		Secret:   NewSecret([]byte("rotated")),
+	}); err != nil {
 		t.Fatalf("Put replace: %v", err)
 	}
 	if got := useValue(t, v, "prod-api"); got != "rotated" {
@@ -308,7 +313,7 @@ func TestPutReplacesAndRemoveDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if got := reopened.List(); len(got) != 0 {
+	if got := mustList(t, reopened); len(got) != 0 {
 		t.Fatalf("List after remove and reopen = %+v, want empty", got)
 	}
 }
@@ -407,12 +412,12 @@ func TestNoTemporaryFilesLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != FileName {
+	if len(entries) != 2 || entries[0].Name() != FileName || entries[1].Name() != LockFileName {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Fatalf("vault directory = %v, want only %s", names, FileName)
+		t.Fatalf("vault directory = %v, want only %s and %s", names, FileName, LockFileName)
 	}
 }
 
@@ -427,7 +432,7 @@ func TestEntryValidation(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"a", "prod_api.v2-eu", strings.Repeat("a", 64)} {
-		if err := v.Put(Entry{Name: name, Kind: KindSSHTarget}); err != nil {
+		if err := v.Put(Entry{Name: name, Kind: KindSSHTarget, Metadata: Metadata{Host: "10.0.0.1", User: "deco"}}); err != nil {
 			t.Errorf("Put valid name %q: %v", name, err)
 		}
 	}
@@ -440,7 +445,7 @@ func TestEntryValidation(t *testing.T) {
 			t.Errorf("validation error leaks the value: %v", err)
 		}
 	}
-	if err := v.Put(Entry{Name: "login", Kind: KindWebLogin, Metadata: Metadata{AllowedOrigin: "https://app.example.com", User: "qa"}}); err != nil {
+	if err := v.Put(Entry{Name: "login", Kind: KindWebLogin, Metadata: Metadata{AllowedOrigin: "https://app.example.com", User: "qa"}, Secret: NewSecret([]byte(testValue))}); err != nil {
 		t.Errorf("Put web-login: %v", err)
 	}
 	if err := v.Remove("bad name"); !errors.Is(err, ErrInvalidName) {
