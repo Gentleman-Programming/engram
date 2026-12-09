@@ -180,6 +180,7 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
   `winpty engram vault ...` or another terminal. The vault directory
   and file get an access list with a single entry, for your user, and do not
   inherit permissions from the folder above.
+- **Other systems**: the vault commands refuse to run.
 
 ## What the vault promises, and what it does not
 
