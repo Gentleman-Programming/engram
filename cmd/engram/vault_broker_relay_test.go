@@ -154,9 +154,35 @@ func TestVaultAdminRefusesAlteredReplies(t *testing.T) {
 	}
 }
 
-// A request the broker refuses as unauthenticated (here: the relay changed
-// its body) carries no response proof; the CLI reports it without printing
-// the unauthenticated body.
+const vaultUnverified401 = "engram vault: a reply said the request was not authorized, but it could not be verified; the change may or may not have been applied. Check with \"engram vault grants\". A real refusal means the proof did not verify or the clocks of this command and the broker differ by more than a minute.\n"
+
+// A refusal of an unauthenticated request carries no response proof, so an
+// unsigned 401 cannot be trusted: for a change, something on the socket may
+// have delivered the request and answered 401 itself.
+func TestVaultAdminUnsigned401IsNotADefinitiveRefusal(t *testing.T) {
+	cfg, dir, v := brokerTestConfig(t)
+	startTestBroker(t, dir, v)
+	createSessionWithCLI(t, cfg, "agent")
+	real := swapSocket(t, dir, func(w http.ResponseWriter, r *http.Request, body []byte, real *http.Client) {
+		forward(t, real, r, body) // applied on the real broker
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"administrative request not authorized"}` + "\n"))
+	})
+
+	stubVaultTerminal(t, true, testVaultPass)
+	stdout, stderr, code := runVaultCmd(t, cfg, "grant", "agent", "vps")
+
+	if code != 1 || stdout != "" || stderr != vaultUnverified401 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if grants := realGrants(t, real, v); !strings.Contains(grants, `"vps"`) {
+		t.Fatalf("real broker grants = %s; the relay was meant to deliver the grant", grants)
+	}
+}
+
+// For session, grant and revoke a real 401 (the relay changed the body) is
+// reported the same way; for the read-only grants listing it stays a plain
+// refusal with the clock hint. The unauthenticated body is never printed.
 func TestVaultAdminReportsUnauthorizedWithClockHint(t *testing.T) {
 	cfg, dir, v := brokerTestConfig(t)
 	startTestBroker(t, dir, v)
@@ -167,10 +193,52 @@ func TestVaultAdminReportsUnauthorizedWithClockHint(t *testing.T) {
 
 	stubVaultTerminal(t, true, testVaultPass)
 	stdout, stderr, code := runVaultCmd(t, cfg, "session", "agent")
+	if code != 1 || stdout != "" || stderr != vaultUnverified401 {
+		t.Fatalf("session: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
 
+	stubVaultTerminal(t, true, testVaultPass)
+	stdout, stderr, code = runVaultCmd(t, cfg, "grants")
 	const want = "engram vault: the broker refused the request as not authorized: the proof did not verify, or the clocks of this command and the broker differ by more than a minute\n"
 	if code != 1 || stdout != "" || stderr != want {
-		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		t.Fatalf("grants: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+// A broker that accepts connections and never answers (suspended, or a
+// process holding the socket) must not hang the admin commands or entries.
+func TestVaultCommandsGiveUpOnSilentBroker(t *testing.T) {
+	cfg, dir, _ := brokerTestConfig(t)
+	l, err := net.Listen("unix", broker.SocketPath(dir))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	var held []net.Conn
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			held = append(held, c) // never answered
+		}
+	}()
+	old := vaultBrokerReplyTimeout
+	vaultBrokerReplyTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { vaultBrokerReplyTimeout = old })
+
+	stubVaultTerminal(t, true, testVaultPass)
+	stdout, stderr, code := runVaultCmd(t, cfg, "grant", "agent", "vps")
+	const noReply = "engram vault: no reply from the broker; the change may or may not have been applied. Check with \"engram vault grants\".\n"
+	if code != 1 || stdout != "" || stderr != noReply {
+		t.Fatalf("grant: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	t.Setenv("ENGRAM_VAULT_SESSION", strings.Repeat("ab", 32))
+	stdout, stderr, code = runVaultCmd(t, cfg, "entries")
+	if code != 1 || stdout != "" || stderr != "engram vault: the broker did not answer\n" {
+		t.Fatalf("entries: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

@@ -11,6 +11,10 @@ import (
 // one-minute window. The new broker must refuse both, or stopping the broker
 // would not turn everything off.
 func TestReplayAcrossRestartIsRefused(t *testing.T) {
+	// The clock seam stamps the held requests strictly before the second
+	// broker's start, whatever the resolution of the system clock.
+	t0 := time.Now()
+	setClock(t, t0)
 	dir, v := newVault(t)
 	first, err := Start(dir, v)
 	if err != nil {
@@ -25,6 +29,7 @@ func TestReplayAcrossRestartIsRefused(t *testing.T) {
 	hold := func(method, path, body string) held {
 		return held{method, path, []byte(body), signed(v, newNonce(t), now().UnixNano(), method, path, []byte(body))}
 	}
+	setClock(t, t0.Add(time.Second))
 	requests := []held{
 		hold("POST", "/v1/admin/sessions", `{"name":"deploy"}`),
 		hold("POST", "/v1/admin/grants", `{"session":"deploy","entry":"vps"}`),
@@ -38,6 +43,7 @@ func TestReplayAcrossRestartIsRefused(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
+	setClock(t, t0.Add(2*time.Second))
 	second, err := Start(dir, v)
 	if err != nil {
 		t.Fatalf("restart: %v", err)

@@ -262,6 +262,7 @@ type auditLine struct {
 	Destination string `json:"destination"`
 	Command     string `json:"command"`
 	Truncated   bool   `json:"command_truncated"`
+	BadEntry    bool   `json:"entry_invalid"`
 	Outcome     string `json:"outcome"`
 }
 

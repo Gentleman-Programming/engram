@@ -14,6 +14,8 @@ const (
 	outcomeDenied = "denied"
 	outcomeError  = "error"
 	outcomeOK     = "ok"
+	// outcomeStarted is the line written before an ssh run starts.
+	outcomeStarted = "started"
 
 	opSSH           = "ssh"
 	opSessionCreate = "session-create"
@@ -36,7 +38,10 @@ type auditRecord struct {
 	Destination string `json:"destination,omitempty"`
 	Command     string `json:"command,omitempty"`
 	Truncated   bool   `json:"command_truncated,omitempty"`
-	Outcome     string `json:"outcome"`
+	// InvalidEntry marks a request whose entry name was not a valid name; the
+	// name itself is not recorded.
+	InvalidEntry bool   `json:"entry_invalid,omitempty"`
+	Outcome      string `json:"outcome"`
 }
 
 // openAudit opens the audit log for appending, creating it owner-only. On

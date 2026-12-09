@@ -243,7 +243,17 @@ them the values. Everything is off by default: a new session can use nothing.
    `engram vault revoke deploy-check vps` takes it back, and `engram vault
    grants` lists every session and its grants (never tokens). Revoking stops
    new uses; it does not stop a command that is already running. Stop the
-   broker to end those.
+   broker to end those. A revoke always takes the grant away, even when the
+   audit log cannot be written; the broker then reports the failed write on
+   its standard error.
+
+   A grant covers the entry as it was when you granted it: its kind and its
+   destination (host, user and port for an `ssh-target`). If you later store
+   another destination under the same name, the grant stops working, the
+   agent no longer sees the entry, and `engram vault grants` shows it as
+   `vps (entry changed; grant again)`. Grant it again to cover the new
+   destination. Storing the entry again with the same destination keeps the
+   grant.
 
 4. Start the agent with the token in its environment:
 
@@ -302,14 +312,31 @@ the request was sent but no complete answer came back: the connection
 dropped, or something on the socket kept the request. Run
 `engram vault grants` to see what the broker holds now, and repeat the
 command if the change is missing. If `grants` prints the "reply did not come
-from the broker" message above, restart the broker first.
+from the broker" message above, restart the broker first. The admin commands
+and `engram vault entries` wait 10 seconds for an answer; `engram vault
+entries` then prints `engram vault: the broker did not answer`.
+`engram vault ssh` has no such limit, because a command may run for long.
 
-If it prints `the broker refused the request as not authorized: ...`, the
-broker did not accept the proof. The proof carries the time, and the broker
+If `engram vault session` got no reply and the name turns out to be taken
+when you check, the session was created but its token never reached you, and
+it cannot be shown again. Create a session with another name.
+
+`engram vault session`, `grant` and `revoke` cannot trust a "not
+authorized" reply, because the broker does not sign refusals of requests it
+could not authenticate. They print `a reply said the request was not
+authorized, but it could not be verified; the change may or may not have
+been applied. ...`; check with `engram vault grants`. `engram vault grants`
+prints `the broker refused the request as not authorized: ...`. A real
+refusal means the broker did not accept the proof. The proof carries the time, and the broker
 accepts it only within a minute of its own clock. The command and the broker
 run on the same machine and read the same clock, so this only happens if the
 clock jumps between the moment you start the command and the moment it is
 sent, or if something changed the request on the way.
+
+The broker also refuses every request stamped before it started. If the
+system clock is set backward after `engram vault serve` starts, every admin
+command is refused until the clock passes the broker's start time again.
+Restarting the broker fixes it at once.
 
 ### What the agent can and cannot do
 
@@ -368,7 +395,9 @@ described below; the broker does not defend against it.
 ### The audit log
 
 `audit.log` in the vault directory gets one JSON line for every
-`engram vault ssh` attempt, whether it ran or was refused, one line for every
+`engram vault ssh` attempt that was refused, two lines for every run (one
+with outcome `started` written before ssh starts, and one with the outcome
+when it ends), one line for every
 session created and every grant added or removed, and one line for every
 administrative request refused because its proof was missing, stale, reused
 or wrong. Listing entries is not recorded.
@@ -379,14 +408,19 @@ or wrong. Listing entries is not recorded.
 
 Fields: `time` (RFC 3339, UTC), `session` (empty when the token was unknown,
 and for refused administrative requests), `entry`, `operation` (`ssh`,
-`session-create`, `grant-add`, `grant-remove`, `grants-list`), `destination`
+`session-create`, `grant-add`, `grant-remove`, and `grants-list`, which only
+appears for refused requests), `destination`
 (`user@host`, with `:port` when the entry has one; only when the entry was
 granted and found), `command`, and `outcome` (`exit:N`, `denied`, `error`, or
-`ok` for administrative changes). For a refused request (`denied`) the
+`ok` for administrative changes, `started` before a run). For an `ssh`
+request whose entry is not a valid entry name, `entry` is empty and
+`"entry_invalid":true` is added, so the log does not hold the text sent. For
+a refused request (`denied`) the
 command is cut to its first 256 bytes and `"command_truncated":true` is
 added; a command that ran is recorded whole. It never contains a token, a
-proof, the passphrase or a secret value. If the log cannot be written, the
-broker refuses to run the command.
+proof, the passphrase or a secret value. If the `started` line cannot be
+written, the broker refuses to run the command; sessions and grants are
+refused too. A revoke still takes effect.
 
 On Linux and macOS the file has mode `0600`; on Windows it inherits the vault
 directory's owner-only access list.

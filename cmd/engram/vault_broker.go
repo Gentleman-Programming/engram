@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -101,14 +102,21 @@ func vaultCheckNames(args []string, labels []string, usage string) ([]string, in
 	return parsed.positional, 0
 }
 
-// vaultBrokerClient talks HTTP over the broker's Unix socket.
-func vaultBrokerClient(dir string) *http.Client {
+// vaultBrokerReplyTimeout bounds the wait for reply headers in the admin
+// commands and "engram vault entries". A variable so tests can shorten it.
+var vaultBrokerReplyTimeout = 10 * time.Second
+
+// vaultBrokerClient talks HTTP over the broker's Unix socket. A non-zero
+// replyTimeout bounds the wait for the reply headers; "engram vault ssh"
+// passes zero because a command may run for as long as it needs.
+func vaultBrokerClient(dir string, replyTimeout time.Duration) *http.Client {
 	path := broker.SocketPath(dir)
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", path)
 		},
+		ResponseHeaderTimeout: replyTimeout,
 	}}
 }
 
@@ -151,9 +159,10 @@ func vaultBrokerRefusal(resp *http.Response) int {
 }
 
 const (
-	vaultImpostorMsg     = "the reply did not come from the broker that holds this vault; stop the broker, check the vault directory, and start it again"
-	vaultNoReplyMsg      = `no reply from the broker; the change may or may not have been applied. Check with "engram vault grants".`
-	vaultUnauthorizedMsg = "the broker refused the request as not authorized: the proof did not verify, or the clocks of this command and the broker differ by more than a minute"
+	vaultImpostorMsg      = "the reply did not come from the broker that holds this vault; stop the broker, check the vault directory, and start it again"
+	vaultNoReplyMsg       = `no reply from the broker; the change may or may not have been applied. Check with "engram vault grants".`
+	vaultUnverified401Msg = `a reply said the request was not authorized, but it could not be verified; the change may or may not have been applied. Check with "engram vault grants". A real refusal means the proof did not verify or the clocks of this command and the broker differ by more than a minute.`
+	vaultUnauthorizedMsg  = "the broker refused the request as not authorized: the proof did not verify, or the clocks of this command and the broker differ by more than a minute"
 )
 
 // vaultAdmin sends one administrative request. It checks that a broker
@@ -191,7 +200,7 @@ func vaultAdmin(dir, method, path string, body, out any) int {
 	// Once the request may have left, a missing or incomplete reply does not
 	// mean nothing happened: something holding the socket may have kept the
 	// request or delivered it.
-	resp, err := vaultBrokerDo(vaultBrokerClient(dir), method, path, raw, header)
+	resp, err := vaultBrokerDo(vaultBrokerClient(dir, vaultBrokerReplyTimeout), method, path, raw, header)
 	if err != nil {
 		if vaultIsDialError(err) {
 			return vaultFail(vaultNoBrokerMsg)
@@ -206,7 +215,11 @@ func vaultAdmin(dir, method, path string, body, out any) int {
 	proofHex, signed := resp.Header[http.CanonicalHeaderKey(broker.ResponseProofHeader)]
 	if !signed && resp.StatusCode == http.StatusUnauthorized {
 		// The broker does not sign refusals of unauthenticated requests, so
-		// this body cannot be trusted and is not printed.
+		// this body cannot be trusted and is not printed. For a change, the
+		// 401 may come from something that delivered the request anyway.
+		if method != http.MethodGet {
+			return vaultFail(vaultUnverified401Msg)
+		}
 		return vaultFail(vaultUnauthorizedMsg)
 	}
 	proof, err := hex.DecodeString(strings.Join(proofHex, ""))
@@ -270,7 +283,14 @@ func vaultGrants(dir string, args []string) int {
 		return 0
 	}
 	for _, s := range g.Sessions {
-		entries := strings.Join(s.Entries, ", ")
+		names := make([]string, len(s.Entries))
+		for i, e := range s.Entries {
+			names[i] = e
+			if slices.Contains(s.Changed, e) {
+				names[i] = e + " (entry changed; grant again)"
+			}
+		}
+		entries := strings.Join(names, ", ")
 		if entries == "" {
 			entries = "(no grants)"
 		}
@@ -296,9 +316,12 @@ func vaultEntries(dir string, args []string) int {
 	if code != 0 {
 		return code
 	}
-	resp, code := vaultBrokerSend(vaultBrokerClient(dir), http.MethodGet, "/v1/entries", nil, map[string]string{"Authorization": "Bearer " + token})
-	if code != 0 {
-		return code
+	resp, err := vaultBrokerDo(vaultBrokerClient(dir, vaultBrokerReplyTimeout), http.MethodGet, "/v1/entries", nil, map[string]string{"Authorization": "Bearer " + token})
+	if err != nil {
+		if vaultIsDialError(err) {
+			return vaultFail(vaultNoBrokerMsg)
+		}
+		return vaultFail("the broker did not answer")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -334,7 +357,7 @@ func vaultSSH(dir string, args []string) int {
 	if err != nil {
 		return vaultFail(err.Error())
 	}
-	resp, code := vaultBrokerSend(vaultBrokerClient(dir), http.MethodPost, "/v1/ssh", body, map[string]string{"Authorization": "Bearer " + token})
+	resp, code := vaultBrokerSend(vaultBrokerClient(dir, 0), http.MethodPost, "/v1/ssh", body, map[string]string{"Authorization": "Bearer " + token})
 	if code != 0 {
 		return code
 	}

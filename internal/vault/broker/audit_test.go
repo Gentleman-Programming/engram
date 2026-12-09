@@ -28,6 +28,7 @@ func TestAuditRecordsRunsRefusalsAndAdminChanges(t *testing.T) {
 		{Session: "agent", Operation: "session-create", Outcome: "ok"},
 		{Session: "agent", Entry: "vps-port", Operation: "grant-add", Outcome: "ok"},
 		{Session: "agent", Entry: "keyed", Operation: "grant-add", Outcome: "ok"},
+		{Session: "agent", Entry: "vps-port", Operation: "ssh", Destination: "admin@db.example.com:2222", Command: "systemctl status app", Outcome: "started"},
 		{Session: "agent", Entry: "vps-port", Operation: "ssh", Destination: "admin@db.example.com:2222", Command: "systemctl status app", Outcome: "exit:3"},
 		{Session: "agent", Entry: "api", Operation: "ssh", Command: "cat /etc/passwd", Outcome: "denied"},
 		{Session: "agent", Entry: "keyed", Operation: "ssh", Destination: "root@k.example.com", Command: "uptime", Outcome: "denied"},
@@ -131,7 +132,11 @@ func TestAuditTruncatesDeniedCommands(t *testing.T) {
 	e.ssh(t, token, "api", "short")
 
 	_, lines := readAudit(t, e.dir)
-	ssh := lines[len(lines)-3:]
+	n := len(lines)
+	ssh := []auditLine{lines[n-4], lines[n-2], lines[n-1]} // the started line is checked apart
+	if started := lines[n-3]; started.Outcome != "started" || started.Command != long || started.Truncated {
+		t.Errorf("started line recorded %d bytes, outcome %q (truncated=%v)", len(started.Command), started.Outcome, started.Truncated)
+	}
 	if got := ssh[0]; got.Outcome != "denied" || got.Command != strings.Repeat("a", 255) || !got.Truncated {
 		t.Errorf("denied long command recorded as %q (%d bytes, truncated=%v)", got.Command, len(got.Command), got.Truncated)
 	}

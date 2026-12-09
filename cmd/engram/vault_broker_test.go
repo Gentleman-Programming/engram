@@ -162,6 +162,21 @@ func TestVaultAdminCommandsAgainstRunningBroker(t *testing.T) {
 	if code != 0 || stderr != "" || stdout != "vps  ssh-target  host=100.64.0.1 port=2222 user=deploy  secret: no\n" {
 		t.Fatalf("entries: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
+
+	// A grant follows the destination: the same name with another host is
+	// marked in the listing and no longer offered to the agent.
+	if err := v.Put(vault.Entry{Name: "vps", Kind: vault.KindSSHTarget, Metadata: vault.Metadata{Host: "10.9.9.9", Port: 2222, User: "deploy"}}); err != nil {
+		t.Fatalf("replace entry: %v", err)
+	}
+	stubVaultTerminal(t, true, testVaultPass)
+	stdout, stderr, code = runVaultCmd(t, cfg, "grants")
+	if code != 0 || stderr != "" || stdout != "agent  vps (entry changed; grant again)\nidle  (no grants)\n" {
+		t.Fatalf("grants after replacing the entry: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	stdout, stderr, code = runVaultCmd(t, cfg, "entries")
+	if code != 0 || stderr != "" || stdout != "No entries are granted to this session.\n" {
+		t.Fatalf("entries after replacing the entry: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
 }
 
 func TestVaultAdminWrongPassphraseSendsNothing(t *testing.T) {

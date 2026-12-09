@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -34,10 +35,13 @@ type GrantRequest struct {
 	Entry   string `json:"entry"`
 }
 
-// SessionGrants is one session in GrantsResponse.
+// SessionGrants is one session in GrantsResponse. Changed lists the granted
+// entries whose kind or destination differs from when they were granted;
+// those grants no longer work until the entry is granted again.
 type SessionGrants struct {
 	Name    string   `json:"name"`
 	Entries []string `json:"entries"`
+	Changed []string `json:"changed,omitempty"`
 }
 
 // GrantsResponse is the answer to GET /v1/admin/grants. It never holds tokens.
@@ -195,7 +199,7 @@ func (b *Broker) createSession(_ *http.Request, body []byte) (int, any) {
 		return failure(http.StatusInternalServerError, msgAuditAdmin)
 	}
 	b.sessions[req.Name] = token
-	b.grants[req.Name] = map[string]bool{}
+	b.grants[req.Name] = map[string]vault.EntryInfo{}
 	return http.StatusCreated, SessionResponse{Name: req.Name, Token: token}
 }
 
@@ -207,7 +211,8 @@ func (b *Broker) addGrant(_ *http.Request, body []byte) (int, any) {
 	if !b.hasSession(req.Session) {
 		return failure(http.StatusNotFound, fmt.Sprintf("no session named %q", req.Session))
 	}
-	if _, err := b.vault.Entry(req.Entry); err != nil {
+	info, err := b.vault.Entry(req.Entry)
+	if err != nil {
 		if errors.Is(err, vault.ErrEntryNotFound) || errors.Is(err, vault.ErrInvalidName) {
 			return failure(http.StatusNotFound, fmt.Sprintf("no entry named %q in the vault", req.Entry))
 		}
@@ -222,7 +227,9 @@ func (b *Broker) addGrant(_ *http.Request, body []byte) (int, any) {
 	if err := b.audit(auditRecord{Session: req.Session, Entry: req.Entry, Operation: opGrantAdd, Outcome: outcomeOK}); err != nil {
 		return failure(http.StatusInternalServerError, msgAuditAdmin)
 	}
-	granted[req.Entry] = true
+	// The grant is bound to the entry as it is now, so a different target
+	// later stored under the same name is not covered by it.
+	granted[req.Entry] = info
 	return http.StatusOK, req
 }
 
@@ -237,26 +244,39 @@ func (b *Broker) removeGrant(_ *http.Request, body []byte) (int, any) {
 	if !exists {
 		return failure(http.StatusNotFound, fmt.Sprintf("no session named %q", req.Session))
 	}
-	if !granted[req.Entry] {
+	if _, ok := granted[req.Entry]; !ok {
 		return failure(http.StatusNotFound, fmt.Sprintf("session %q has no grant for entry %q", req.Session, req.Entry))
 	}
-	if err := b.audit(auditRecord{Session: req.Session, Entry: req.Entry, Operation: opGrantRemove, Outcome: outcomeOK}); err != nil {
-		return failure(http.StatusInternalServerError, msgAuditAdmin)
-	}
+	// Taking access away never waits on the audit log: a revoke that failed
+	// for that reason would leave the access on.
 	delete(granted, req.Entry)
+	if err := b.audit(auditRecord{Session: req.Session, Entry: req.Entry, Operation: opGrantRemove, Outcome: outcomeOK}); err != nil {
+		log.Printf("engram vault broker: audit log write failed for a revoke (the grant was removed): %v", err)
+	}
 	return http.StatusOK, req
 }
 
 func (b *Broker) listGrants(_ *http.Request, _ []byte) (int, any) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := GrantsResponse{Sessions: make([]SessionGrants, 0, len(b.sessions))}
-	for _, name := range slices.Sorted(maps.Keys(b.sessions)) {
-		entries := slices.Sorted(maps.Keys(b.grants[name]))
-		if entries == nil {
-			entries = []string{}
+	grants := make(map[string]map[string]vault.EntryInfo, len(b.sessions))
+	for name := range b.sessions {
+		grants[name] = maps.Clone(b.grants[name])
+	}
+	b.mu.Unlock()
+	out := GrantsResponse{Sessions: make([]SessionGrants, 0, len(grants))}
+	for _, name := range slices.Sorted(maps.Keys(grants)) {
+		s := SessionGrants{Name: name, Entries: []string{}}
+		for _, entry := range slices.Sorted(maps.Keys(grants[name])) {
+			s.Entries = append(s.Entries, entry)
+			current, err := b.vault.Entry(entry)
+			if err != nil && !errors.Is(err, vault.ErrEntryNotFound) {
+				return failure(http.StatusInternalServerError, msgVaultRead)
+			}
+			if err == nil && !sameTarget(grants[name][entry], current) {
+				s.Changed = append(s.Changed, entry)
+			}
 		}
-		out.Sessions = append(out.Sessions, SessionGrants{Name: name, Entries: entries})
+		out.Sessions = append(out.Sessions, s)
 	}
 	return http.StatusOK, out
 }

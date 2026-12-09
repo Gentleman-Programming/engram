@@ -73,10 +73,21 @@ func (b *Broker) sessionFor(r *http.Request) (string, bool) {
 	return found, found != ""
 }
 
-func (b *Broker) isGranted(session, entry string) bool {
+// grantFor returns the entry as it was when it was granted to session.
+func (b *Broker) grantFor(session, entry string) (vault.EntryInfo, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.grants[session][entry]
+	info, ok := b.grants[session][entry]
+	return info, ok
+}
+
+// sameTarget reports whether an entry still has the kind and destination it
+// had when it was granted. A grant follows the destination, not the name: an
+// entry replaced by another target under the same name is not granted.
+func sameTarget(granted, current vault.EntryInfo) bool {
+	g, c := granted.Metadata, current.Metadata
+	return granted.Kind == current.Kind && g.Host == c.Host && g.Port == c.Port && g.User == c.User &&
+		slices.Equal(g.AllowedHosts, c.AllowedHosts) && g.AllowedOrigin == c.AllowedOrigin && g.HeaderTemplate == c.HeaderTemplate
 }
 
 func (b *Broker) listEntries(w http.ResponseWriter, r *http.Request) {
@@ -86,10 +97,10 @@ func (b *Broker) listEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	names := slices.Sorted(maps.Keys(b.grants[session]))
+	granted := maps.Clone(b.grants[session])
 	b.mu.Unlock()
 	out := EntriesResponse{Entries: []vault.EntryInfo{}}
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(granted)) {
 		info, err := b.vault.Entry(name)
 		if errors.Is(err, vault.ErrEntryNotFound) {
 			continue // removed from the vault after it was granted
@@ -97,6 +108,9 @@ func (b *Broker) listEntries(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, msgVaultRead)
 			return
+		}
+		if !sameTarget(granted[name], info) {
+			continue // replaced by another target under the same name
 		}
 		out.Entries = append(out.Entries, info)
 	}
@@ -112,6 +126,11 @@ func (b *Broker) runSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	session, ok := b.sessionFor(r)
 	rec := auditRecord{Session: session, Entry: req.Entry, Operation: opSSH, Command: req.Command, Outcome: outcomeDenied}
+	if req.Entry != "" && !vault.ValidName(req.Entry) {
+		// Not a name any entry can have: refused below like every other
+		// entry not granted, and not recorded, so it cannot fill the log.
+		rec.Entry, rec.InvalidEntry = "", true
+	}
 	refuse := func(status int, msg string) {
 		_ = b.audit(rec) // the request is refused whether or not the line is written
 		writeError(w, status, msg)
@@ -126,7 +145,9 @@ func (b *Broker) runSSH(w http.ResponseWriter, r *http.Request) {
 	case req.Command == "":
 		refuse(http.StatusBadRequest, "command must not be empty")
 		return
-	case !b.isGranted(session, req.Entry):
+	}
+	granted, ok := b.grantFor(session, req.Entry)
+	if !ok {
 		refuse(http.StatusForbidden, msgNotAvailable)
 		return
 	}
@@ -136,7 +157,7 @@ func (b *Broker) runSSH(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusInternalServerError, msgVaultRead)
 		return
 	}
-	if err != nil || info.Kind != vault.KindSSHTarget {
+	if err != nil || info.Kind != vault.KindSSHTarget || !sameTarget(granted, info) {
 		refuse(http.StatusForbidden, msgNotAvailable)
 		return
 	}
@@ -146,14 +167,14 @@ func (b *Broker) runSSH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The audit line is written after the command ends, with its outcome.
-	// Opening the log first makes sure it can be written before ssh starts.
-	audit, err := b.openAudit()
-	if err != nil {
+	// One line before ssh starts, so a run is on record even if the broker
+	// dies or the disk fills while it runs; if it cannot be written, ssh does
+	// not run. A second line records the outcome.
+	rec.Outcome = outcomeStarted
+	if err := b.audit(rec); err != nil {
 		writeError(w, http.StatusInternalServerError, msgAuditSSH)
 		return
 	}
-	defer audit.Close()
 
 	out := &frameWriter{w: w, rc: http.NewResponseController(w)}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -163,7 +184,7 @@ func (b *Broker) runSSH(w http.ResponseWriter, r *http.Request) {
 	if final.Exit != nil {
 		rec.Outcome = "exit:" + strconv.Itoa(*final.Exit)
 	}
-	if err := b.writeAudit(audit, rec); err != nil {
+	if err := b.audit(rec); err != nil {
 		log.Printf("engram vault broker: audit log write failed after an ssh run: %v", err)
 	}
 	out.write(final)

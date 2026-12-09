@@ -57,6 +57,12 @@ An `ssh-target` without a key covers hosts that authenticate the device itself
 ## Grants (the switches)
 
 - A grant is `(session, entry)`. No grant, no use. Default: none.
+- A grant is bound to the entry as it was when granted: its kind and its
+  destination fields (host, user and port for an `ssh-target`; the bound
+  hosts or origin for other kinds). If the entry is later replaced by another
+  destination under the same name, the grant no longer applies until the user
+  grants it again; the agent gets the same refusal as for an entry it was
+  never granted, and the entry is hidden from its list.
 - Only the user creates grants, from the TUI (`/gentle:customize`) or the
   desktop panel. The desktop RPC that sets them is not callable by the agent.
 - "Default grants" per project may be saved by the user so that new sessions in
@@ -181,7 +187,9 @@ socket, `broker.sock`, inside the vault directory, and speaks HTTP over it.
   reply did not come from the broker that holds the vault.
 
 Sessions and grants live only in the broker's memory. Stopping the broker
-ends every session and turns every switch off.
+ends every session and turns every switch off. A revoke always removes the
+grant, even if its audit line cannot be written: refusing it would leave the
+switch on.
 
 **SSH targets.** The agent sends an entry name and one command line. The
 broker runs the system `ssh` client itself, with a fixed set of options (batch
@@ -195,7 +203,11 @@ are not supported in this version.
 
 **Audit log.** `audit.log` in the vault directory, one JSON line per attempt,
 granted or denied: time, session, entry, operation, destination, command and
-outcome. Never a secret value.
+outcome. Never a secret value. A run gets a `started` line before `ssh`
+starts, so it is on record even if the broker dies while it runs; if that
+line cannot be written, `ssh` does not run. A second line records the
+outcome. An entry name that is not a valid name is not written; the line
+only marks it invalid, so a caller cannot fill the log with it.
 
 ## Where each piece lives
 

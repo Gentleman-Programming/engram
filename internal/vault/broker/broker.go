@@ -43,7 +43,10 @@ const (
 	ResponseProofHeader = "X-Vault-Response-Proof"
 
 	maxBodySize = 64 << 10
-	tokenSize   = 32
+	// maxSocketPath is a safe bound on a Unix socket path on every supported
+	// system (the hard limits are 104 to 108 bytes).
+	maxSocketPath = 100
+	tokenSize     = 32
 )
 
 // SSHProgram is the ssh client the broker runs. Tests replace it with a fake.
@@ -73,9 +76,9 @@ type Broker struct {
 	closed  bool
 
 	mu       sync.Mutex
-	sessions map[string]string          // session name -> token
-	grants   map[string]map[string]bool // session name -> entry names
-	used     map[string]int64           // verified nonces -> their timestamps
+	sessions map[string]string                     // session name -> token
+	grants   map[string]map[string]vault.EntryInfo // session -> entry -> entry as granted
+	used     map[string]int64                      // verified nonces -> their timestamps
 
 	auditMu sync.Mutex
 }
@@ -98,7 +101,7 @@ func Start(dir string, v *vault.Vault) (*Broker, error) {
 		served:   make(chan struct{}),
 		started:  now(),
 		sessions: map[string]string{},
-		grants:   map[string]map[string]bool{},
+		grants:   map[string]map[string]vault.EntryInfo{},
 		used:     map[string]int64{},
 	}
 	b.server = &http.Server{Handler: b.routes()}
@@ -123,6 +126,9 @@ func listen(path string) (net.Listener, error) {
 	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
+		if len(path) > maxSocketPath {
+			return nil, fmt.Errorf("vault broker: the vault directory path is too long for a Unix socket: %s is %d bytes, the limit is about %d bytes; set ENGRAM_DATA_DIR to a shorter directory", path, len(path), maxSocketPath)
+		}
 		return nil, fmt.Errorf("vault broker: listen: %w", err)
 	}
 	if runtime.GOOS != "windows" {
