@@ -19,6 +19,8 @@ Design and threat model: `docs/VAULT-DESIGN.md`.
 - **S6 — Vendor cannot know.** "Esas contraseñas no las puede saber quien haya hecho el software. Esas contraseñas las sabe quien utiliza".
   Acceptance: values are encrypted at rest with a user-derived key; the vault is excluded from sync, export and cloud.
 - **S7 — Whole stack.** "nosotros en el stack de Gentleman Programming, o sea, Gentle AI, Gentle Shell, Desktop, GPUI, en todos esos proyectos necesitamos tener la capacidad de utilizar esto".
+- **S8 — Three operating systems.** "esto debe andar en los 3 OS".
+  Acceptance: every vault piece builds and its tests pass on Linux, macOS and Windows; behavior that differs per system is stated in the docs.
 
 Assumptions (not user requirements): passphrase-unlocked vault; broker process inside the Engram binary; audit log of uses.
 
@@ -33,6 +35,7 @@ Assumptions (not user requirements): passphrase-unlocked vault; broker process i
 - [ ] T7 — Vault-owned web login tool (origin-bound, fill and submit in one step). S5. Risk: item 2.
 - [ ] T8 — Gentle AI installer: deny rules for the vault directory in Claude Code and OpenCode. S7. Risk: item 2.
 - [ ] T9 — Engram issue with this design for approval (required by `CONTRIBUTING.md` before a PR); `SECURITY.md` threat-model update. Needs the user's go-ahead to publish.
+- [ ] T10 — Windows file protection: owner-only ACL on the vault directory and file through `golang.org/x/sys/windows` (already a dependency), with a Windows test. S6, S8. Risk: item 2.
 
 Forecast: well over 400 authored lines in total; T1 alone is about 400 with tests.
 
@@ -47,3 +50,6 @@ Forecast: well over 400 authored lines in total; T1 alone is about 400 with test
 - **L7 (2026-12-09, verification of T1):** independent verifier found two blockers, both fixed with regression tests in `internal/vault/hardening_test.go`: an unlocked `Vault` printed secrets and the data key through `fmt` and `slog`; no test pinned the header as authenticated data. Also fixed: no upper bound on the iteration count (planted file hung `Open`). Not verified by execution: POSIX file modes (test skips on Windows) and the race detector (needs cgo here).
 - **L8 (2026-12-09, follow-ups from verification):** before T3, add a mutex and a lock file (two writers lose updates; racing `Create` can overwrite). T2 must reject a `HeaderTemplate` without a placeholder, because `List` returns it. Open design item: key rotation that revokes old copies. Minor: derive both passphrase keys from one PBKDF2 block to halve unlock time; fsync the directory after rename; `Create` changes the mode of an existing directory.
 - **L9 (2026-12-09, native review of T1):** commit `08d7ca8`, assessed high (escalated, item 2), consent granted by the user, lenses risk, resilience and reliability. Outcome: approved and acknowledged (lineage `review-add42e5eb0aba748`); no correction opened. Six non-blocking advisory findings to weigh in T2/T3: `vault.go:114-121` (risk), `vault.go:132-139` and `vault.go:303-311` (reliability), `vault.go:390-394` and `vault.go:135-139` (resilience), `crypto.go:44` (suggestion). Reviewed boundary is now `08d7ca8`.
+- **L10 (2026-12-09, user, verbatim):** "esto debe andar en los 3 OS". Added S8 and T10.
+- **L11 (2026-12-09, evidence for S8 on T1):** `go vet ./internal/vault/...` clean for linux, darwin and windows on amd64 and arm64 with `CGO_ENABLED=0`. Tests pass on Windows (native) and on Linux (test binary cross-compiled and run in WSL Ubuntu on a native filesystem, 22 of 22 including `TestFileAndDirectoryModes`). macOS: compiled only, not executed; Engram CI runs macos-15 on a pull request. Gap: on Windows `Chmod` does not restrict access, so the vault file relies on the ACL inherited from the user profile (T10).
+- **L12 (2026-12-09, S8 consequences for later tasks):** T3 broker transport must be a Unix socket on Linux and macOS and a named pipe on Windows (Engram's socket listener is POSIX only, `internal/server/unix_socket_unix.go`); SSH brokering must cover the Windows OpenSSH agent pipe as well as `SSH_AUTH_SOCK`; broker hardening (threat-model row 8) is different code on each system.
