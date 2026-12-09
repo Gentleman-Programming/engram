@@ -555,3 +555,37 @@ func mustVaultList(t *testing.T, v *vault.Vault) []vault.EntryInfo {
 	}
 	return entries
 }
+
+// An option given with an empty value must be refused, not treated as absent:
+// "--port=" would otherwise store a target without the port the user asked
+// for and still report success.
+func TestVaultAddRejectsEmptyOptionValue(t *testing.T) {
+	base := []string{"add", "vps", "--kind", "ssh-target", "--host", "10.0.0.1", "--user", "deploy"}
+	cases := []struct {
+		name   string
+		extra  []string
+		option string
+	}{
+		{"empty --port=", []string{"--port="}, "--port"},
+		{"empty separate --port", []string{"--port", ""}, "--port"},
+		{"empty unused --origin", []string{"--origin="}, "--origin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, dir := vaultTestConfig(t)
+			createTestVault(t, dir)
+			stub := stubVaultTerminal(t, true, testVaultPass)
+			stdout, stderr, code := runVaultCmd(t, cfg, append(append([]string{}, base...), tc.extra...)...)
+			want := "engram vault: " + tc.option + " needs a value\n"
+			if code != 2 || stdout != "" || stderr != want {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 2 and %q", code, stdout, stderr, want)
+			}
+			if len(stub.prompts) != 0 {
+				t.Fatalf("prompted before rejecting the arguments: %q", stub.prompts)
+			}
+			if entries := mustVaultList(t, openTestVault(t, dir, testVaultPass)); len(entries) != 0 {
+				t.Fatalf("entry stored despite the error: %v", entries)
+			}
+		})
+	}
+}

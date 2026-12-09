@@ -142,6 +142,10 @@ func parseVaultArgs(args []string, valueFlags, boolFlags []string) (vaultArgs, s
 				i++
 				value = args[i]
 			}
+			if value == "" {
+				// An empty value is not the same as leaving the option out.
+				return out, name + " needs a value"
+			}
 			out.values[name] = append(out.values[name], value)
 		default:
 			return out, `unknown option (not shown, in case it holds a secret); run "engram vault --help"`
