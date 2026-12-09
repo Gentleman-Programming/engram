@@ -35,7 +35,8 @@ MARKER = "<!-- comment-guard -->"
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_PERMISSIONS = {"admin", "maintain", "write"}
 # The notes this workflow wrote: anyone can paste MARKER into a comment.
-MINE = '.[] | select(.user.login == "github-actions[bot]") | .body'
+TEXT = '[.title, .body] | map(. // "") | join("\\n")'
+NOTES = '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- comment-guard -->"))) | .id'
 
 # A ref that is only hex digits can be a commit from anyone's fork: GitHub
 # serves a fork's commits under the parent repository's address.
@@ -190,6 +191,12 @@ def has_write_access(repo, login):
     return out.strip() in TRUSTED_PERMISSIONS
 
 
+def notes(repo, number):
+    """The ids of this workflow's notes on the issue, oldest first."""
+    out = gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", NOTES, check=False)
+    return sorted(int(i) for i in out.split())
+
+
 def note(author, reason, kind):
     what = "A comment" if kind == "comment" else "This issue's text"
     return (
@@ -221,14 +228,24 @@ def main():
         return
     if has_write_access(repo, author):
         return
+    # The author may have taken the command out while this job waited: judge the text as it is now.
+    path, jq = (f"issues/comments/{comment['id']}", '.body // ""') if comment else (f"issues/{number}", TEXT)
+    try:
+        reason = verdict(gh("api", f"repos/{repo}/{path}", "--jq", jq), repo.split("/")[0])
+    except subprocess.CalledProcessError:
+        return  # Already deleted.
+    if not reason:
+        return
     print(f"{kind} by {author} on #{number}: {reason}")
 
     if kind == "comment":
         gh("api", "-X", "DELETE", f"repos/{repo}/issues/comments/{comment['id']}")
         # One note per issue, however many comments a spam run leaves.
-        existing = gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", MINE, check=False)
-        if MARKER not in existing:
+        if not notes(repo, number):
             gh("api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={note(author, reason, kind)}")
+            # Two jobs can both find no note and both write one: each keeps the oldest.
+            for extra in notes(repo, number)[1:]:
+                gh("api", "-X", "DELETE", f"repos/{repo}/issues/comments/{extra}", check=False)
         return
 
     fields = ["-f", f"body={note(author, reason, kind)}", "-f", "state=closed", "-f", "state_reason=not_planned"]
