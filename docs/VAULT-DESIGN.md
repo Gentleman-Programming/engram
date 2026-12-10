@@ -309,9 +309,17 @@ the session.** The agent asks (`POST /v1/login`, `engram vault login`); the
 broker starts an installed Chromium-based browser, types the user name and
 the password there, submits, and returns the cookies and localStorage the
 site set, in Playwright's storage state shape. The agent loads that into its
-own browser. A second mode, typing into the agent's own browser, is not
-built: in that browser the agent controls the page and could read the field
-after it is filled.
+own browser.
+
+**Decision (2026-12-10): typing into the agent's own browser is not offered.**
+In that browser the agent controls the page. A live check of one agent
+browser showed it accepts a script that runs before the page's own scripts,
+so the agent could record the password while it is typed; the only promise
+left would be that the model is not given the password as text, which is not
+the guarantee this vault makes. The same check showed that a session can be
+loaded into such a browser from outside (cookies and localStorage can be
+set), so the isolated mode works with it. To record a complete login on
+video, use a demo account whose password does not matter, without the vault.
 
 Why a private pipe and not a debugging port: a DevTools port on localhost is
 reachable by every process of the user, the agent included, and gives full
