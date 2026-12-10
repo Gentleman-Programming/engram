@@ -226,6 +226,79 @@ func TestDetectProjectFull_GitRootNoRemote(t *testing.T) {
 	}
 }
 
+// TestDetectProjectFull_UnsupportedGitVersionNamesRequirement proves a Git that
+// rejects rev-parse --path-format (introduced in 2.31) reports the requirement
+// instead of falling back to a bare repository binding failure.
+func TestDetectProjectFull_UnsupportedGitVersionNamesRequirement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell Git stub")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	initGit(t, dir)
+
+	bin := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = \"--path-format=absolute\" ]; then\n" +
+		"    printf '%s\\n' \"error: unknown option path-format=absolute\" >&2\n" +
+		"    exit 129\n" +
+		"  fi\n" +
+		"done\n" +
+		"if [ \"$1\" = \"--version\" ]; then\n" +
+		"  printf '%s\\n' \"git version 2.30.0\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exec \"$REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := InspectLocalProject(context.Background(), dir); !errors.Is(err, ErrUnsupportedGitVersion) {
+		t.Fatalf("InspectLocalProject error = %v; want ErrUnsupportedGitVersion", err)
+	}
+
+	res := DetectProjectFull(dir)
+	if !errors.Is(res.Error, ErrUnsupportedGitVersion) {
+		t.Fatalf("DetectProjectFull error = %v; want ErrUnsupportedGitVersion", res.Error)
+	}
+	if errors.Is(res.Error, ErrRepositoryBinding) {
+		t.Fatalf("DetectProjectFull error = %v; want no ErrRepositoryBinding", res.Error)
+	}
+	if !strings.Contains(res.Error.Error(), "2.31") {
+		t.Fatalf("DetectProjectFull error = %v; want the Git 2.31 requirement", res.Error)
+	}
+
+	plain := t.TempDir()
+	if res := DetectProjectFull(plain); res.Error != nil || res.Source != SourceDirBasename {
+		t.Fatalf("non-repository fallback = %+v; want dir_basename", res)
+	}
+
+	// Older Git may echo the unknown revision option instead of rejecting it.
+	echo := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = \"--path-format=absolute\" ]; then\n" +
+		"    printf '%s\\n' \"--path-format=absolute\"\n" +
+		"  fi\n" +
+		"done\n" +
+		"if [ \"$1\" = \"--version\" ]; then\n" +
+		"  printf '%s\\n' \"git version 2.30.0\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exec \"$REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(echo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if res := DetectProjectFull(dir); !errors.Is(res.Error, ErrUnsupportedGitVersion) {
+		t.Fatalf("echoed path-format error = %v; want ErrUnsupportedGitVersion", res.Error)
+	}
+}
+
 func TestDetectProjectFull_NonGitDir(t *testing.T) {
 	dir := t.TempDir()
 	// Not a git repo — should fall back to basename of dir
