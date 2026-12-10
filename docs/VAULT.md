@@ -19,16 +19,20 @@ Built:
   never printed by any command.
 - The broker (`engram vault serve`): sessions, grants, an audit log, SSH to
   granted `ssh-target` entries that have no stored key, and HTTPS requests
-  with granted `http-credential` entries. See
-  [Letting an agent use an entry](#letting-an-agent-use-an-entry) and
-  [Calling an API with an http-credential](#calling-an-api-with-an-http-credential).
+  with granted `http-credential` entries, and web logins with granted
+  `web-login` entries in a browser of the broker's own. See
+  [Letting an agent use an entry](#letting-an-agent-use-an-entry),
+  [Calling an API with an http-credential](#calling-an-api-with-an-http-credential) and
+  [Logging in to a web app with a web-login](#logging-in-to-a-web-app-with-a-web-login).
 - `engram vault serve --stdio`, the broker started and administered by a
   harness. See [Driving the broker from a harness](#driving-the-broker-from-a-harness).
 
 Not built yet:
 
-- SSH targets with a stored private key and web logins through the broker.
-  Those entries can be stored and granted, but an agent cannot use them yet.
+- SSH targets with a stored private key. Those entries can be stored and
+  granted, but an agent cannot use them yet.
+- Web logins that type into the agent's own browser, and logins with a second
+  factor, a captcha, several steps or an identity provider on another origin.
 - Session switches in the terminal UI or the desktop panel. A harness can
   build them on `engram vault serve --stdio`; without one, grants are set
   with `engram vault grant` and `engram vault revoke`.
@@ -96,6 +100,7 @@ unless you pass `--replace`.
 | `--allow-host H` | `http-credential` | A host the credential may be sent to; repeat for more |
 | `--header TEMPLATE` | `http-credential` | The header to send, with `{secret}` where the value goes |
 | `--origin URL` | `web-login` | The only origin the login may be used on, e.g. `https://app.example.com` |
+| `--login-path P` | `web-login` | The path of the login page on that origin, e.g. `/login` (default `/`); no scheme, host, `..` segment or control characters |
 | `--secret` | `ssh-target` | Also store a secret (one line); the other kinds always ask for theirs |
 | `--replace` | all | Overwrite an existing entry with the same name |
 
@@ -125,7 +130,7 @@ A web login bound to one origin:
 
 ```
 $ engram vault add staging-admin --kind web-login \
-    --user qa@example.com --origin https://staging.example.com
+    --user qa@example.com --origin https://staging.example.com --login-path /login
 Vault passphrase:
 Secret value for "staging-admin":
 Added entry "staging-admin" (web-login).
@@ -143,7 +148,7 @@ non-secret metadata and whether it holds a secret. Values are never printed.
 $ engram vault list
 Vault passphrase:
 github-api  http-credential  allow-host=api.github.com header="Authorization: Bearer {secret}"  secret: yes
-staging-admin  web-login  user=qa@example.com origin=https://staging.example.com  secret: yes
+staging-admin  web-login  user=qa@example.com origin=https://staging.example.com login-path=/login  secret: yes
 vps  ssh-target  host=100.64.0.1 user=deploy  secret: no
 ```
 
@@ -198,6 +203,8 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
 | `engram vault ssh` ran the command | the command's own output | the remote exit status |
 | `engram vault http` got an HTTP response (any status, 4xx and 5xx included) | `HTTP <status>` and the response headers; the body on stdout | 0 |
 | `engram vault http` request failed after the broker accepted it, or the body was cut at 10 MiB | `engram vault: <reason>` | 1 |
+| `engram vault login` logged in | nothing; the session JSON on stdout | 0 |
+| `engram vault login` was refused or the login failed | `engram vault: <reason>` | 1 |
 | Any other vault error | `engram vault: <error>` | 1 |
 
 ## Operating systems
@@ -212,7 +219,7 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
   inherit permissions from the folder above. The broker listens on a Unix
   domain socket in that directory, which needs Windows 10 version 1803 or
   later; the directory's access list controls who can connect. The agent
-  commands (`entries`, `ssh`, `http`) need no console. `engram vault ssh` runs the
+  commands (`entries`, `ssh`, `http`, `login`) need no console. `engram vault ssh` runs the
   OpenSSH client that ships with Windows (`ssh` on the `PATH` of the terminal
   where the broker runs).
 - **Other systems**: the vault commands refuse to run.
@@ -359,7 +366,9 @@ The agent can:
 - run one command at a time on a granted `ssh-target`, as the user and on the
   host and port stored in the entry;
 - make one HTTPS request at a time with a granted `http-credential`, to a host
-  and port the entry allows.
+  and port the entry allows;
+- log in with a granted `web-login` in the broker's own browser and receive
+  the resulting session (cookies and localStorage), never the password.
 
 Through the broker, the agent cannot:
 
@@ -411,9 +420,10 @@ described below; the broker does not defend against it.
 ### The audit log
 
 `audit.log` in the vault directory gets one JSON line for every
-`engram vault ssh` or `engram vault http` attempt that was refused, two lines
-for every run or request (one with outcome `started` written before ssh starts
-or the request is sent, and one with the outcome when it ends), one line for
+`engram vault ssh`, `engram vault http` or `engram vault login` attempt that
+was refused, two lines for every run, request or login (one with outcome
+`started` written before ssh starts, the request is sent or the browser
+starts, and one with the outcome when it ends), one line for
 every
 session created and every grant added or removed, and one line for every
 administrative request refused because its proof was missing, stale, reused
@@ -424,16 +434,21 @@ or wrong. Listing entries is not recorded.
 ```
 
 Fields: `time` (RFC 3339, UTC), `session` (empty when the token was unknown,
-and for refused administrative requests), `entry`, `operation` (`ssh`, `http`,
+and for refused administrative requests), `entry`, `operation` (`ssh`, `http`, `login`,
 `session-create`, `grant-add`, `grant-remove`, `grants-list`, which only
 appears for refused requests, and `stdio-request`, a refused line on the
 harness channel), `destination`
 (`user@host`, with `:port` when the entry has one; for `http`,
-`METHOD host[:port]/path` without the query string, cut at 256 bytes; only
+`METHOD host[:port]/path` without the query string, cut at 256 bytes; for
+`login`, the allowed origin and the login path; only
 when the entry was granted and found), `command`, and `outcome` (`exit:N`,
-`status:NNN` for an HTTP response, `denied`, `entry_invalid` for a granted
+`status:NNN` for an HTTP response, `ok` for a login that handed back a
+session, `error:<class>` for a failed login (`no_browser`, `page_not_loaded`,
+`page_origin`, `no_form`, `form_origin`, `still_on_login_page`,
+`left_origin`, `session_holds_password`, `timeout`, `cancelled`,
+`browser_failed`), `denied`, `entry_invalid` for a granted
 entry the broker cannot use as stored, `error`, or `ok` for administrative
-changes, `started` before a run). For an `ssh`
+changes, `started` before a run). For an `ssh`, `http` or `login`
 request whose entry is not a valid entry name, `entry` is empty and
 `"entry_invalid":true` is added, so the log does not hold the text sent. For
 a refused request (`denied`) the
@@ -530,10 +545,100 @@ can make any request the API accepts with that credential. Grant API keys
 scoped to what the agent needs. See "HTTP credentials" in
 [VAULT-DESIGN.md](VAULT-DESIGN.md).
 
+### Logging in to a web app with a web-login
+
+A `web-login` holds a user name, a password, the one origin it may be used
+on and the path of the login page there. The agent asks the broker to log
+in; the broker opens the login page in a browser of its own, which the agent
+cannot reach, types the user name and the password, submits the form, and
+hands back the session the site set. The agent gets cookies and
+localStorage, never the password.
+
+1. Store the login (you, in a terminal):
+
+   ```
+   $ engram vault add staging-admin --kind web-login \
+       --user qa@example.com --origin https://staging.example.com --login-path /login
+   ```
+
+   The store accepts `https://host[:port]` origins, and `http://` only for
+   `localhost` and `127.0.0.1`; a login itself needs `https://`.
+
+2. Grant it to the session: `engram vault grant deploy-check staging-admin`.
+
+3. The agent logs in and saves the session:
+
+   ```
+   $ engram vault login staging-admin > state.json
+   ```
+
+   `--show` opens a visible browser window instead of a headless one, for
+   sites that behave differently headless. The window shows the login to
+   anyone at the screen.
+
+4. The agent loads the session in its own browser, for example in
+   Playwright:
+
+   ```js
+   const context = await browser.newContext({ storageState: "state.json" });
+   ```
+
+   Any tool that reads Playwright's storage state format can use it:
+   `{"cookies":[{"name","value","domain","path","expires","httpOnly","secure","sameSite"}],"origins":[{"origin","localStorage":[{"name","value"}]}]}`.
+
+What the broker does, in order:
+
+1. starts an installed Chrome, Edge or Chromium with a new, empty profile in
+   the vault directory, and drives it over a private pipe (never a network
+   port);
+2. opens the allowed origin plus the login path and waits for it to load;
+3. refuses if the page is not on the allowed origin (a redirect to an
+   identity provider, for example), finds the first visible password field
+   and the visible text or email field before it in the same form, and
+   refuses if the form posts to another origin;
+4. types the user name and the password, submits the form, and waits until
+   the page is on the allowed origin without a visible password field;
+5. reads the cookies the browser would send to the allowed origin and that
+   origin's localStorage, and refuses the whole result if any of them holds
+   the password (as typed or percent-encoded);
+6. closes the browser (kills it if it does not close) and deletes the
+   profile.
+
+Failures are fixed messages, exit code 1: `no Chromium-based browser was
+found; ...`, `the login page could not be loaded`, `the login page is not on
+the allowed origin`, `no login form was found on the login page`, `the login
+form posts to another origin`, `still on the login page after submitting:
+wrong credentials, a second factor or a captcha`, `the site left the allowed
+origin after submitting`, `the site keeps the password in its cookies or
+local storage, so the session is not handed over`, `the login did not finish
+within 1m0s`, `the browser failed`. Nothing from the page (text, title, URL
+beyond the origin, screenshots, console output) reaches the agent.
+
+Limits:
+
+- A whole login takes at most 60 seconds. A page built by scripts gets up to
+  5 seconds after it loads to show its form. A page that logs in without
+  loading a new document and keeps its password field visible is reported as
+  still on the login page only when the 60 seconds run out.
+- One login runs at a time per broker; a second waits for the first.
+- The browser is found in this order: the program named by
+  `ENGRAM_VAULT_BROWSER` in the broker's environment (set it where you start
+  the broker; the agent cannot choose it), then the usual install locations
+  of Chrome, Edge and Chromium, then, on Linux, `google-chrome`, `chromium`,
+  `chromium-browser` or `microsoft-edge` on the `PATH`.
+- A session cookie is not the password, but it acts as that user until it
+  expires or the site ends it. Use accounts of an isolated test tenant.
+- Not supported: second factors, captchas, logins split over several pages,
+  identity providers on another origin, and sites that keep the session in
+  anything other than cookies and localStorage.
+
+If you change an entry's origin or login path later, the grant stops working
+until you grant it again. See "Web login" in [VAULT-DESIGN.md](VAULT-DESIGN.md).
+
 ### Stopping the broker turns everything off
 
 Sessions and grants live only in the broker's memory. When you stop it, every
-session ends, every grant is gone, any command still running is stopped, the
+session ends, every grant is gone, any command or login still running is stopped, the
 socket file is removed and the vault key is cleared from memory. The next
 `engram vault serve` starts with no sessions.
 

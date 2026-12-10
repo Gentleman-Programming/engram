@@ -74,7 +74,7 @@ func validateEntry(e Entry) error {
 			return invalid("header_template", "must be \"Name: value\" on one line, with "+SecretPlaceholder+" in the value")
 		}
 	case KindWebLogin:
-		if err := onlyFields(m, "user", "allowed_origin"); err != nil {
+		if err := onlyFields(m, "user", "allowed_origin", "login_path"); err != nil {
 			return err
 		}
 		if !hasSecret {
@@ -89,8 +89,28 @@ func validateEntry(e Entry) error {
 		if !validOrigin(m.AllowedOrigin) {
 			return invalid("allowed_origin", "must be https://host or https://host:port (http only for localhost and 127.0.0.1)")
 		}
+		if m.LoginPath != "" && !validLoginPath(m.LoginPath) {
+			return invalid("login_path", "must be a path on the allowed origin starting with /: no scheme, host, backslash, .. segment or control characters")
+		}
 	}
 	return nil
+}
+
+// validLoginPath accepts a path (with an optional query) that stays on the
+// origin it is appended to. "//host" and "/\host" are read by browsers as
+// another host, and a ".." segment could climb out of a path the user meant.
+func validLoginPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsRune(p, '\\') || hasControl(p) {
+		return false
+	}
+	path, _, _ := strings.Cut(p, "?")
+	path, _, _ = strings.Cut(path, "#")
+	for _, seg := range strings.Split(path, "/") {
+		if seg == ".." || strings.EqualFold(seg, "%2e%2e") || strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+			return false
+		}
+	}
+	return true
 }
 
 // onlyFields refuses any metadata field the kind does not use.
@@ -105,6 +125,7 @@ func onlyFields(m Metadata, used ...string) error {
 		{"allowed_hosts", len(m.AllowedHosts) > 0},
 		{"allowed_origin", m.AllowedOrigin != ""},
 		{"header_template", m.HeaderTemplate != ""},
+		{"login_path", m.LoginPath != ""},
 	}
 	for _, f := range set {
 		if f.set && !slices.Contains(used, f.field) {

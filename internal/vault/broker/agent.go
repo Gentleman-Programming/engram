@@ -90,7 +90,8 @@ func (b *Broker) grantFor(session, entry string) (vault.EntryInfo, bool) {
 func sameTarget(granted, current vault.EntryInfo) bool {
 	g, c := granted.Metadata, current.Metadata
 	return granted.Kind == current.Kind && g.Host == c.Host && g.Port == c.Port && g.User == c.User &&
-		slices.Equal(g.AllowedHosts, c.AllowedHosts) && g.AllowedOrigin == c.AllowedOrigin && g.HeaderTemplate == c.HeaderTemplate
+		slices.Equal(g.AllowedHosts, c.AllowedHosts) && g.AllowedOrigin == c.AllowedOrigin && g.HeaderTemplate == c.HeaderTemplate &&
+		g.LoginPath == c.LoginPath
 }
 
 func (b *Broker) listEntries(w http.ResponseWriter, r *http.Request) {

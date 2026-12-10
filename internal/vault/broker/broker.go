@@ -12,6 +12,7 @@
 package broker
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -75,6 +76,11 @@ type Broker struct {
 	// earlier are refused.
 	started time.Time
 	closed  bool
+	// stopping ends when Close starts; it stops a login in progress.
+	stopping context.Context
+	stop     context.CancelFunc
+	// loginSlot holds one token while a login runs: one login at a time.
+	loginSlot chan struct{}
 
 	mu       sync.Mutex
 	sessions map[string][sha256.Size]byte          // session name -> SHA-256 of its token
@@ -104,7 +110,10 @@ func Start(dir string, v *vault.Vault) (*Broker, error) {
 		sessions: map[string][sha256.Size]byte{},
 		grants:   map[string]map[string]vault.EntryInfo{},
 		used:     map[string]int64{},
+
+		loginSlot: make(chan struct{}, 1),
 	}
+	b.stopping, b.stop = context.WithCancel(context.Background())
 	b.server = &http.Server{Handler: b.routes()}
 	go func() {
 		if err := b.server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
@@ -145,10 +154,11 @@ func listen(path string) (net.Listener, error) {
 }
 
 // Close stops listening, ends every connection (which stops any ssh command
-// still running), waits for the requests in flight and removes the socket
+// still running, and any login, whose browser is closed and profile removed), waits for the requests in flight and removes the socket
 // file. It does not close the vault. Closing twice is harmless.
 func (b *Broker) Close() error {
 	b.closeOnce.Do(func() {
+		b.stop()
 		b.closeErr = b.server.Close()
 		<-b.served
 		b.life.Lock()
@@ -173,6 +183,7 @@ func (b *Broker) routes() http.Handler {
 	mux.HandleFunc("GET /v1/entries", b.track(b.listEntries))
 	mux.HandleFunc("POST /v1/ssh", b.track(b.runSSH))
 	mux.HandleFunc("POST /v1/http", b.track(b.runHTTP))
+	mux.HandleFunc("POST /v1/login", b.track(b.runLogin))
 	mux.HandleFunc("POST /v1/admin/sessions", b.track(b.admin(opSessionCreate, b.createSession)))
 	mux.HandleFunc("POST /v1/admin/grants", b.track(b.admin(opGrantAdd, b.addGrant)))
 	mux.HandleFunc("DELETE /v1/admin/grants", b.track(b.admin(opGrantRemove, b.removeGrant)))

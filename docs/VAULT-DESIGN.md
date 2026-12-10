@@ -30,7 +30,7 @@ agent ──(session token)──> broker (engram vault serve) ───┘
                               │  holds the key in memory only
                               ├─ SSH: runs/authenticates the connection
                               ├─ HTTP: makes one request, adds the credential for allowed hosts
-                              └─ web login: fills and submits in one step
+                              └─ web login: logs in, in its own browser, and hands back the session
 ```
 
 - **Vault file**: `<DataDir>/vault/`, separate from `engram.db`, so sync, export,
@@ -49,7 +49,7 @@ agent ──(session token)──> broker (engram vault serve) ───┘
 |---|---|---|---|
 | `ssh-target` | name, host, port, user; optionally a private key | `ssh` through the broker to that host and user only | A shell on that host. The key never leaves the broker. |
 | `http-credential` | name, secret, allowed hosts, header template | Asks the broker to make one HTTPS request; the broker adds the header for allowed hosts only (not a proxy) | Responses, with the credential removed. Never the credential. |
-| `web-login` | name, username, password, allowed origin | A vault-owned tool fills and submits the login form in one step | A logged-in browser session for that origin. |
+| `web-login` | name, username, password, allowed origin, login path (optional, default `/`) | Asks the broker to log in; the broker types into a browser of its own, which the agent cannot reach, and submits | The session for that origin (cookies and localStorage, as Playwright storage state). Never the password. |
 
 An `ssh-target` without a key covers hosts that authenticate the device itself
 (signed devices, Tailscale SSH). The vault then stores only the permission.
@@ -84,11 +84,13 @@ Assets: secret values; the vault key; the grants.
 | 6 | Agent grants itself access | Grants are set only through the human surface; broker binds them to a session token the agent does not choose | Agent drives the desktop UI through computer use, if the user allowed that |
 | 7 | Agent reads the vault file or the key from disk | File is encrypted; key exists only in broker memory after unlock; harness denies the vault directory | None for the file itself |
 | 8 | Agent reads the broker's memory or attaches a debugger | Broker marks itself non-dumpable and tightens its process ACL | **Same OS user**: a determined process can defeat this on some systems |
-| 9 | Agent reads a password after the login form is filled | Fill and submit are one broker step; the agent cannot run page scripts in between | Page scripts of the target site see the password, as with any login |
+| 9 | Agent reads a password after the login form is filled | The login runs in the broker's own browser, driven over a private pipe; the agent gets only cookies and localStorage, and none that holds the password | Page scripts of the target site see the password, as with any login. A same-user process can read that browser's memory or profile while it runs |
 | 10 | Agent abuses what a grant gives (shell on the VPS, logged-in session) | Out of scope: that is the capability the user granted. Use least-privilege accounts and isolated test tenants | By design |
 | 11 | Ambient credentials bypass the vault (user's `ssh-agent`, `~/.ssh/config`) | Harness removes `SSH_AUTH_SOCK` and similar from agent subprocesses and denies remote commands that do not go through the broker | Lexical guards are bypassable without a sandbox |
 | 12 | Another process impersonates the broker's socket (renames it and binds its own) | Request proofs bound to one request, a one-minute window and single-use nonces; response proofs checked before the command reports anything | It can still make administrative commands fail, which is loud: the command reports that the reply did not come from the broker |
 | 13 | One session takes another session's token | Not mitigated at this level: the token is in the agent's environment, which another process of the same user can read | Sessions separate cooperating agents, not hostile ones |
+| 14 | A web login types the password into another site | The page and the form's action must both be on the allowed origin before anything is typed; a redirect elsewhere is refused | A site on the allowed origin that forwards what it receives |
+| 15 | The session handed back is used beyond the test | Out of scope: a session acts as that user until it expires, like row 10. Use accounts of an isolated test tenant | By design |
 
 ### Honest limit
 
@@ -299,6 +301,102 @@ Honest limits:
 - The header value is a Go string while the request is built and sent, so
   that copy cannot be zeroed; it is left to the garbage collector.
 
+## Web login (first version, isolated mode)
+
+**Decision: the vault logs in with a browser of its own and hands the agent
+the session.** The agent asks (`POST /v1/login`, `engram vault login`); the
+broker starts an installed Chromium-based browser, types the user name and
+the password there, submits, and returns the cookies and localStorage the
+site set, in Playwright's storage state shape. The agent loads that into its
+own browser. A second mode, typing into the agent's own browser, is not
+built: in that browser the agent controls the page and could read the field
+after it is filled.
+
+Why a private pipe and not a debugging port: a DevTools port on localhost is
+reachable by every process of the user, the agent included, and gives full
+control of the browser (read the fields, run scripts, read cookies). The
+broker starts the browser with `--remote-debugging-pipe` and never with
+`--remote-debugging-port`. On Linux and macOS the protocol runs over file
+descriptors 3 and 4, passed with `exec.Cmd.ExtraFiles`; on Windows over two
+anonymous pipes whose handles are inherited explicitly
+(`--remote-debugging-io-pipes`, `SysProcAttr.AdditionalInheritedHandles`)
+while the broker's ends are not inheritable. Messages are JSON, each ended
+by a NUL byte.
+
+The browser: `ENGRAM_VAULT_BROWSER` in the broker's environment if set (a
+human setting), else the usual install locations of Chrome, Edge and
+Chromium, then, on Linux, their names on `PATH`. It runs with a new profile
+directory inside the vault directory (owner-only, and denied to agents by
+the harness), with sync, extensions, background networking, component
+updates and pings off, headless unless the request asks to show it. Its
+output is discarded, since it can echo page console text.
+
+Flow, all in the broker:
+
+1. The entry must be granted, exist, be a `web-login` and still have the
+   origin and login path it had when granted; otherwise the same refusal as
+   on the other routes. Its origin must be `https` (the store also accepts
+   `http://localhost` and `http://127.0.0.1`; a login refuses them as
+   `entry_invalid`).
+2. Open origin plus login path; poll until the document has loaded (a single
+   load event proved unreliable). If the page is not on the allowed origin,
+   for example after a redirect to an identity provider, stop.
+3. In an isolated world (the page's scripts cannot replace the functions it
+   calls), find the first visible password field and, in the same form, the
+   last visible text or email field before it; a form built by scripts gets
+   up to 5 seconds to appear. Refuse if the form's resolved action is on
+   another origin.
+4. Focus each field through the protocol (`DOM.focus`), check that it has
+   focus and the page is still on the origin, and type with
+   `Input.insertText`. Submit with `requestSubmit()` evaluated in the page:
+   key and bare mouse events proved unreliable in a visible window. The
+   action origin is checked again just before submitting.
+5. Poll until the page shows the result: a new document, or the same one
+   without a visible password field. A new document still showing a password
+   field means the login failed (wrong credentials, a second factor, a
+   captcha); a page on another origin is refused.
+6. Read the cookies the browser would send to the allowed origin
+   (`Network.getCookies` for the origin's URLs only, kept only if their
+   domain is the origin's host or a parent of it) and the origin's
+   localStorage. If any name or value holds the password, as typed or
+   percent-encoded, the whole result is refused: a site that keeps the
+   password client-side would hand it to the agent.
+7. Close the browser (`Browser.close`, then kill after 3 seconds), wait for
+   it, and remove the profile, retrying for a few seconds because Windows
+   keeps its files locked for a moment. This runs on every outcome, when the
+   caller disconnects, and when the broker closes.
+
+The whole login is bounded at 60 seconds. One login runs at a time per
+broker. Failures are fixed messages by class; nothing from the page (text,
+title, URL beyond the origin, screenshots, console) reaches the agent, and
+the user name and password appear in no message, log line or audit line.
+The audit log gets a `started` line before the browser starts (no line, no
+browser) and an outcome line: `ok`, `denied`, `entry_invalid`, or
+`error:<class>`; the destination is the origin plus the login path.
+
+Changing the login path or the origin of an entry ends its grants, as a
+changed allowlist does.
+
+Honest limits:
+
+- What the agent receives is a session. A session cookie is not the
+  password, but it acts as that user until it expires or the site ends it.
+  Use accounts of an isolated test tenant.
+- Not supported: second factors, captchas, logins split over several pages,
+  identity providers on another origin, and sites that keep the session in
+  something other than cookies and localStorage (sessionStorage, IndexedDB,
+  memory).
+- A password stored client-side in another encoding (base64, encrypted)
+  is not recognized and would be handed over.
+- The broker's browser runs as the same operating-system user: a determined
+  process of that user can read its memory or its profile files while the
+  login runs. This is the same-user limit of "Honest limit" above.
+- The password is a Go string while it is sent to the browser, which cannot
+  be zeroed; it is left to the garbage collector.
+- With `--show`, the window shows the login to anyone at the screen.
+- A page whose post-login view still shows a password field (a "change
+  password" form) is reported as still on the login page.
+
 ## Broker driven by a harness
 
 A harness (Gentle Shell) gives the user a panel with switches. For that it has
@@ -359,7 +457,7 @@ is the same-user limit again, not a new one.
 
 | Project | Piece |
 |---|---|
-| Engram | `internal/vault` (store, crypto), `engram vault` CLI, broker, SSH and HTTP brokering, audit log |
+| Engram | `internal/vault` (store, crypto), `engram vault` CLI, broker, SSH and HTTP brokering, web login, audit log |
 | Gentle Shell | Session grants, tool-call guard, environment injection, TUI and desktop panel |
 | Gentle AI | Installer rules that deny the vault directory in other agents |
 

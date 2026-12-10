@@ -67,6 +67,10 @@ ENGRAM_VAULT_SESSION):
                            Make one HTTPS request with a granted http-credential;
                            the broker adds the credential, the body goes to stdout,
                            "HTTP <status>" and the headers to stderr
+  login <entry> [--show]   Log in with a granted web-login in the broker's own
+                           browser (headless unless --show); the session, never
+                           the password, goes to stdout as Playwright storage
+                           state JSON
 
 Options for add:
   --kind KIND        ssh-target, http-credential or web-login (required)
@@ -77,6 +81,7 @@ Options for add:
   --header TEMPLATE  http-credential: the header to send, with {secret} where the
                      value goes, e.g. "Authorization: Bearer {secret}"
   --origin URL       web-login: the only origin it may be used on, e.g. https://app.example.com
+  --login-path P     web-login: the path of the login page on that origin (default /)
   --secret           ssh-target: also store a secret (asked for in the terminal, one line);
                      http-credential and web-login always ask for their secret
   --replace          Overwrite an existing entry with the same name
@@ -85,13 +90,14 @@ Examples:
   engram vault init
   engram vault add vps --kind ssh-target --host 100.64.0.1 --user deploy
   engram vault add github-api --kind http-credential --allow-host api.github.com --header "Authorization: Bearer {secret}"
-  engram vault add staging-admin --kind web-login --user qa@example.com --origin https://staging.example.com
+  engram vault add staging-admin --kind web-login --user qa@example.com --origin https://staging.example.com --login-path /login
   engram vault list
   engram vault serve
   engram vault session deploy-check
   engram vault grant deploy-check vps
   ENGRAM_VAULT_SESSION=<token> engram vault ssh vps -- systemctl status app
   ENGRAM_VAULT_SESSION=<token> engram vault http github-api https://api.github.com/user
+  ENGRAM_VAULT_SESSION=<token> engram vault login staging-admin > state.json
 
 The vault lives in <data dir>/vault; ENGRAM_DATA_DIR sets the data directory.
 See docs/VAULT.md.
@@ -151,6 +157,8 @@ func runVault(dir string, args []string) int {
 		return vaultSSH(dir, rest)
 	case "http":
 		return vaultHTTP(dir, rest)
+	case "login":
+		return vaultLogin(dir, rest)
 	default:
 		// The word is not repeated: it may be a secret typed in the wrong place.
 		fmt.Fprintf(os.Stderr, "engram vault: unknown command (not shown)\n\n%s", vaultUsageText)
@@ -333,7 +341,7 @@ var vaultKinds = map[string]vault.Kind{
 
 func vaultAdd(dir string, args []string) int {
 	parsed, code := vaultCheckArgs(args, 1,
-		[]string{"--kind", "--host", "--port", "--user", "--allow-host", "--header", "--origin"},
+		[]string{"--kind", "--host", "--port", "--user", "--allow-host", "--header", "--origin", "--login-path"},
 		[]string{"--secret", "--replace"},
 		" (use --secret to be prompted)")
 	if code != 0 {
@@ -354,6 +362,7 @@ func vaultAdd(dir string, args []string) int {
 		AllowedHosts:   parsed.values["--allow-host"],
 		HeaderTemplate: parsed.last("--header"),
 		AllowedOrigin:  parsed.last("--origin"),
+		LoginPath:      parsed.last("--login-path"),
 	}
 	if p := parsed.last("--port"); p != "" {
 		port, err := strconv.Atoi(p)
@@ -445,6 +454,9 @@ func formatVaultEntry(e vault.EntryInfo) string {
 	}
 	if m.AllowedOrigin != "" {
 		meta = append(meta, "origin="+m.AllowedOrigin)
+	}
+	if m.LoginPath != "" {
+		meta = append(meta, "login-path="+m.LoginPath)
 	}
 	cols := []string{e.Name, string(e.Kind)}
 	if len(meta) > 0 {

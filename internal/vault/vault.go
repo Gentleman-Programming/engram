@@ -78,6 +78,10 @@ type Metadata struct {
 	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
 	AllowedOrigin  string   `json:"allowed_origin,omitempty"`
 	HeaderTemplate string   `json:"header_template,omitempty"`
+	// LoginPath is the path of a web-login's login page on its allowed
+	// origin; empty means "/". Vault files written before it existed have
+	// no such key and read as empty.
+	LoginPath string `json:"login_path,omitempty"`
 }
 
 func (m Metadata) clone() Metadata {
