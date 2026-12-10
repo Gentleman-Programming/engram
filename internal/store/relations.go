@@ -1246,6 +1246,19 @@ const actionableRelationsPredicate = ` AND NOT coalesce((r.judgment_status = 'pe
  (SELECT coalesce(nullif(o.project,''), s.project, '') FROM observations o
   LEFT JOIN sessions s ON s.id = o.session_id WHERE o.sync_id = r.target_id)), 0)`
 
+// sqliteTimeBoundLayout matches the layout created_at is persisted with (see Now
+// and AddObservation). Filter bounds are compared as text, so they must use the
+// stored layout: an RFC3339 bound ("2006-01-02T15:04:05Z") sorted after the space
+// of every stored row, and `created_at >= bound` then dropped the whole UTC day
+// the bound fell in (#2501).
+const sqliteTimeBoundLayout = "2006-01-02 15:04:05.000000000"
+
+// formatSQLiteTimeBound renders a created_at lower bound in the persisted layout
+// so a text comparison keeps the ordering of the timestamps themselves.
+func formatSQLiteTimeBound(t time.Time) string {
+	return t.UTC().Format(sqliteTimeBoundLayout)
+}
+
 // buildRelationsQuery constructs the SQL for ListRelations and CountRelations.
 // When countOnly=true, generates SELECT count(*) instead of the full column list.
 func buildRelationsQuery(opts ListRelationsOptions, countOnly bool) (string, []any) {
@@ -1280,7 +1293,7 @@ func buildRelationsQuery(opts ListRelationsOptions, countOnly bool) (string, []a
 	}
 	if !opts.SinceTime.IsZero() {
 		query += ` AND r.created_at >= ?`
-		args = append(args, opts.SinceTime.UTC().Format("2006-01-02T15:04:05Z"))
+		args = append(args, formatSQLiteTimeBound(opts.SinceTime))
 	}
 	if opts.ExcludeNotConflict {
 		query += ` AND r.relation != 'not_conflict'`
@@ -1459,7 +1472,7 @@ func (s *Store) scanProject(opts ScanOptions, allProjects bool) (ScanResult, err
 	}
 	if !opts.Since.IsZero() {
 		obsQuery += ` AND created_at >= ?`
-		obsArgs = append(obsArgs, opts.Since.UTC().Format("2006-01-02T15:04:05Z"))
+		obsArgs = append(obsArgs, formatSQLiteTimeBound(opts.Since))
 	}
 	obsQuery += ` AND id > ? ORDER BY id LIMIT ?`
 	obsArgs = append(obsArgs, opts.Cursor, limit+1)
