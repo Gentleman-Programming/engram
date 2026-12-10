@@ -820,7 +820,7 @@ Response:
 
 ### Environment Variables
 
-Release update checks are skipped for `version`, `--version`, `-v`, `help`, `--help`, and `-h`. `engram tui` performs its single update check from inside the TUI. Set `ENGRAM_NO_UPDATE_CHECK=1` to disable every update check, including the TUI check.
+Release update checks are skipped for `version`, `--version`, `-v`, `help`, `--help`, and `-h`. `engram tui` performs its single update check from inside the TUI. A completed check, including a failed GitHub request, is remembered for 24 hours under the platform user cache directory, so local commands pay for it at most once per window and a remembered failure is not retried. Set `ENGRAM_NO_UPDATE_CHECK=1` to disable every update check, including the TUI check.
 
 Only plain release versions (`X.Y.Z`, optionally prefixed with `v`) are compared.
 Development labels such as `main`, Go pseudo-versions, prereleases, and build

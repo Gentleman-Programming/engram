@@ -4267,6 +4267,9 @@ Environment:
                      Does not change Codex prompt capture or bypass session confirmation.
                      Mitigates slow confirmation; does not fix autosync latency.
   ENGRAM_AGENT_CLI   LLM runner for conflicts scan --semantic (claude or opencode)
+  ENGRAM_NO_UPDATE_CHECK
+                     Set to 1 to disable GitHub release update checks for every caller,
+                     including the TUI; true, yes, and on are also accepted.
   ENGRAM_CLOUD_AUTOSYNC
                      Set to 1 to enable background autosync; also requires
                      ENGRAM_CLOUD_TOKEN and ENGRAM_CLOUD_SERVER
