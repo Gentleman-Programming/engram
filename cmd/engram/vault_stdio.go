@@ -2,12 +2,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/vault"
 	"github.com/Gentleman-Programming/engram/v3/internal/vault/broker"
@@ -16,36 +21,101 @@ import (
 const (
 	vaultStdioTerminalMsg = `serve --stdio is meant to be started by a program, with the passphrase on its standard input; in a terminal, run "engram vault serve"`
 	vaultStdioBadRequest  = "each request must be one JSON object on one line"
+	vaultStdioBadKey      = "the channel key must be 64 lowercase hex characters (32 random bytes)"
+	vaultStdioNotAuth     = "the request is not authenticated with the channel key"
+	vaultStdioBadID       = "the request id must be an integer greater than every id already used on this channel"
+	vaultStdioBadHash     = "token_sha256 must be the SHA-256 of the session token, as 64 lowercase hex characters"
+
+	// Labels that make a request mac and a reply mac different values.
+	vaultStdioReqLabel  = "engram-vault-stdio req\n"
+	vaultStdioRespLabel = "engram-vault-stdio resp\n"
 )
 
-// vaultStdioRequest is one line a harness writes to "engram vault serve
-// --stdio" after the passphrase.
+// vaultStdioRequest is one request a harness writes to "engram vault serve
+// --stdio", as the JSON part of a "<mac> <json>" line.
 type vaultStdioRequest struct {
-	ID      json.Number `json:"id"`
-	Op      string      `json:"op"`
-	Name    string      `json:"name"`
-	Session string      `json:"session"`
-	Entry   string      `json:"entry"`
+	ID          int64  `json:"id"`
+	Op          string `json:"op"`
+	Name        string `json:"name"`
+	Session     string `json:"session"`
+	Entry       string `json:"entry"`
+	TokenSHA256 string `json:"token_sha256"`
 }
 
-// vaultStdioReply is the one line answered for each request. Exactly one of
-// Error, Token, Sessions and Entries is set, or none for grant and revoke.
+// vaultStdioReply is the one answer to each request. No reply ever holds a
+// session token.
 type vaultStdioReply struct {
-	ID       json.Number `json:"id"`
-	OK       bool        `json:"ok"`
-	Error    string      `json:"error,omitempty"`
-	Token    string      `json:"token,omitempty"`
-	Sessions any         `json:"sessions,omitempty"`
-	Entries  any         `json:"entries,omitempty"`
+	ID       int64  `json:"id"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Sessions any    `json:"sessions,omitempty"`
+	Entries  any    `json:"entries,omitempty"`
+}
+
+// vaultStdioChannel writes "<mac> <json>" lines with the channel key and
+// checks the lines the harness writes.
+type vaultStdioChannel struct {
+	key    []byte
+	out    io.Writer
+	lastID int64
+}
+
+func (c *vaultStdioChannel) mac(label string, payload []byte) []byte {
+	m := hmac.New(sha256.New, c.key)
+	m.Write([]byte(label))
+	m.Write(payload)
+	return m.Sum(nil)
+}
+
+// send writes v as one authenticated line.
+func (c *vaultStdioChannel) send(v any) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	line := hex.EncodeToString(c.mac(vaultStdioRespLabel, payload)) + " " + string(payload) + "\n"
+	_, err := io.WriteString(c.out, line)
+	return err
+}
+
+// open returns the JSON of an authenticated line, or false.
+func (c *vaultStdioChannel) open(line []byte) ([]byte, bool) {
+	const macLen = 2 * sha256.Size
+	if len(line) <= macLen || line[macLen] != ' ' {
+		return nil, false
+	}
+	got, err := hex.DecodeString(string(line[:macLen]))
+	if err != nil {
+		return nil, false
+	}
+	payload := line[macLen+1:]
+	return payload, hmac.Equal(got, c.mac(vaultStdioReqLabel, payload))
+}
+
+// parseLowerHex32 decodes exactly 64 lowercase hex characters.
+func parseLowerHex32(s string) ([32]byte, bool) {
+	var out [32]byte
+	if len(s) != 64 {
+		return out, false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return out, false
+		}
+	}
+	_, err := hex.Decode(out[:], []byte(s))
+	return out, err == nil
 }
 
 // vaultServeStdio is "engram vault serve --stdio": the broker started as a
-// child process by a harness. The first line of standard input is the
-// passphrase; this is the only command that reads it from a pipe, because
-// the pipe belongs to the parent process that asked the human for it. After
-// the ready line, each input line is one administrative request and each
-// output line its answer, in order. These requests carry no proof: only the
-// parent holds the pipe. Closing standard input stops the broker.
+// child process by a harness. Line 1 of standard input is the passphrase
+// (the only place it is read from a pipe) and line 2 a channel key the
+// harness chose. Every later line in both directions is authenticated with
+// that key, because another process of the same user may be able to reach
+// the pipe. Closing standard input stops the broker. See docs/VAULT.md.
 func vaultServeStdio(dir string, parsed vaultArgs) int {
 	if len(parsed.positional) != 0 {
 		return vaultUsageError("usage: engram vault serve [--stdio]")
@@ -55,17 +125,34 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 	}
 	// The streams are taken once: standard output carries only protocol lines.
 	in, out, human := os.Stdin, os.Stdout, os.Stderr
-	enc := json.NewEncoder(out)
-	enc.SetEscapeHTML(false)
-	fail := func(msg string) int {
-		_ = enc.Encode(map[string]string{"error": msg})
+	vaultHardenProcess(human)
+	bare := func(msg string) int {
+		raw, _ := json.Marshal(map[string]string{"error": msg})
+		_, _ = fmt.Fprintf(out, "%s\n", raw)
 		return 1
 	}
 
 	pass, err := vaultReadLine(in)
 	if err != nil {
-		return fail("read the passphrase from standard input: " + err.Error())
+		return bare("read the passphrase from standard input: " + err.Error())
 	}
+	defer clear(pass)
+	keyLine, err := vaultReadLine(in)
+	if err != nil {
+		return bare("read the channel key from standard input: " + err.Error())
+	}
+	key, ok := parseLowerHex32(string(keyLine))
+	clear(keyLine)
+	if !ok {
+		return bare(vaultStdioBadKey)
+	}
+	ch := &vaultStdioChannel{key: key[:], out: out}
+	defer clear(key[:])
+	fail := func(msg string) int {
+		_ = ch.send(map[string]string{"error": msg})
+		return 1
+	}
+
 	v, err := vault.Open(dir, string(pass))
 	clear(pass)
 	if err != nil {
@@ -85,7 +172,7 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 		Socket string `json:"socket"`
 		Dir    string `json:"dir"`
 	}{true, broker.SocketPath(abs), abs}
-	if err := enc.Encode(ready); err != nil {
+	if err := ch.send(ready); err != nil {
 		_ = b.Close()
 		fmt.Fprintf(human, "engram vault: write to standard output: %v\n", err)
 		return 1
@@ -95,7 +182,7 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 	stop := make(chan error, 2)
 	go func() { stop <- b.Wait() }()
 	go func() {
-		if err := vaultStdioLoop(bufio.NewReader(in), enc, b, v); err != nil {
+		if err := ch.loop(bufio.NewReader(in), b, v); err != nil {
 			fmt.Fprintf(human, "engram vault: %v\n", err)
 		}
 		stop <- nil
@@ -113,13 +200,14 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 	return 0
 }
 
-// vaultStdioLoop answers requests until standard input ends. It returns nil
-// at end of input, or the error that ended it.
-func vaultStdioLoop(in *bufio.Reader, enc *json.Encoder, b *broker.Broker, v *vault.Vault) error {
+// loop answers requests until standard input ends. It returns nil at end of
+// input, or the error that ended it.
+func (c *vaultStdioChannel) loop(in *bufio.Reader, b *broker.Broker, v *vault.Vault) error {
 	for {
 		line, readErr := in.ReadBytes('\n')
 		if len(line) > 0 { // every line gets one answer, a blank one included
-			if err := enc.Encode(vaultStdioAnswer(line, b, v)); err != nil {
+			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+			if err := c.send(c.answer(line, b, v)); err != nil {
 				return fmt.Errorf("write to standard output: %w", err)
 			}
 		}
@@ -132,26 +220,38 @@ func vaultStdioLoop(in *bufio.Reader, enc *json.Encoder, b *broker.Broker, v *va
 	}
 }
 
-func vaultStdioAnswer(line []byte, b *broker.Broker, v *vault.Vault) vaultStdioReply {
-	// The id is read on its own first, so a request with a bad field still
-	// gets its id back.
-	var head struct {
-		ID json.Number `json:"id"`
+func (c *vaultStdioChannel) answer(line []byte, b *broker.Broker, v *vault.Vault) vaultStdioReply {
+	payload, ok := c.open(line)
+	if !ok {
+		b.RecordRefusedStdioRequest()
+		return vaultStdioReply{Error: vaultStdioNotAuth}
 	}
-	if err := json.Unmarshal(line, &head); err != nil {
+	// The id is read on its own first, so a request with a bad field still
+	// gets its id back. Ids only go up, so a line cannot be replayed.
+	var head struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(payload, &head); err != nil {
 		return vaultStdioReply{Error: vaultStdioBadRequest}
 	}
-	var req vaultStdioRequest
-	if err := json.Unmarshal(line, &req); err != nil {
-		return vaultStdioReply{ID: head.ID, Error: vaultStdioBadRequest}
+	id, err := strconv.ParseInt(string(head.ID), 10, 64)
+	if err != nil || id <= c.lastID {
+		b.RecordRefusedStdioRequest()
+		return vaultStdioReply{Error: vaultStdioBadID}
 	}
-	reply := vaultStdioReply{ID: req.ID}
-	var err error
+	c.lastID = id
+	var req vaultStdioRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return vaultStdioReply{ID: id, Error: vaultStdioBadRequest}
+	}
+	reply := vaultStdioReply{ID: id}
 	switch req.Op {
 	case "session":
-		var s broker.SessionResponse
-		if s, err = b.CreateSession(req.Name); err == nil {
-			reply.Token = s.Token
+		hash, ok := parseLowerHex32(req.TokenSHA256)
+		if !ok {
+			err = errors.New(vaultStdioBadHash)
+		} else {
+			err = b.CreateSessionWithTokenHash(req.Name, hash)
 		}
 	case "grant":
 		err = b.AddGrant(req.Session, req.Entry)
@@ -173,7 +273,7 @@ func vaultStdioAnswer(line []byte, b *broker.Broker, v *vault.Vault) vaultStdioR
 		err = fmt.Errorf("unknown op %q; use session, grant, revoke, grants or entries", req.Op)
 	}
 	if err != nil {
-		return vaultStdioReply{ID: req.ID, Error: err.Error()}
+		return vaultStdioReply{ID: id, Error: err.Error()}
 	}
 	reply.OK = true
 	return reply

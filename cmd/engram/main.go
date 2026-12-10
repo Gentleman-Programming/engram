@@ -4235,7 +4235,7 @@ Commands:
                      typed into a terminal, never passed as arguments)
                        init, add <name> --kind KIND, list, remove <name>, passphrase
                        Broker: serve, session <name>, grant <session> <entry>, revoke <session> <entry>, grants
-                       Harness: serve --stdio (passphrase and JSON requests on standard input)
+                       Harness: serve --stdio (passphrase, channel key and authenticated JSON requests on standard input)
                        Agent (token in ENGRAM_VAULT_SESSION): entries, ssh <entry> -- <command...>
                        Run "engram vault --help" for options; see docs/VAULT.md
 

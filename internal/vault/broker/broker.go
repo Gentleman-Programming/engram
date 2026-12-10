@@ -13,6 +13,7 @@ package broker
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -76,7 +77,7 @@ type Broker struct {
 	closed  bool
 
 	mu       sync.Mutex
-	sessions map[string]string                     // session name -> token
+	sessions map[string][sha256.Size]byte          // session name -> SHA-256 of its token
 	grants   map[string]map[string]vault.EntryInfo // session -> entry -> entry as granted
 	used     map[string]int64                      // verified nonces -> their timestamps
 
@@ -100,7 +101,7 @@ func Start(dir string, v *vault.Vault) (*Broker, error) {
 		vault:    v,
 		served:   make(chan struct{}),
 		started:  now(),
-		sessions: map[string]string{},
+		sessions: map[string][sha256.Size]byte{},
 		grants:   map[string]map[string]vault.EntryInfo{},
 		used:     map[string]int64{},
 	}

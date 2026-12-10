@@ -215,36 +215,55 @@ A harness (Gentle Shell) gives the user a panel with switches. For that it has
 to administer the broker without asking for the passphrase on every change.
 
 `engram vault serve --stdio` is the broker started as a child process of the
-harness. Its standard input and output are a private channel between the two
-processes:
+harness, administered over the child's standard input and output. The
+protocol (version 2) is specified in `docs/VAULT.md`, "Driving the broker from
+a harness". In short:
 
 1. The harness asks the user for the passphrase once, with hidden input, and
    writes it as the first line of the child's standard input. This is the only
    place where the passphrase is read from a pipe; every other command still
    requires a terminal.
-2. The broker answers one JSON line: `{"ready":true,"socket":"<path>","dir":"<vault directory>"}`
-   or `{"error":"..."}` and a non-zero exit. The protocol is specified in
-   `docs/VAULT.md`, "Driving the broker from a harness".
-3. After that, each line the harness writes is one administrative request and
-   each line it reads is the answer: create a session, grant, revoke, list
-   grants, list entries (names and metadata, never values).
-4. When standard input closes, the broker stops. If the harness exits, every
+2. The second line is a channel key: 32 random bytes the harness generated.
+3. Every later line, in both directions, is `<mac> <json>` with an
+   HMAC-SHA256 under that key and a direction label, and request ids must
+   only go up. A line that does not verify, or reuses an id, changes nothing
+   and is audited as refused.
+4. Requests: create a session, grant, revoke, list grants, list entries
+   (names and metadata, never values).
+5. When standard input closes, the broker stops. If the harness exits, every
    session and switch goes with it.
 
-Requests on this channel need no proof: only the parent process holds the
-pipe, so the socket impersonation of threat 12 does not apply to it. The
-socket still serves agent requests, and still serves administrative requests
-with proofs for a human in a terminal.
+The pipe is not private. On Linux another process of the same user can open
+`/proc/<pid>/fd/0` of the broker, or the matching descriptor of the harness,
+with read-level ptrace access that Yama does not restrict; on Windows a
+process of the same user may be able to duplicate the handle. This was reproduced in WSL:
+a separate process wrote a `grant` line into the pipe of the first version and
+the broker applied it, and the same route could read replies. Hence:
 
-The harness keeps session tokens in its own memory. It does not put them in
-the agent's environment: the agent gets tools (`vault_entries`, `vault_ssh`)
-that the harness executes by running `engram vault ssh` with the token set
-only for that one child process. The model therefore never holds the token.
+- every line is authenticated with the channel key, so a writer without the
+  key changes nothing and cannot replay a line it saw;
+- session tokens never travel on the pipe: the harness chooses each token,
+  sends only its SHA-256, and no reply carries a token. The broker keeps only
+  token hashes, also for sessions created over the socket;
+- on Linux the broker sets `PR_SET_DUMPABLE` to 0 before it reads the
+  passphrase, in both serve modes, so other processes of the user cannot
+  open its `/proc/<pid>/fd` entries or read its memory.
 
-What this costs: the passphrase crosses one pipe, and the harness process
-holds the passphrase for an instant and the session tokens for as long as it
-runs. A process of the same user that can read the harness's memory or attach
-to it gets those; this is the same-user limit again, not a new one.
+The passphrase line is still exposed to a process that reads the pipe in the
+instant it is written: the same exposure as typing it into a terminal that
+another process of the same user can read. Not built: a restrictive process
+ACL for the broker on Windows, and hardening of the harness process.
+
+The harness keeps the channel key and the session tokens in its own memory.
+It does not put tokens in the agent's environment: the agent gets tools
+(`vault_entries`, `vault_ssh`) that the harness executes by running
+`engram vault ssh` with the token set only for that one child process. The
+model therefore never holds the token.
+
+What this costs: the harness process holds the passphrase for an instant and
+the channel key and session tokens for as long as it runs. A process of the
+same user that can read the harness's memory or attach to it gets those; this
+is the same-user limit again, not a new one.
 
 ## Where each piece lives
 

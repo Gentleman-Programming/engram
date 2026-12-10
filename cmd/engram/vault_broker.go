@@ -54,6 +54,7 @@ func vaultServe(dir string, args []string) int {
 	if _, code := vaultCheckArgs(args, 0, nil, nil, ""); code != 0 {
 		return code
 	}
+	vaultHardenProcess(os.Stderr)
 	v, code := vaultOpen(dir)
 	if code != 0 {
 		return code

@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -62,11 +63,13 @@ func (b *Broker) sessionFor(r *http.Request) (string, bool) {
 	if !ok || token == "" {
 		return "", false
 	}
+	// Only the SHA-256 of each token is kept; every hash is compared.
+	sum := sha256.Sum256([]byte(token))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	found := ""
-	for name, t := range b.sessions {
-		if subtle.ConstantTimeCompare([]byte(t), []byte(token)) == 1 {
+	for name, h := range b.sessions {
+		if subtle.ConstantTimeCompare(h[:], sum[:]) == 1 {
 			found = name
 		}
 	}

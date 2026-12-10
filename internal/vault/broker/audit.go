@@ -22,6 +22,9 @@ const (
 	opGrantAdd      = "grant-add"
 	opGrantRemove   = "grant-remove"
 	opGrantsList    = "grants-list"
+	// opStdioRequest is a request on the harness's stdio channel that was
+	// refused before it could be read: no or wrong mac, or a reused id.
+	opStdioRequest = "stdio-request"
 
 	// maxDeniedCommand bounds the command recorded for a refused request, so
 	// an unauthenticated caller cannot fill the log with large lines.

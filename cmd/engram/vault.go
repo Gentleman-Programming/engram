@@ -52,10 +52,10 @@ Broker commands (you run these in a terminal; they ask for the passphrase):
   grants                   List sessions and their grants (never tokens)
 
 Harness command (started by a program, not in a terminal):
-  serve --stdio            Run the broker as a child process: the first line of
-                           standard input is the passphrase, then one JSON request
-                           per line, one JSON answer per line; closing standard
-                           input stops it (see docs/VAULT.md)
+  serve --stdio            Run the broker as a child process: standard input gives
+                           the passphrase and a channel key, then one authenticated
+                           JSON request per line, each answered with one line;
+                           closing standard input stops it (see docs/VAULT.md)
 
 Agent commands (no terminal or passphrase; the session token is read from
 ENGRAM_VAULT_SESSION):

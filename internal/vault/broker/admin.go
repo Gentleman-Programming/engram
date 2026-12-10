@@ -2,6 +2,8 @@ package broker
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -59,6 +61,8 @@ const (
 	msgNotAuthorized = "administrative request not authorized: the proof is missing, invalid, reused or outside the one-minute window"
 	msgAuditAdmin    = "the audit log cannot be written; nothing was changed"
 	msgVaultRead     = "the vault could not be read"
+
+	msgBadSessionName = "invalid session name (1-64 characters: letters, digits, '.', '_', '-'; must start with a letter or digit)"
 )
 
 // now is the broker's clock. Tests move it.
@@ -208,27 +212,57 @@ func adminReply(status int, v any, err error) (int, any) {
 // checks a proof first, and by "engram vault serve --stdio", whose channel is
 // the parent process's pipe. Both write the same audit lines.
 
-// CreateSession creates a session and returns its token. It is refused, and
-// nothing is created, if the audit line cannot be written.
+// CreateSession creates a session with a new random token and returns the
+// token; this is the only time the broker has it, since it keeps only the
+// token's SHA-256. It is refused, and nothing is created, if the audit line
+// cannot be written.
 func (b *Broker) CreateSession(name string) (SessionResponse, error) {
 	if !vault.ValidName(name) {
-		return SessionResponse{}, adminErr(http.StatusBadRequest, "invalid session name (1-64 characters: letters, digits, '.', '_', '-'; must start with a letter or digit)")
+		return SessionResponse{}, adminErr(http.StatusBadRequest, msgBadSessionName)
 	}
 	token, err := randomHex(tokenSize)
 	if err != nil {
 		return SessionResponse{}, adminErr(http.StatusInternalServerError, "could not create a token")
 	}
+	if err := b.CreateSessionWithTokenHash(name, sha256.Sum256([]byte(token))); err != nil {
+		return SessionResponse{}, err
+	}
+	return SessionResponse{Name: name, Token: token}, nil
+}
+
+// CreateSessionWithTokenHash creates a session whose token the caller chose
+// and keeps; the broker receives only its SHA-256. An agent authenticates
+// with the token itself. It is refused, and nothing is created, if the audit
+// line cannot be written.
+func (b *Broker) CreateSessionWithTokenHash(name string, tokenHash [sha256.Size]byte) error {
+	if !vault.ValidName(name) {
+		return adminErr(http.StatusBadRequest, msgBadSessionName)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, exists := b.sessions[name]; exists {
-		return SessionResponse{}, adminErr(http.StatusConflict, fmt.Sprintf("a session named %q already exists", name))
+		return adminErr(http.StatusConflict, fmt.Sprintf("a session named %q already exists", name))
+	}
+	for _, h := range b.sessions {
+		if subtle.ConstantTimeCompare(h[:], tokenHash[:]) == 1 {
+			return adminErr(http.StatusConflict, "another session already uses this token")
+		}
 	}
 	if err := b.audit(auditRecord{Session: name, Operation: opSessionCreate, Outcome: outcomeOK}); err != nil {
-		return SessionResponse{}, adminErr(http.StatusInternalServerError, msgAuditAdmin)
+		return adminErr(http.StatusInternalServerError, msgAuditAdmin)
 	}
-	b.sessions[name] = token
+	b.sessions[name] = tokenHash
 	b.grants[name] = map[string]vault.EntryInfo{}
-	return SessionResponse{Name: name, Token: token}, nil
+	return nil
+}
+
+// RecordRefusedStdioRequest writes the audit line for a request on the
+// harness channel that was refused because it was not authenticated or
+// reused an id. Nothing from the request is recorded: it is untrusted.
+func (b *Broker) RecordRefusedStdioRequest() {
+	if err := b.audit(auditRecord{Operation: opStdioRequest, Outcome: outcomeDenied}); err != nil {
+		log.Printf("engram vault broker: audit log write failed for a refused stdio request: %v", err)
+	}
 }
 
 // AddGrant lets a session use an entry, bound to the entry's kind and
