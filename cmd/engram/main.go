@@ -876,6 +876,16 @@ func main() {
 		cmdDelete(cfg)
 	case "timeline":
 		cmdTimeline(cfg)
+	case "get":
+		cmdGet(cfg)
+	case "update":
+		cmdUpdate(cfg)
+	case "list":
+		cmdList(cfg)
+	case "pin":
+		cmdPin(cfg)
+	case "unpin":
+		cmdUnpin(cfg)
 	case "conflicts":
 		cmdConflicts(cfg)
 	case "doctor":
@@ -4158,7 +4168,8 @@ Commands:
                      Read-only offline store observation (JSON). It never opens, migrates or repairs
                      the store, and never authorizes automatic opening; see README
   search <query>     Search memories [--type TYPE] [--project PROJECT|--all] [--scope SCOPE] [--org ORG] [--limit N] [--match all|any]
-  save <title> <msg> Save a memory  [--type TYPE] [--project PROJECT] [--scope SCOPE] [--org ORG]
+  save <title> <msg> Save a memory  [--type TYPE] [--project PROJECT] [--scope SCOPE] [--org ORG] [--topic KEY]
+                       --topic KEY  Save again with the same key to revise that memory instead of adding one
   delete <obs_id>    Delete an observation [--hard] (soft-delete by default; --hard removes permanently)
   delete session <id>
                      Delete a session by ID (session must have no observations)
@@ -4168,6 +4179,11 @@ Commands:
                      Cascade-delete a project: soft-deletes observations (or hard if --hard),
                      removes prompts; with --hard also removes sessions
   timeline <obs_id>  Show chronological context around an observation [--before N] [--after N] [--project PROJECT|--all]
+  get <obs_id>       Print one observation in full [--json]
+  update <obs_id>    Edit an observation [--title T] [--content TEXT|-] [--type T] [--topic KEY]
+                     [--project P] [--find OLD --replace NEW]; --content - reads the content from stdin
+  list               List recent observations [--project PROJECT|--all] [--type TYPE] [--limit N] [--json]
+  pin <obs_id>       Pin an observation so context always includes it; unpin <obs_id> undoes it
   conflicts <sub>   Inspect and manage memory conflict relations
                        list     [--project P]  [--status S]  [--since RFC3339]  [--limit N]
                        show     <relation_id>
