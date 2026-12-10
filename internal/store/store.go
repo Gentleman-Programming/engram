@@ -8352,9 +8352,20 @@ func (s *Store) projectTombstoneSupersedesMutationTx(tx *sql.Tx, mutation SyncMu
 			return false, err
 		}
 	}
-	projectKey, _ := NormalizeProject(strings.TrimSpace(mutation.Project))
+	projectSpelling := strings.TrimSpace(mutation.Project)
+	projectKey, _ := NormalizeProject(projectSpelling)
 	if projectKey == "" {
 		return false, nil
+	}
+	// Project tombstones store the normalized key, so project-wide evidence can
+	// only cover a mutation journaled under that same spelling. Legacy case
+	// variants fold to one key but stay distinct projects: a tombstone recorded
+	// for one must not retire a sibling's queued update.
+	if projectSpelling != projectKey {
+		live, err := localProjectSpellingExistsTx(tx, projectSpelling)
+		if err != nil || live {
+			return false, err
+		}
 	}
 	var deletedAt string
 	var hardDelete bool
@@ -8371,6 +8382,14 @@ func (s *Store) projectTombstoneSupersedesMutationTx(tx *sql.Tx, mutation SyncMu
 	occurredAt := normalizeComparableTimestamp(mutation.OccurredAt)
 	deletedAt = normalizeComparableTimestamp(deletedAt)
 	return occurredAt != "" && deletedAt != "" && occurredAt <= deletedAt, nil
+}
+
+func localProjectSpellingExistsTx(tx *sql.Tx, project string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE project = ?)
+		OR EXISTS(SELECT 1 FROM observations WHERE project = ?)
+		OR EXISTS(SELECT 1 FROM user_prompts WHERE project = ?)`, project, project, project).Scan(&exists)
+	return exists, err
 }
 
 func syncMutationSupersededEvidence(mutation SyncMutation, trigger string) (string, error) {

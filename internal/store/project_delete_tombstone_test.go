@@ -152,6 +152,153 @@ func TestDeleteProjectTombstoneSupersedesOnlyPreDeleteMutations(t *testing.T) {
 	}
 }
 
+// TestDeleteProjectTombstoneSparesSurvivingLegacyCaseVariant pins issue #2498:
+// two legacy project spellings that fold to one normalized key are still
+// distinct stored projects, so the project-wide delete evidence recorded for
+// one must not retire the other's queued update.
+func TestDeleteProjectTombstoneSparesSurvivingLegacyCaseVariant(t *testing.T) {
+	for _, scope := range []string{"alpha", ""} {
+		name := scope
+		if name == "" {
+			name = "unscoped"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newTestStore(t)
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Both spellings fold to the same normalized key, so they share one
+			// enrollment entry; the deleted spelling is the enrolled one.
+			enrollTestProject(t, s, "alpha")
+			check(s.CreateSession("s-case-deleted", "alpha", "/tmp/alpha"))
+			if _, err := s.AddObservation(AddObservationParams{
+				SessionID: "s-case-deleted",
+				Type:      "decision",
+				Title:     "deleted project note",
+				Content:   "deleted content",
+				Project:   "alpha",
+				Scope:     "project",
+			}); err != nil {
+				t.Fatalf("add deleted-project observation: %v", err)
+			}
+			check(s.CreateSession("s-case-survivor", "alpha", "/tmp/alpha"))
+			if _, err := s.AddObservation(AddObservationParams{
+				SessionID: "s-case-survivor",
+				Type:      "decision",
+				Title:     "surviving note",
+				Content:   "surviving content",
+				Project:   "alpha",
+				Scope:     "project",
+			}); err != nil {
+				t.Fatalf("add surviving observation: %v", err)
+			}
+			var survivorSyncID string
+			if err := s.db.QueryRow(`SELECT sync_id FROM observations WHERE session_id = 's-case-survivor'`).Scan(&survivorSyncID); err != nil {
+				t.Fatalf("read surviving observation sync_id: %v", err)
+			}
+
+			// Current public writers normalize project names. Recreate the historical
+			// raw spelling of the surviving project so the two projects differ only
+			// by case.
+			if _, err := s.db.Exec(`UPDATE sessions SET project = 'Alpha' WHERE id = 's-case-survivor'`); err != nil {
+				t.Fatalf("relabel surviving session: %v", err)
+			}
+			if _, err := s.db.Exec(`UPDATE observations SET project = 'Alpha' WHERE session_id = 's-case-survivor'`); err != nil {
+				t.Fatalf("relabel surviving observation: %v", err)
+			}
+			if _, err := s.db.Exec(`UPDATE sync_mutations SET project = 'Alpha' WHERE project = 'alpha' AND entity_key IN ('s-case-survivor', ?)`, survivorSyncID); err != nil {
+				t.Fatalf("relabel surviving journal: %v", err)
+			}
+
+			// Fixture sanity: the two spellings are distinct stored projects with
+			// two queued local upserts each.
+			for _, spelling := range []string{"alpha", "Alpha"} {
+				var pending int
+				if err := s.db.QueryRow(`SELECT COUNT(*) FROM sync_mutations WHERE project = ? AND source = 'local' AND op = 'upsert' AND disposition = 'pending' AND acked_at IS NULL`, spelling).Scan(&pending); err != nil {
+					t.Fatalf("count %q pending mutations: %v", spelling, err)
+				}
+				if pending != 2 {
+					t.Fatalf("fixture: expected 2 pending upserts for %q (session+observation), got %d", spelling, pending)
+				}
+			}
+			type journalRow struct {
+				seq         int64
+				entity      string
+				entityKey   string
+				payload     string
+				disposition string
+			}
+			readSurvivor := func() []journalRow {
+				t.Helper()
+				rows, err := s.db.Query(`SELECT seq, entity, entity_key, payload, disposition FROM sync_mutations WHERE project = 'Alpha' ORDER BY seq ASC`)
+				if err != nil {
+					t.Fatalf("read surviving journal: %v", err)
+				}
+				defer rows.Close()
+				var journal []journalRow
+				for rows.Next() {
+					var row journalRow
+					if err := rows.Scan(&row.seq, &row.entity, &row.entityKey, &row.payload, &row.disposition); err != nil {
+						t.Fatalf("scan surviving journal: %v", err)
+					}
+					journal = append(journal, row)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("iterate surviving journal: %v", err)
+				}
+				return journal
+			}
+			before := readSurvivor()
+			if len(before) != 2 {
+				t.Fatalf("fixture: expected 2 surviving journal rows, got %d", len(before))
+			}
+
+			check(s.UnenrollProject("alpha"))
+			if _, err := s.DeleteProject("alpha", true); err != nil {
+				t.Fatalf("DeleteProject: %v", err)
+			}
+
+			report, err := s.SupersedeUnenrolledLegacyMutations(DefaultSyncTargetKey, scope, true)
+			check(err)
+
+			// Only the deleted project's queued upserts carry delete evidence.
+			if len(report.Actions) != 2 {
+				t.Fatalf("expected the 2 deleted-project mutations to be superseded, got %d actions (%+v)", len(report.Actions), report.Actions)
+			}
+			for _, action := range report.Actions {
+				if action.Project != "alpha" {
+					t.Fatalf("superseded action for surviving project spelling %q (%+v); deleting \"alpha\" must not retire \"Alpha\"", action.Project, action)
+				}
+			}
+			var deletedPending int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM sync_mutations WHERE project = 'alpha' AND disposition = 'pending' AND acked_at IS NULL`).Scan(&deletedPending); err != nil {
+				t.Fatalf("count deleted-project pending mutations: %v", err)
+			}
+			if deletedPending != 0 {
+				t.Fatalf("expected 0 pending mutations for the deleted spelling, got %d", deletedPending)
+			}
+
+			// The surviving project's queued upserts keep their journal evidence.
+			after := readSurvivor()
+			if len(after) != len(before) {
+				t.Fatalf("surviving journal rows = %d, want %d", len(after), len(before))
+			}
+			for i := range before {
+				if after[i] != before[i] {
+					t.Fatalf("surviving journal row changed: before=%+v after=%+v", before[i], after[i])
+				}
+				if after[i].disposition != SyncMutationDispositionPending {
+					t.Fatalf("surviving %s mutation disposition = %q, want %q", after[i].entity, after[i].disposition, SyncMutationDispositionPending)
+				}
+			}
+		})
+	}
+}
+
 // TestEnrollProjectAfterHardDeleteIgnoresProjectTombstone proves project
 // tombstones are invisible to the mutation backfill: backfill scans select
 // tombstones by project only, and only 'observation'/'session' rows can be
