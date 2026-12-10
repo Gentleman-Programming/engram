@@ -63,6 +63,10 @@ ENGRAM_VAULT_SESSION):
   ssh <entry> -- <command...>
                            Run one command on a granted ssh-target; its output and
                            exit status come back as if ssh ran it here
+  http <entry> [--method M] [--header "Name: value"]... [--data-stdin] <url>
+                           Make one HTTPS request with a granted http-credential;
+                           the broker adds the credential, the body goes to stdout,
+                           "HTTP <status>" and the headers to stderr
 
 Options for add:
   --kind KIND        ssh-target, http-credential or web-login (required)
@@ -87,6 +91,7 @@ Examples:
   engram vault session deploy-check
   engram vault grant deploy-check vps
   ENGRAM_VAULT_SESSION=<token> engram vault ssh vps -- systemctl status app
+  ENGRAM_VAULT_SESSION=<token> engram vault http github-api https://api.github.com/user
 
 The vault lives in <data dir>/vault; ENGRAM_DATA_DIR sets the data directory.
 See docs/VAULT.md.
@@ -144,6 +149,8 @@ func runVault(dir string, args []string) int {
 		return vaultEntries(dir, rest)
 	case "ssh":
 		return vaultSSH(dir, rest)
+	case "http":
+		return vaultHTTP(dir, rest)
 	default:
 		// The word is not repeated: it may be a secret typed in the wrong place.
 		fmt.Fprintf(os.Stderr, "engram vault: unknown command (not shown)\n\n%s", vaultUsageText)

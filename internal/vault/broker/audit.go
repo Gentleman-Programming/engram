@@ -14,10 +14,14 @@ const (
 	outcomeDenied = "denied"
 	outcomeError  = "error"
 	outcomeOK     = "ok"
-	// outcomeStarted is the line written before an ssh run starts.
+	// outcomeStarted is the line written before an ssh run or an http
+	// request starts.
 	outcomeStarted = "started"
+	// outcomeEntryInvalid is a granted entry the broker cannot use as stored.
+	outcomeEntryInvalid = "entry_invalid"
 
 	opSSH           = "ssh"
+	opHTTP          = "http"
 	opSessionCreate = "session-create"
 	opGrantAdd      = "grant-add"
 	opGrantRemove   = "grant-remove"

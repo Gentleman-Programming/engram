@@ -172,6 +172,7 @@ func (b *Broker) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/entries", b.track(b.listEntries))
 	mux.HandleFunc("POST /v1/ssh", b.track(b.runSSH))
+	mux.HandleFunc("POST /v1/http", b.track(b.runHTTP))
 	mux.HandleFunc("POST /v1/admin/sessions", b.track(b.admin(opSessionCreate, b.createSession)))
 	mux.HandleFunc("POST /v1/admin/grants", b.track(b.admin(opGrantAdd, b.addGrant)))
 	mux.HandleFunc("DELETE /v1/admin/grants", b.track(b.admin(opGrantRemove, b.removeGrant)))

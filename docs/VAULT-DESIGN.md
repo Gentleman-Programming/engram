@@ -29,7 +29,7 @@ user ──(TTY or desktop panel)──> engram vault CLI ──> vault file (en
 agent ──(session token)──> broker (engram vault serve) ───┘
                               │  holds the key in memory only
                               ├─ SSH: runs/authenticates the connection
-                              ├─ HTTP: proxy adds the credential for allowed hosts
+                              ├─ HTTP: makes one request, adds the credential for allowed hosts
                               └─ web login: fills and submits in one step
 ```
 
@@ -48,7 +48,7 @@ agent ──(session token)──> broker (engram vault serve) ───┘
 | Kind | Stored | How the agent uses it | What the agent ends up holding |
 |---|---|---|---|
 | `ssh-target` | name, host, port, user; optionally a private key | `ssh` through the broker to that host and user only | A shell on that host. The key never leaves the broker. |
-| `http-credential` | name, secret, allowed hosts, header template | Requests through the local proxy; the broker adds the header for allowed hosts only | Responses. Never the credential. |
+| `http-credential` | name, secret, allowed hosts, header template | Asks the broker to make one HTTPS request; the broker adds the header for allowed hosts only (not a proxy) | Responses, with the credential removed. Never the credential. |
 | `web-login` | name, username, password, allowed origin | A vault-owned tool fills and submits the login form in one step | A logged-in browser session for that origin. |
 
 An `ssh-target` without a key covers hosts that authenticate the device itself
@@ -80,7 +80,7 @@ Assets: secret values; the vault key; the grants.
 | 2 | Prompt injection asks the agent to reveal a secret | Same as 1: the agent has nothing to reveal | None known |
 | 3 | Vault file is copied or backed up | Authenticated encryption with a passphrase-derived key | Weak passphrase |
 | 4 | Vault leaves the machine through sync, export or cloud | Separate file outside every sync and export path; test that pins it | None known |
-| 5 | Agent uses a credential against another destination | Each entry is bound to hosts or an origin; the broker refuses others | None known |
+| 5 | Agent uses a credential against another destination | Each entry is bound to hosts or an origin; the broker refuses others and never follows a redirect with a credential | An allowed host that forwards what it receives (see "HTTP credentials") |
 | 6 | Agent grants itself access | Grants are set only through the human surface; broker binds them to a session token the agent does not choose | Agent drives the desktop UI through computer use, if the user allowed that |
 | 7 | Agent reads the vault file or the key from disk | File is encrypted; key exists only in broker memory after unlock; harness denies the vault directory | None for the file itself |
 | 8 | Agent reads the broker's memory or attaches a debugger | Broker marks itself non-dumpable and tightens its process ACL | **Same OS user**: a determined process can defeat this on some systems |
@@ -208,6 +208,77 @@ starts, so it is on record even if the broker dies while it runs; if that
 line cannot be written, `ssh` does not run. A second line records the
 outcome. An entry name that is not a valid name is not written; the line
 only marks it invalid, so a caller cannot fill the log with it.
+
+## HTTP credentials (first version)
+
+**Decision: a request operation, not a proxy.** The agent asks the broker to
+make one request (`POST /v1/http`, `engram vault http`), in the same shape as
+the SSH use. There is no CONNECT proxy and no TLS interception. A proxy that
+adds a header to HTTPS traffic has to terminate TLS, which needs a local
+certificate authority that every client of the agent trusts; that CA would be
+a new secret on disk and a way to read any TLS traffic of the user. A request
+operation needs none of that: the broker is the TLS client, checks the server
+certificate against the system roots, and the agent sees only the response.
+The cost is that an agent cannot point an arbitrary program at the
+credential; it uses the broker's command or route.
+
+Rules, all enforced in the broker:
+
+1. The entry must be granted, exist, be an `http-credential` and still have
+   the allowed hosts and template it had when granted. Otherwise the agent
+   gets the same refusal as for an entry it was never granted, on this route
+   and on the SSH route.
+2. The URL must be `https`, with no user name or password. Its host is
+   compared, lowercased and with one trailing dot removed, against the
+   allowed hosts normalized the same way; a non-ASCII host is refused. An
+   allowed host without a port allows only port 443; `host:port` allows only
+   that port. There are no wildcards or suffix matches, and an IP address
+   matches only if it is listed as written.
+3. The header comes from the entry's template, `Name: value with {secret}`.
+   The secret is borrowed from the vault for the duration of the request and
+   zeroed after. A template the broker cannot send (a header it owns, such as
+   `Host`, `Connection` or `Proxy-*`), or a secret that cannot be a header
+   value, is refused and audited as `entry_invalid`.
+4. The caller may not send the template's header (in any case), `Host`,
+   `Proxy-*`, `Connection`, `Transfer-Encoding`, `Content-Length`,
+   `Accept-Encoding`, `Upgrade`, `TE` or `Trailer`, nor `Authorization` and
+   `Cookie` when the template sets one of them; nor any name or value with
+   CR, LF or NUL. Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
+5. Redirects are never followed: a 3xx is returned as it came, so the
+   credential goes to no host, and no path, the caller did not name.
+6. The request body is at most 1 MiB. The broker waits at most 30 seconds for
+   the response headers, streams the body and cuts it at 10 MiB, saying so in
+   the last frame. The request is cancelled when the caller disconnects. The
+   transport is used only for these requests; TLS verification is always on,
+   and the process's HTTPS proxy settings are honored.
+7. The response comes back as NDJSON frames: the status and headers, then
+   the body in base64 frames, then an end or error frame. Hop-by-hop response
+   headers are dropped; the others, `Set-Cookie` included, are kept.
+8. Every occurrence of the exact secret bytes in a response header value or
+   in the body is replaced with `[redacted]`, also when it is split across
+   reads. When the body is cut at the limit, an ending that could be the
+   start of the secret is dropped. A response with a content encoding the
+   broker cannot decode (anything but gzip, which the transport decodes) is
+   not passed on, because the redaction could not see inside it.
+9. The audit log gets a `started` line before the request is sent and an
+   outcome line after: operation `http`, destination
+   `METHOD host[:port]/path` without the query string (cut at 256 bytes), and
+   outcome `status:NNN`, `denied`, `entry_invalid` or `error`.
+
+Honest limits:
+
+- The response of an allowed host is trusted not to transform the credential.
+  A host that returns it encoded (base64, reversed, hashed in a way that can
+  be undone) gets it past the redaction. Grant credentials only for hosts you
+  trust with them, which you already do by giving them the credential.
+- The agent can make the allowed host act for it: any request the API
+  accepts with that credential, the agent can make. That is the point of the
+  grant. Use credentials scoped to what the agent needs.
+- DNS is resolved by the broker when the request is made. Whoever controls
+  name resolution on the machine, or the allowed host's DNS, decides which
+  server gets the request; TLS verification is what ties it to the host name.
+- The header value is a Go string while the request is built and sent, so
+  that copy cannot be zeroed; it is left to the garbage collector.
 
 ## Broker driven by a harness
 

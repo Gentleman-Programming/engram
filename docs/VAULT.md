@@ -4,7 +4,8 @@ The vault is a local, encrypted store of credentials and access targets: SSH
 hosts, API keys for HTTP services and web logins. It lets AI agents *use*
 entries you allow without ever being given the values. This guide covers what
 exists today: the `engram vault` commands, and the broker that lets an agent
-run commands on an SSH target you granted.
+run commands on an SSH target and call an HTTPS API with a credential you
+granted.
 
 For the design, the threat model and the limits of each guarantee, read
 [VAULT-DESIGN.md](VAULT-DESIGN.md).
@@ -16,17 +17,18 @@ Built:
 - The encrypted vault file and the commands to manage it.
 - Entry metadata (names, kinds, hosts, users) can be listed; secret values are
   never printed by any command.
-- The broker (`engram vault serve`): sessions, grants, an audit log, and SSH to
-  granted `ssh-target` entries that have no stored key. See
-  [Letting an agent use an entry](#letting-an-agent-use-an-entry).
+- The broker (`engram vault serve`): sessions, grants, an audit log, SSH to
+  granted `ssh-target` entries that have no stored key, and HTTPS requests
+  with granted `http-credential` entries. See
+  [Letting an agent use an entry](#letting-an-agent-use-an-entry) and
+  [Calling an API with an http-credential](#calling-an-api-with-an-http-credential).
 - `engram vault serve --stdio`, the broker started and administered by a
   harness. See [Driving the broker from a harness](#driving-the-broker-from-a-harness).
 
 Not built yet:
 
-- SSH targets with a stored private key, HTTP credentials and web logins
-  through the broker. Those entries can be stored and granted, but an agent
-  cannot use them yet.
+- SSH targets with a stored private key and web logins through the broker.
+  Those entries can be stored and granted, but an agent cannot use them yet.
 - Session switches in the terminal UI or the desktop panel. A harness can
   build them on `engram vault serve --stdio`; without one, grants are set
   with `engram vault grant` and `engram vault revoke`.
@@ -194,6 +196,8 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
 | The broker did not accept an administrative proof | `engram vault: the broker refused the request as not authorized: ...` | 1 |
 | The broker refused a request | `engram vault: <message from the broker>` | 1 |
 | `engram vault ssh` ran the command | the command's own output | the remote exit status |
+| `engram vault http` got an HTTP response (any status, 4xx and 5xx included) | `HTTP <status>` and the response headers; the body on stdout | 0 |
+| `engram vault http` request failed after the broker accepted it, or the body was cut at 10 MiB | `engram vault: <reason>` | 1 |
 | Any other vault error | `engram vault: <error>` | 1 |
 
 ## Operating systems
@@ -208,7 +212,7 @@ print the usage. An unknown command prints it to stderr and exits with code 2.
   inherit permissions from the folder above. The broker listens on a Unix
   domain socket in that directory, which needs Windows 10 version 1803 or
   later; the directory's access list controls who can connect. The agent
-  commands (`entries`, `ssh`) need no console. `engram vault ssh` runs the
+  commands (`entries`, `ssh`, `http`) need no console. `engram vault ssh` runs the
   OpenSSH client that ships with Windows (`ssh` on the `PATH` of the terminal
   where the broker runs).
 - **Other systems**: the vault commands refuse to run.
@@ -353,7 +357,9 @@ The agent can:
 
 - list the entries granted to its session: names, kinds and metadata;
 - run one command at a time on a granted `ssh-target`, as the user and on the
-  host and port stored in the entry.
+  host and port stored in the entry;
+- make one HTTPS request at a time with a granted `http-credential`, to a host
+  and port the entry allows.
 
 Through the broker, the agent cannot:
 
@@ -361,7 +367,8 @@ Through the broker, the agent cannot:
 - create sessions or grants, or change them: those requests need the proof
   that only the passphrase gives;
 - learn which entries exist beyond its grants: an entry that is not granted,
-  does not exist, or is not an SSH target gets the same refusal;
+  does not exist, or is not of the kind the command uses gets the same
+  refusal;
 - pass options to `ssh`: the broker runs the system `ssh` client with a fixed
   set of options (`-T`, `BatchMode=yes`, `ForwardAgent=no`,
   `ClearAllForwardings=yes`, `PermitLocalCommand=no`), the port and user from
@@ -404,9 +411,10 @@ described below; the broker does not defend against it.
 ### The audit log
 
 `audit.log` in the vault directory gets one JSON line for every
-`engram vault ssh` attempt that was refused, two lines for every run (one
-with outcome `started` written before ssh starts, and one with the outcome
-when it ends), one line for every
+`engram vault ssh` or `engram vault http` attempt that was refused, two lines
+for every run or request (one with outcome `started` written before ssh starts
+or the request is sent, and one with the outcome when it ends), one line for
+every
 session created and every grant added or removed, and one line for every
 administrative request refused because its proof was missing, stale, reused
 or wrong. Listing entries is not recorded.
@@ -416,13 +424,16 @@ or wrong. Listing entries is not recorded.
 ```
 
 Fields: `time` (RFC 3339, UTC), `session` (empty when the token was unknown,
-and for refused administrative requests), `entry`, `operation` (`ssh`,
+and for refused administrative requests), `entry`, `operation` (`ssh`, `http`,
 `session-create`, `grant-add`, `grant-remove`, `grants-list`, which only
 appears for refused requests, and `stdio-request`, a refused line on the
 harness channel), `destination`
-(`user@host`, with `:port` when the entry has one; only when the entry was
-granted and found), `command`, and `outcome` (`exit:N`, `denied`, `error`, or
-`ok` for administrative changes, `started` before a run). For an `ssh`
+(`user@host`, with `:port` when the entry has one; for `http`,
+`METHOD host[:port]/path` without the query string, cut at 256 bytes; only
+when the entry was granted and found), `command`, and `outcome` (`exit:N`,
+`status:NNN` for an HTTP response, `denied`, `entry_invalid` for a granted
+entry the broker cannot use as stored, `error`, or `ok` for administrative
+changes, `started` before a run). For an `ssh`
 request whose entry is not a valid entry name, `entry` is empty and
 `"entry_invalid":true` is added, so the log does not hold the text sent. For
 a refused request (`denied`) the
@@ -434,6 +445,78 @@ refused too. A revoke still takes effect.
 
 On Linux and macOS the file has mode `0600`; on Windows it inherits the vault
 directory's owner-only access list.
+
+### Calling an API with an http-credential
+
+An `http-credential` holds a secret, the hosts it may be sent to and the
+header that carries it. The agent asks the broker to make one HTTPS request;
+the broker adds the header and returns the response with the secret removed.
+It is not a proxy: other programs cannot send traffic through it.
+
+1. Store the credential (you, in a terminal):
+
+   ```
+   $ engram vault add github-api --kind http-credential \
+       --allow-host api.github.com --header "Authorization: Bearer {secret}"
+   ```
+
+   `--allow-host api.github.com` allows only `https://api.github.com` on port
+   443; write `--allow-host api.example.com:8443` to allow that port instead.
+   There are no wildcards: list each host.
+
+2. Grant it to the session: `engram vault grant deploy-check github-api`.
+
+3. The agent calls the API:
+
+   ```
+   $ engram vault http github-api https://api.github.com/user
+   HTTP 200
+   Content-Type: application/json; charset=utf-8
+   ...
+   {"login":"you",...}
+   ```
+
+   The response body goes to stdout; `HTTP <status>` and the response headers
+   go to stderr. Options: `--method M` (GET by default; GET, HEAD, POST, PUT,
+   PATCH, DELETE or OPTIONS), `--header "Name: value"` (repeatable) and
+   `--data-stdin`, which sends standard input as the body (at most 1 MiB):
+
+   ```
+   $ echo '{"title":"deploy ok"}' | engram vault http github-api \
+       --method POST --header "Content-Type: application/json" --data-stdin \
+       https://api.github.com/repos/you/app/issues
+   ```
+
+   Any HTTP response exits with code 0, a 404 or a 500 included: read the
+   status on stderr. A refusal by the broker or a failed request (DNS, TLS,
+   no response headers within 30 seconds) exits with code 1 and the reason.
+
+What the broker enforces:
+
+- only `https://` URLs, without a user name or password, to a host and port
+  the entry allows (host names compared in lower case, one trailing dot
+  ignored; non-ASCII host names are refused);
+- the agent cannot send the credential's own header, `Host`, `Proxy-*`,
+  `Connection`, `Transfer-Encoding`, `Content-Length`, `Accept-Encoding`,
+  `Upgrade`, `TE` or `Trailer`, nor `Authorization` and `Cookie` when the
+  credential uses one of them;
+- redirects are returned, never followed, so the credential is not sent
+  anywhere the agent did not name;
+- the secret is replaced with `[redacted]` wherever it appears in the
+  response headers or body; a response with a content encoding the broker
+  cannot decode is not passed on;
+- the response body is cut at 10 MiB; the command then exits with code 1
+  after printing what arrived;
+- the server certificate is always verified.
+
+If you change an entry's allowed hosts or header later, the grant stops
+working until you grant it again, as for SSH targets.
+
+What it cannot promise: an allowed host that returns the credential in
+another form (for example base64) gets it past the redaction, and the agent
+can make any request the API accepts with that credential. Grant API keys
+scoped to what the agent needs. See "HTTP credentials" in
+[VAULT-DESIGN.md](VAULT-DESIGN.md).
 
 ### Stopping the broker turns everything off
 

@@ -49,8 +49,8 @@ type Frame struct {
 const (
 	msgUnauthorized = "missing or unknown session token"
 	// msgNotAvailable is the one answer for an entry that is not granted,
-	// does not exist or is not an ssh target, so an agent cannot learn which
-	// entries exist.
+	// does not exist or is not of the kind the route uses, so an agent cannot
+	// learn which entries exist.
 	msgNotAvailable = "entry is not available to this session"
 	msgStoredKey    = "ssh targets with a stored key are not supported yet"
 	msgAuditSSH     = "the audit log cannot be written; the command was not run"
@@ -239,15 +239,15 @@ func (b *Broker) stream(ctx context.Context, out *frameWriter, info vault.EntryI
 	return Frame{Exit: &code}
 }
 
-// frameWriter writes frames one at a time and flushes each, so output reaches
-// the agent as it is produced.
+// frameWriter writes frames (Frame for ssh, HTTPFrame for http) one at a
+// time and flushes each, so output reaches the agent as it is produced.
 type frameWriter struct {
 	mu sync.Mutex
 	w  http.ResponseWriter
 	rc *http.ResponseController
 }
 
-func (f *frameWriter) write(fr Frame) {
+func (f *frameWriter) write(fr any) {
 	line, err := json.Marshal(fr)
 	if err != nil {
 		return
