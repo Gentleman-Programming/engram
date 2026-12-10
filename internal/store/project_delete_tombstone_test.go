@@ -238,7 +238,7 @@ func TestDeleteProjectTombstoneSparesSurvivingLegacyCaseVariant(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read surviving journal: %v", err)
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				var journal []journalRow
 				for rows.Next() {
 					var row journalRow
