@@ -344,9 +344,10 @@ Flow, all in the broker:
 
 1. The entry must be granted, exist, be a `web-login` and still have the
    origin and login path it had when granted; otherwise the same refusal as
-   on the other routes. Its origin must be `https` (the store also accepts
-   `http://localhost` and `http://127.0.0.1`; a login refuses them as
-   `entry_invalid`). A host that is not ASCII must be stored in its `xn--`
+   on the other routes. Its origin must be `https`, or `http` for
+   `localhost` and `127.0.0.1` only: that traffic stays on the machine, so
+   an app running locally can be tested (the store accepts exactly the same
+   origins). A host that is not ASCII must be stored in its `xn--`
    (punycode) form. Origins are compared as the browser reports them:
    lower-case host, no trailing dot, no default port; stored data is not
    rewritten. An entry that cannot be used (not https, a non-ASCII host, no

@@ -399,22 +399,23 @@ func TestLoginUnwritableAuditLogStartsNothing(t *testing.T) {
 	run.assertNotStarted(t)
 }
 
-func TestLoginNeedsAnHTTPSOrigin(t *testing.T) {
-	e, token := newLoginEnv(t)
-	if err := e.vault.Put(webLoginEntry("local", "http://127.0.0.1:8080", "")); err != nil {
-		t.Fatalf("seed: %v", err)
+func TestLoginAcceptsHTTPOnlyOnTheLocalMachine(t *testing.T) {
+	for origin, want := range map[string]bool{
+		"https://app.example.test":   true,
+		"http://127.0.0.1:8080":      true,
+		"http://127.0.0.1":           true,
+		"http://localhost:3000":      true,
+		"http://localhost":           true,
+		"http://app.example.test":    false,
+		"http://127.0.0.2:8080":      false,
+		"http://localhost.evil.test": false,
+		"http://[::1]:8080":          false,
+		"ftp://127.0.0.1":            false,
+	} {
+		if got := loginOriginAllowed(origin); got != want {
+			t.Errorf("loginOriginAllowed(%q) = %v, want %v", origin, got, want)
+		}
 	}
-	e.grant(t, "agent", "local")
-	run := fakeBrowser(t, "ok")
-	r := e.login(t, token, "local", false)
-	want := `{"error":"this web-login cannot be used: a login needs an https:// allowed origin; store the entry again with one"}` + "\n"
-	if r.status != http.StatusConflict || r.body != want {
-		t.Fatalf("%d %s", r.status, r.body)
-	}
-	if got := lastAudit(t, e.dir, 1); got[0].Outcome != "entry_invalid" || got[0].Destination != "http://127.0.0.1:8080/" {
-		t.Fatalf("audit = %+v", got)
-	}
-	run.assertNotStarted(t)
 }
 
 func TestLoginNeedsTokenAndJSON(t *testing.T) {
@@ -595,7 +596,7 @@ func TestLoginEntryProblems(t *testing.T) {
 		change func(*vault.EntryInfo)
 		msg    string
 	}{
-		"http origin": {func(e *vault.EntryInfo) { e.Metadata.AllowedOrigin = "http://localhost:3000" }, msgLoginHTTPS},
+		"http origin": {func(e *vault.EntryInfo) { e.Metadata.AllowedOrigin = "http://app.example.test" }, msgLoginHTTPS},
 		"non-ASCII":   {func(e *vault.EntryInfo) { e.Metadata.AllowedOrigin = "https://b\u00fccher.example" }, msgLoginNonASCII},
 		"no user":     {func(e *vault.EntryInfo) { e.Metadata.User = "" }, msgLoginNoUser},
 		"no password": {func(e *vault.EntryInfo) { e.HasSecret = false }, msgLoginNoPassword},

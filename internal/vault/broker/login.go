@@ -60,7 +60,7 @@ const (
 	opLogin = "login"
 
 	msgLoginJSON       = `the request must be JSON: {"entry": "...", "show": false}`
-	msgLoginHTTPS      = "this web-login cannot be used: a login needs an https:// allowed origin; store the entry again with one"
+	msgLoginHTTPS      = "this web-login cannot be used: a login needs an https:// allowed origin (http:// only for localhost and 127.0.0.1); store the entry again with one"
 	msgLoginNonASCII   = "this web-login cannot be used: its allowed origin has a host that is not ASCII; store the entry again with the host in its xn-- (punycode) form"
 	msgLoginNoUser     = "this web-login cannot be used: it has no user name; store the entry again with --user"
 	msgLoginNoPassword = "this web-login cannot be used: it has no password; store the entry again"
@@ -77,9 +77,6 @@ var (
 	loginFormWait = 5 * time.Second
 	// loginPoll is the interval between two looks at the page.
 	loginPoll = 100 * time.Millisecond
-	// loginAllowLoopbackHTTP lets a login use an http://127.0.0.1:<port>
-	// origin. Tests set it; nothing else does.
-	loginAllowLoopbackHTTP = false
 
 	errLoginTimeout = errors.New("login timed out")
 	// errNoLoginPassword is a web-login whose stored password is empty.
@@ -250,14 +247,15 @@ func loginEntryProblem(info vault.EntryInfo) (origin, problem string) {
 	return origin, ""
 }
 
-// loginOriginAllowed accepts a normalized https origin, and
-// http://127.0.0.1:<port> only when the tests allow it.
+// loginOriginAllowed accepts a normalized https origin, and http only for
+// localhost and 127.0.0.1: that traffic never leaves the machine, so there
+// is no network path on which the password could be read.
 func loginOriginAllowed(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
-	return u.Scheme == "https" || loginAllowLoopbackHTTP && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != ""
+	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
 }
 
 // endedFailure is the failure for a login whose context ended: the time

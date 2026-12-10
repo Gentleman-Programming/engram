@@ -32,15 +32,14 @@ func realBrowser(t *testing.T) *browserRun {
 	t.Logf("browser: %s", path)
 	clearProxyEnv(t)
 	run := &browserRun{start: make(chan struct{}, 16)}
-	oldHook, oldLoopback := onBrowserStart, loginAllowLoopbackHTTP
-	loginAllowLoopbackHTTP = true
+	oldHook := onBrowserStart
 	onBrowserStart = func(pid int, profile string) {
 		run.mu.Lock()
 		run.pids = append(run.pids, pid)
 		run.dirs = append(run.dirs, profile)
 		run.mu.Unlock()
 	}
-	t.Cleanup(func() { onBrowserStart, loginAllowLoopbackHTTP = oldHook, oldLoopback })
+	t.Cleanup(func() { onBrowserStart = oldHook })
 	return run
 }
 

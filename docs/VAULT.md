@@ -564,7 +564,8 @@ localStorage, never the password.
    ```
 
    The store accepts `https://host[:port]` origins, and `http://` only for
-   `localhost` and `127.0.0.1`; a login itself needs `https://`.
+   `localhost` and `127.0.0.1`, so an app running on this machine can be
+   tested; a login uses the same rule.
 
 2. Grant it to the session: `engram vault grant deploy-check staging-admin`.
 
