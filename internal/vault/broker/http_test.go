@@ -659,3 +659,234 @@ func TestSSHWireFormatIsUnchanged(t *testing.T) {
 		t.Fatalf("ssh stream framing changed: %q %q", r.body, r.header.Get("Content-Type"))
 	}
 }
+
+func TestHTTPRangeRequestsAndPartialResponsesAreRefused(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	forceRange := false
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if forceRange {
+			r.Header.Set("Range", "bytes=0-10")
+		}
+		if r.URL.Path == "/content-range" {
+			w.Header().Set("Content-Range", "bytes 0-10/40")
+			_, _ = w.Write([]byte("data:" + r.Header.Get("X-Api-Key")))
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader("data:"+r.Header.Get("X-Api-Key")+":end"))
+	})
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+
+	for _, h := range []HTTPHeader{{Name: "Range", Value: "bytes=0-10"}, {Name: "range", Value: "bytes=11-25"}, {Name: "If-Range", Value: `"x"`}} {
+		r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/", Headers: []HTTPHeader{h}})
+		want, _ := json.Marshal(ErrorResponse{Error: fmt.Sprintf("header %q is not allowed", h.Name)})
+		if r.status != http.StatusBadRequest || r.body != string(want)+"\n" {
+			t.Fatalf("%s: %d %s", h.Name, r.status, r.body)
+		}
+	}
+	if n := len(up.requests()); n != 0 {
+		t.Fatalf("a range request reached the upstream %d times", n)
+	}
+
+	forceRange = true // an upstream that answers 206 on its own
+	for _, path := range []string{"/", "/content-range"} {
+		r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test" + path})
+		got := decodeHTTPStream(t, r.body)
+		if got.err != "a partial response (206 or Content-Range) is not passed on" || got.body != "" || got.status != 0 {
+			t.Fatalf("%s: %+v", path, got)
+		}
+		assertNoSecret(t, e, r)
+		_, lines := readAudit(t, e.dir)
+		if last := lines[len(lines)-1]; last.Outcome != "error" {
+			t.Fatalf("%s: audit = %+v", path, last)
+		}
+	}
+}
+
+func setDuration(t *testing.T, p *time.Duration, d time.Duration) {
+	t.Helper()
+	old := *p
+	*p = d
+	t.Cleanup(func() { *p = old })
+}
+
+func TestHTTPTimeLimits(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    []byte
+		handler http.HandlerFunc
+		want    string
+		status  int
+	}{
+		{"idle body", nil, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("a"))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}, "the response body stalled for more than 200ms", 200},
+		{"drip past the total", nil, func(w http.ResponseWriter, r *http.Request) {
+			for {
+				if _, err := w.Write([]byte("b")); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}, "the request did not finish within 600ms", 200},
+		{"request body never read", make([]byte, 1<<20), func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}, "the request did not finish within 600ms", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, token := newHTTPEnv(t, "web-api")
+			setDuration(t, &httpIdleTimeout, 200*time.Millisecond)
+			setDuration(t, &httpTotalTimeout, 600*time.Millisecond)
+			release := make(chan struct{})
+			up := httptestUpstreamNoRead(t, tc.handler, release)
+			routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+
+			start := time.Now()
+			r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "POST", URL: "https://api.example.test/", Body: tc.body})
+			close(release)
+			got := decodeHTTPStream(t, r.body)
+			if got.err != tc.want || got.status != tc.status {
+				t.Fatalf("result = status %d err %q, want %d %q", got.status, got.err, tc.status, tc.want)
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("the limit did not apply")
+			}
+			_, lines := readAudit(t, e.dir)
+			if last := lines[len(lines)-1]; last.Outcome != "error" {
+				t.Fatalf("audit = %+v", last)
+			}
+		})
+	}
+}
+
+// httptestUpstreamNoRead is an upstream whose handler does not read the
+// request body first, so a stalled upstream can be simulated.
+func httptestUpstreamNoRead(t *testing.T, h http.HandlerFunc, release chan struct{}) *upstream {
+	t.Helper()
+	cert, _ := testCert()
+	u := &upstream{}
+	u.srv = httptestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		go func() {
+			select {
+			case <-release:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		h(w, r.WithContext(ctx))
+	}), cert)
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func TestHTTPSecretWithSurroundingWhitespaceIsUnusable(t *testing.T) {
+	e, token := newHTTPEnv(t)
+	up := newUpstream(t, nil)
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+	for i, secret := range []string{" " + apiSecret, apiSecret + " ", "\t" + apiSecret} {
+		name := fmt.Sprintf("ws-%d", i)
+		if err := e.vault.Put(vault.Entry{Name: name, Kind: vault.KindHTTPCredential, Metadata: vault.Metadata{
+			AllowedHosts: []string{"api.example.test"}, HeaderTemplate: "X-Api-Key: {secret}",
+		}, Secret: vault.NewSecret([]byte(secret))}); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		e.grant(t, "agent", name)
+		r := e.http(t, token, HTTPRequest{Entry: name, Method: "GET", URL: "https://api.example.test/"})
+		if r.status != http.StatusConflict || !strings.Contains(r.body, "no usable header template") {
+			t.Fatalf("%q: %d %s", secret, r.status, r.body)
+		}
+		_, lines := readAudit(t, e.dir)
+		if last := lines[len(lines)-1]; last.Outcome != "entry_invalid" || last.Entry != name {
+			t.Fatalf("%q: audit = %+v", secret, last)
+		}
+	}
+	if n := len(up.requests()); n != 0 {
+		t.Fatalf("the upstream got %d requests", n)
+	}
+}
+
+func TestHTTPResponseHeaderNamedAfterTheSecretIsDropped(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header()[r.Header.Get("X-Api-Key")] = []string{"x"}
+		w.Header()["X-"+r.Header.Get("X-Api-Key")+"-Tail"] = []string{"y"}
+		w.Header().Set("X-Kept", "z")
+	})
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+
+	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/"})
+	got := decodeHTTPStream(t, r.body)
+	if got.status != 200 || !slices.Equal(got.header("X-Kept"), []string{"z"}) {
+		t.Fatalf("result = %+v", got)
+	}
+	for _, h := range got.headers {
+		if strings.Contains(strings.ToLower(h.Name), strings.ToLower(apiSecret)) {
+			t.Fatalf("header %q carries the secret in its name", h.Name)
+		}
+	}
+	if strings.Contains(strings.ToLower(r.body), strings.ToLower(apiSecret)) {
+		t.Fatalf("the response carries the secret in some case")
+	}
+}
+
+func TestHTTPUnwritableAuditLogSendsNothing(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	up := newUpstream(t, nil)
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+	blockAudit(t, e.dir)
+
+	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/"})
+	if r.status != http.StatusInternalServerError || r.body != `{"error":"the audit log cannot be written; the request was not sent"}`+"\n" {
+		t.Fatalf("unwritable audit: %d %s", r.status, r.body)
+	}
+	if n := len(up.requests()); n != 0 {
+		t.Fatalf("the request was sent %d times without an audit line", n)
+	}
+}
+
+func TestHTTPTransportErrorIsRedacted(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = buf.WriteString("HTTP/1.1 " + r.Header.Get("X-Api-Key") + " OK\r\n\r\n")
+		_ = buf.Flush()
+	})
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+
+	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/"})
+	got := decodeHTTPStream(t, r.body)
+	if !strings.HasPrefix(got.err, "the request failed: ") || !strings.Contains(got.err, "[redacted]") {
+		t.Fatalf("result = %+v", got)
+	}
+	assertNoSecret(t, e, r)
+}
+
+func TestHTTPAuditDestinationIsCut(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	up := newUpstream(t, nil)
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+
+	path := "/" + strings.Repeat("p", 1000)
+	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test" + path + "?q=1"})
+	if got := decodeHTTPStream(t, r.body); got.status != 200 {
+		t.Fatalf("result = %+v", got)
+	}
+	_, lines := readAudit(t, e.dir)
+	want := ("GET api.example.test" + path)[:256]
+	if last := lines[len(lines)-1]; last.Destination != want {
+		t.Fatalf("destination = %d bytes %.40q..., want the first 256 bytes", len(last.Destination), last.Destination)
+	}
+}

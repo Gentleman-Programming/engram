@@ -53,6 +53,12 @@ var (
 	// httpHeaderTimeout bounds the wait for the upstream's response headers.
 	// Tests shorten it.
 	httpHeaderTimeout = 30 * time.Second
+	// httpTotalTimeout bounds a whole request, from sending it to the end of
+	// the response body. Tests shorten it.
+	httpTotalTimeout = 5 * time.Minute
+	// httpIdleTimeout bounds the wait between two reads of the response
+	// body. Tests shorten it.
+	httpIdleTimeout = 60 * time.Second
 
 	httpMethods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
@@ -337,10 +343,12 @@ func httpDestination(method string, t httpTarget) string {
 }
 
 // reservedHeader is a header the broker owns: it frames or routes the
-// request, or belongs to a proxy.
+// request, belongs to a proxy, or asks for part of a response (an echoed
+// secret returned in ranges would reach the agent in pieces no single
+// response contains).
 func reservedHeader(name string) bool {
 	switch n := strings.ToLower(name); n {
-	case "host", "connection", "transfer-encoding", "content-length", "accept-encoding", "upgrade", "te", "trailer":
+	case "host", "connection", "transfer-encoding", "content-length", "accept-encoding", "upgrade", "te", "trailer", "range", "if-range":
 		return true
 	default:
 		return strings.HasPrefix(n, "proxy-")
@@ -375,9 +383,11 @@ func parseTemplate(t string) (name, prefix, suffix string, ok bool) {
 	return name, prefix, suffix, true
 }
 
-// usableSecret refuses a secret that cannot be a header value.
+// usableSecret refuses a secret that cannot be a header value, and one that
+// starts or ends with a space or tab: the server trims those, so an echo
+// would come back without them and the exact-bytes redaction would miss it.
 func usableSecret(s []byte) bool {
-	if len(s) == 0 {
+	if len(s) == 0 || s[0] == ' ' || s[0] == '\t' || s[len(s)-1] == ' ' || s[len(s)-1] == '\t' {
 		return false
 	}
 	for _, c := range s {
@@ -428,12 +438,29 @@ func newHTTPTransport() *http.Transport {
 // forwardHTTP sends req, writes the status frame and the body frames with
 // every occurrence of secret replaced, and returns the status and the final
 // frame. It never follows a redirect: Transport.RoundTrip returns the 3xx.
+//
+// The whole request is bounded by httpTotalTimeout, sending the body
+// included, and the wait between two body reads by httpIdleTimeout.
 func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPFrame) {
+	errTotal := fmt.Errorf("the request did not finish within %s", httpTotalTimeout)
+	errIdle := fmt.Errorf("the response body stalled for more than %s", httpIdleTimeout)
+	ctx, stall := context.WithCancelCause(req.Context())
+	defer stall(nil)
+	ctx, stop := context.WithTimeoutCause(ctx, httpTotalTimeout, errTotal)
+	defer stop()
+	req = req.WithContext(ctx)
+	failed := func(prefix string, err error) HTTPFrame {
+		if c := context.Cause(ctx); c == errTotal || c == errIdle {
+			return HTTPFrame{Error: c.Error()}
+		}
+		return HTTPFrame{Error: redactString(prefix+err.Error(), secret)}
+	}
+
 	tr := newHTTPTransport()
 	defer tr.CloseIdleConnections()
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return 0, HTTPFrame{Error: redactString("the request failed: "+err.Error(), secret)}
+		return 0, failed("the request failed: ", err)
 	}
 	defer resp.Body.Close()
 	// The transport asks for gzip and decodes it itself. Any other encoding
@@ -441,7 +468,13 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 		return 0, HTTPFrame{Error: "the response uses a content encoding the broker cannot inspect, so it is not passed on"}
 	}
+	if resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != "" {
+		return 0, HTTPFrame{Error: "a partial response (206 or Content-Range) is not passed on"}
+	}
 	out.write(HTTPFrame{Status: resp.StatusCode, Headers: responseHeaders(resp.Header, secret)})
+
+	idle := time.AfterFunc(httpIdleTimeout, func() { stall(errIdle) })
+	defer idle.Stop()
 
 	red := redactor{secret: secret}
 	// One byte past the limit is read to tell a cut body from one that is
@@ -451,6 +484,7 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 	var total int
 	for {
 		n, err := body.Read(buf)
+		idle.Reset(httpIdleTimeout)
 		cut := total+n > maxHTTPResponseBody
 		if cut {
 			n = maxHTTPResponseBody - total
@@ -473,7 +507,7 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 			}
 			return resp.StatusCode, HTTPFrame{End: true}
 		case err != nil:
-			return resp.StatusCode, HTTPFrame{Error: redactString("reading the response failed: "+err.Error(), secret)}
+			return resp.StatusCode, failed("reading the response failed: ", err)
 		}
 	}
 }
@@ -483,8 +517,11 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 var hopByHop = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 // responseHeaders returns the response headers sorted by name, without the
-// hop-by-hop ones, with the secret replaced in every value.
+// hop-by-hop ones and those whose name holds the secret in any case (names
+// are canonicalized, so the exact bytes may not match), with the secret
+// replaced in every value.
 func responseHeaders(h http.Header, secret []byte) []HTTPHeader {
+	lowSecret := strings.ToLower(string(secret))
 	drop := map[string]bool{}
 	for _, n := range hopByHop {
 		drop[n] = true
@@ -496,7 +533,7 @@ func responseHeaders(h http.Header, secret []byte) []HTTPHeader {
 	}
 	out := []HTTPHeader{}
 	for _, name := range slices.Sorted(maps.Keys(h)) {
-		if drop[http.CanonicalHeaderKey(name)] {
+		if drop[http.CanonicalHeaderKey(name)] || strings.Contains(strings.ToLower(name), lowSecret) {
 			continue
 		}
 		for _, v := range h[name] {

@@ -87,6 +87,14 @@ func newUpstream(t *testing.T, handler http.HandlerFunc) *upstream {
 	return u
 }
 
+// httptestServer starts h over TLS with cert.
+func httptestServer(h http.Handler, cert tls.Certificate) *httptest.Server {
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	return srv
+}
+
 func (u *upstream) requests() []recordedRequest {
 	u.mu.Lock()
 	defer u.mu.Unlock()

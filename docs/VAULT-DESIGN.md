@@ -238,17 +238,23 @@ Rules, all enforced in the broker:
    The secret is borrowed from the vault for the duration of the request and
    zeroed after. A template the broker cannot send (a header it owns, such as
    `Host`, `Connection` or `Proxy-*`), or a secret that cannot be a header
-   value, is refused and audited as `entry_invalid`.
+   value, is refused and audited as `entry_invalid`. So is a secret that
+   starts or ends with a space or tab: servers trim those from header values,
+   so an echo would come back without them and the redaction would miss it.
 4. The caller may not send the template's header (in any case), `Host`,
    `Proxy-*`, `Connection`, `Transfer-Encoding`, `Content-Length`,
-   `Accept-Encoding`, `Upgrade`, `TE` or `Trailer`, nor `Authorization` and
+   `Accept-Encoding`, `Upgrade`, `TE`, `Trailer`, `Range` or `If-Range`, nor
+   `Authorization` and
    `Cookie` when the template sets one of them; nor any name or value with
    CR, LF or NUL. Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
 5. Redirects are never followed: a 3xx is returned as it came, so the
    credential goes to no host, and no path, the caller did not name.
 6. The request body is at most 1 MiB. The broker waits at most 30 seconds for
-   the response headers, streams the body and cuts it at 10 MiB, saying so in
-   the last frame. The request is cancelled when the caller disconnects. The
+   the response headers and at most 60 seconds between two reads of the
+   body, gives the whole request (sending the body included) at most 5
+   minutes, streams the body and cuts it at 10 MiB, saying so in the last
+   frame. A time limit ends the request with an error frame and an `error`
+   audit line. The request is cancelled when the caller disconnects. The
    transport is used only for these requests; TLS verification is always on,
    and the process's HTTPS proxy settings are honored.
 7. The response comes back as NDJSON frames: the status and headers, then
@@ -259,7 +265,11 @@ Rules, all enforced in the broker:
    reads. When the body is cut at the limit, an ending that could be the
    start of the secret is dropped. A response with a content encoding the
    broker cannot decode (anything but gzip, which the transport decodes) is
-   not passed on, because the redaction could not see inside it.
+   not passed on, because the redaction could not see inside it. Neither is a
+   partial response (`206` or a `Content-Range` header): an echoed secret
+   returned in ranges would reach the agent in pieces no single response
+   contains. A response header whose name contains the secret, in any case,
+   is dropped.
 9. The audit log gets a `started` line before the request is sent and an
    outcome line after: operation `http`, destination
    `METHOD host[:port]/path` without the query string (cut at 256 bytes), and
@@ -268,8 +278,8 @@ Rules, all enforced in the broker:
 Honest limits:
 
 - The response of an allowed host is trusted not to transform the credential.
-  A host that returns it encoded (base64, reversed, hashed in a way that can
-  be undone) gets it past the redaction. Grant credentials only for hosts you
+  Only the exact bytes are recognized: a host that returns it encoded
+  (base64, JSON-escaped, URL-encoded, reversed) gets it past the redaction. Grant credentials only for hosts you
   trust with them, which you already do by giving them the credential.
 - The agent can make the allowed host act for it: any request the API
   accepts with that credential, the agent can make. That is the point of the

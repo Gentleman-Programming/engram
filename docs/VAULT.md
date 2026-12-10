@@ -489,7 +489,9 @@ It is not a proxy: other programs cannot send traffic through it.
 
    Any HTTP response exits with code 0, a 404 or a 500 included: read the
    status on stderr. A refusal by the broker or a failed request (DNS, TLS,
-   no response headers within 30 seconds) exits with code 1 and the reason.
+   no response headers within 30 seconds, no body data for 60 seconds, or
+   the whole request taking more than 5 minutes) exits with code 1 and the
+   reason.
 
 What the broker enforces:
 
@@ -498,13 +500,16 @@ What the broker enforces:
   ignored; non-ASCII host names are refused);
 - the agent cannot send the credential's own header, `Host`, `Proxy-*`,
   `Connection`, `Transfer-Encoding`, `Content-Length`, `Accept-Encoding`,
-  `Upgrade`, `TE` or `Trailer`, nor `Authorization` and `Cookie` when the
-  credential uses one of them;
+  `Upgrade`, `TE`, `Trailer`, `Range` or `If-Range`, nor `Authorization` and
+  `Cookie` when the credential uses one of them;
 - redirects are returned, never followed, so the credential is not sent
   anywhere the agent did not name;
 - the secret is replaced with `[redacted]` wherever it appears in the
-  response headers or body; a response with a content encoding the broker
-  cannot decode is not passed on;
+  response headers or body, and a header whose name contains it is dropped; a
+  response with a content encoding the broker cannot decode, and a partial
+  response (`206` or `Content-Range`), are not passed on;
+- a secret that starts or ends with a space or tab cannot be used (the
+  request is refused as an unusable entry): store it without them;
 - the response body is cut at 10 MiB; the command then exits with code 1
   after printing what arrived;
 - the server certificate is always verified.
@@ -513,7 +518,7 @@ If you change an entry's allowed hosts or header later, the grant stops
 working until you grant it again, as for SSH targets.
 
 What it cannot promise: an allowed host that returns the credential in
-another form (for example base64) gets it past the redaction, and the agent
+another form (base64, JSON-escaped, URL-encoded) gets it past the redaction, and the agent
 can make any request the API accepts with that credential. Grant API keys
 scoped to what the agent needs. See "HTTP credentials" in
 [VAULT-DESIGN.md](VAULT-DESIGN.md).
