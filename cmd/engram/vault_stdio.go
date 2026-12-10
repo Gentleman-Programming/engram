@@ -182,7 +182,7 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 	stop := make(chan error, 2)
 	go func() { stop <- b.Wait() }()
 	go func() {
-		if err := ch.loop(bufio.NewReader(in), b, v); err != nil {
+		if err := ch.loop(bufio.NewReaderSize(in, vaultStdioMaxLine), b, v); err != nil {
 			fmt.Fprintf(human, "engram vault: %v\n", err)
 		}
 		stop <- nil
@@ -204,8 +204,19 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 // input, or the error that ended it.
 func (c *vaultStdioChannel) loop(in *bufio.Reader, b *broker.Broker, v *vault.Vault) error {
 	for {
-		line, readErr := in.ReadBytes('\n')
-		if len(line) > 0 { // every line gets one answer, a blank one included
+		line, readErr := in.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			// Longer than any real request: drop the rest of the line
+			// without keeping it, and refuse it like any other line that
+			// does not verify.
+			for errors.Is(readErr, bufio.ErrBufferFull) {
+				_, readErr = in.ReadSlice('\n')
+			}
+			b.RecordRefusedStdioRequest()
+			if err := c.send(vaultStdioReply{Error: vaultStdioNotAuth}); err != nil {
+				return fmt.Errorf("write to standard output: %w", err)
+			}
+		} else if len(line) > 0 { // every line gets one answer, a blank one included
 			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
 			if err := c.send(c.answer(line, b, v)); err != nil {
 				return fmt.Errorf("write to standard output: %w", err)
@@ -219,6 +230,11 @@ func (c *vaultStdioChannel) loop(in *bufio.Reader, b *broker.Broker, v *vault.Va
 		}
 	}
 }
+
+// vaultStdioMaxLine bounds one request line. A line is read before its mac
+// can be checked, and another process of the same user may reach the pipe, so
+// an unbounded line would let it grow the broker's memory.
+const vaultStdioMaxLine = 64 << 10
 
 func (c *vaultStdioChannel) answer(line []byte, b *broker.Broker, v *vault.Vault) vaultStdioReply {
 	payload, ok := c.open(line)
@@ -260,12 +276,13 @@ func (c *vaultStdioChannel) answer(line []byte, b *broker.Broker, v *vault.Vault
 	case "grants":
 		var g broker.GrantsResponse
 		if g, err = b.Grants(); err == nil {
-			reply.Sessions = g.Sessions
+			// An empty list, never null: the harness reads a list.
+			reply.Sessions = append([]broker.SessionGrants{}, g.Sessions...)
 		}
 	case "entries":
 		var list []vault.EntryInfo
 		if list, err = v.List(); err == nil {
-			reply.Entries = list
+			reply.Entries = append([]vault.EntryInfo{}, list...)
 		} else {
 			err = errors.New("the vault could not be read")
 		}

@@ -493,3 +493,28 @@ func TestVaultServeStdioIsForPrograms(t *testing.T) {
 		t.Fatalf("serve --stdio --other: exit=%d", code)
 	}
 }
+
+// A harness reads "sessions" as a list, so no sessions is an empty list, never null.
+func TestVaultServeStdioListsNoSessionsAsEmptyList(t *testing.T) {
+	cfg, _, _ := brokerTestConfig(t)
+	s, _ := startKeyed(t, cfg, testVaultPass)
+	want := `{"id":1,"ok":true,"sessions":[]}`
+	if got := s.ask(`{"id":1,"op":"grants"}`); got != want {
+		t.Fatalf("grants with no sessions -> %q, want %q", got, want)
+	}
+}
+
+// A line longer than the limit is refused without being buffered whole, and
+// the channel keeps working.
+func TestVaultServeStdioRefusesOversizedLine(t *testing.T) {
+	cfg, _, _ := brokerTestConfig(t)
+	s, _ := startKeyed(t, cfg, testVaultPass)
+	huge := strings.Repeat("a", 3*vaultStdioMaxLine)
+	if got := s.askRaw(huge); !strings.Contains(got, `"ok":false`) || strings.Contains(got, "aaaa") {
+		t.Fatalf("oversized line -> %.200q, want one refusal without the text", got)
+	}
+	want := `{"id":1,"ok":true,"sessions":[]}`
+	if got := s.ask(`{"id":1,"op":"grants"}`); got != want {
+		t.Fatalf("request after an oversized line -> %q, want %q", got, want)
+	}
+}
