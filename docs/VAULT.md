@@ -72,8 +72,15 @@ and is set with `ENGRAM_DATA_DIR`. The vault is a separate file from
 
 ### `engram vault init`
 
-Creates the vault. Asks for a new passphrase twice. An empty passphrase or two
-different ones are refused and nothing is created.
+Creates the vault. Asks for a new passphrase twice. An empty passphrase, two
+different ones, or one shorter than 12 characters are refused and nothing is
+created. The same rule applies when the passphrase is changed; a vault created
+with a shorter passphrase still opens.
+
+The passphrase is the only thing that protects a copy of the vault file:
+whoever copies it, an agent with a shell included, can try passphrases on
+another machine at the speed their hardware allows. Use several unrelated
+words, or a long generated one kept in a password manager.
 
 ```
 $ engram vault init
@@ -417,7 +424,31 @@ connection, for example to another host or through a command of its choice.
 Any process running as your user can do that. This is the same-user limit
 described below; the broker does not defend against it.
 
+### The session token
+
+An agent command reads the token from `ENGRAM_VAULT_SESSION`. A process's
+environment is inherited by its children and, on Linux, readable by any
+process of the same user (`/proc/<pid>/environ`), so a harness should not put
+the token there. Set `ENGRAM_VAULT_SESSION=-` and write the token followed by
+a line feed as the first line of the command's standard input; the command
+reads that line only, at most 256 bytes, and leaves what follows for
+`--data-stdin`. If standard input does not start with a token line the command
+stops with exit code 2:
+
+```
+engram vault: ENGRAM_VAULT_SESSION is "-" but standard input does not start with a session token line
+```
+
+Setting the token itself in the variable still works, for a person trying the
+commands by hand.
+
 ### The audit log
+
+The log is a record for the user, written by the broker as the same
+operating-system user the agent runs as. A process of that user can delete or
+rewrite it, or put back an older copy of the vault file. Treat it as best
+effort, not as evidence against a hostile process.
+
 
 `audit.log` in the vault directory gets one JSON line for every
 `engram vault ssh`, `engram vault http` or `engram vault login` attempt that
@@ -716,8 +747,10 @@ The harness must:
 - generate the channel key and every session token from a cryptographic
   random source, 32 bytes each, and keep them only in memory;
 - never hand the pipe, the key or a token to the agent. The agent gets tools
-  that the harness runs with `engram vault ssh`, setting
-  `ENGRAM_VAULT_SESSION` only for that one child process.
+  that the harness runs with `engram vault ssh`. The harness sets
+  `ENGRAM_VAULT_SESSION=-` for that child and writes the token as the first
+  line of its standard input, so the token is in no environment (see
+  "The session token" below).
 
 ### Protocol (version 2)
 

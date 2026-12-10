@@ -151,6 +151,7 @@ func TestVaultInitRejectsBadPassphraseAndCreatesNothing(t *testing.T) {
 	}{
 		{name: "mismatch", answers: []string{testVaultPass, testVaultNewPass}, stderr: "engram vault: passphrases do not match; nothing was changed\n"},
 		{name: "empty", answers: []string{"", ""}, stderr: "engram vault: passphrase must not be empty\n"},
+		{name: "short", answers: []string{"elevenchars", "elevenchars"}, stderr: "engram vault: passphrase must have at least 12 characters; several unrelated words work well\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

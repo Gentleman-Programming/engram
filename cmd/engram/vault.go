@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
 	"github.com/Gentleman-Programming/engram/v3/internal/vault"
@@ -58,7 +59,8 @@ Harness command (started by a program, not in a terminal):
                            closing standard input stops it (see docs/VAULT.md)
 
 Agent commands (no terminal or passphrase; the session token is read from
-ENGRAM_VAULT_SESSION):
+ENGRAM_VAULT_SESSION, or from the first line of standard input when that
+variable is "-"):
   entries                  List the entries granted to this session, never values
   ssh <entry> -- <command...>
                            Run one command on a granted ssh-target; its output and
@@ -292,6 +294,10 @@ func vaultOpen(dir string) (*vault.Vault, int) {
 	return v, 0
 }
 
+// vaultMinPassphraseRunes is the shortest new passphrase accepted. A vault
+// created before this rule still opens with its shorter passphrase.
+const vaultMinPassphraseRunes = 12
+
 // vaultAskNewPassphrase asks for a new passphrase twice.
 func vaultAskNewPassphrase() (string, int) {
 	first, err := vaultPrompt("New passphrase: ")
@@ -309,6 +315,11 @@ func vaultAskNewPassphrase() (string, int) {
 	}
 	if !bytes.Equal(first, second) {
 		return "", vaultFail("passphrases do not match; nothing was changed")
+	}
+	// Anyone who copies the file can try passphrases offline, so its length
+	// is what protects the entries.
+	if utf8.RuneCount(first) < vaultMinPassphraseRunes {
+		return "", vaultFail(fmt.Sprintf("passphrase must have at least %d characters; several unrelated words work well", vaultMinPassphraseRunes))
 	}
 	return string(first), 0
 }

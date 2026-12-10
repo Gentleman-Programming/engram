@@ -453,3 +453,39 @@ func TestVaultUsageListsBrokerCommands(t *testing.T) {
 		}
 	}
 }
+
+// A harness can hand the token on standard input, so it is not in the
+// environment of the command: ENGRAM_VAULT_SESSION=- means "first line".
+func TestVaultAgentTokenFromStandardInput(t *testing.T) {
+	token := strings.Repeat("ab", 32)
+	t.Setenv("ENGRAM_VAULT_SESSION", "-")
+
+	withStdin(t, []byte(token+"\nrequest body"))
+	got, code := vaultAgentToken()
+	if code != 0 || got != token {
+		t.Fatalf("token = %q, exit %d; want the first line", got, code)
+	}
+	// Only the token line is consumed: the rest stays for --data-stdin.
+	rest, err := io.ReadAll(os.Stdin)
+	if err != nil || string(rest) != "request body" {
+		t.Fatalf("rest of standard input = %q, err %v", rest, err)
+	}
+
+	for name, in := range map[string]string{
+		"empty":             "",
+		"blank line":        "\nbody",
+		"no line end":       token,
+		"line far too long": strings.Repeat("a", 600) + "\n",
+	} {
+		withStdin(t, []byte(in))
+		_, stderr := captureOutput(t, func() {
+			if got, code := vaultAgentToken(); code != 2 || got != "" {
+				t.Errorf("%s: token %q, exit %d; want a usage error", name, got, code)
+			}
+		})
+		const want = "engram vault: ENGRAM_VAULT_SESSION is \"-\" but standard input does not start with a session token line\n"
+		if stderr != want {
+			t.Errorf("%s: stderr = %q", name, stderr)
+		}
+	}
+}

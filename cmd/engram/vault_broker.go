@@ -316,10 +316,37 @@ func vaultGrants(dir string, args []string) int {
 // vaultAgentToken returns the session token the agent was given.
 func vaultAgentToken() (string, int) {
 	token := os.Getenv(vaultSessionEnv)
+	if token == "-" {
+		return vaultAgentTokenFromStdin()
+	}
 	if token == "" {
 		return "", vaultUsageError(vaultSessionEnv + ` is not set; it must hold a session token from "engram vault session <name>"`)
 	}
 	return token, 0
+}
+
+// vaultAgentTokenFromStdin reads the token as the first line of standard
+// input, one byte at a time so that what follows stays there for the command.
+// A harness uses it to keep the token out of the command's environment, which
+// other processes of the same user can read.
+func vaultAgentTokenFromStdin() (string, int) {
+	const maxLine = 256
+	line := make([]byte, 0, maxLine)
+	defer clear(line[:cap(line)])
+	one := make([]byte, 1)
+	for len(line) <= maxLine {
+		if n, err := os.Stdin.Read(one); n == 0 || err != nil {
+			break
+		}
+		if one[0] == '\n' {
+			if token := strings.TrimSuffix(string(line), "\r"); token != "" {
+				return token, 0
+			}
+			break
+		}
+		line = append(line, one[0])
+	}
+	return "", vaultUsageError(vaultSessionEnv + ` is "-" but standard input does not start with a session token line`)
 }
 
 func vaultEntries(dir string, args []string) int {
