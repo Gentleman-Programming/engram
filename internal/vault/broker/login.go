@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/vault"
 )
@@ -779,8 +781,17 @@ func percentDecode(s string, plus, latin1 bool) string {
 			b.WriteByte(' ')
 		case c == '%' && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') && isHex(s[i+2:i+6]):
 			v, _ := strconv.ParseUint(s[i+2:i+6], 16, 32)
-			b.WriteRune(rune(v))
+			r := rune(v)
 			i += 5
+			// escape() writes a character outside the BMP as two escapes.
+			if utf16.IsSurrogate(r) && i+6 < len(s) && s[i+1] == '%' && (s[i+2] == 'u' || s[i+2] == 'U') && isHex(s[i+3:i+7]) {
+				low, _ := strconv.ParseUint(s[i+3:i+7], 16, 32)
+				if pair := utf16.DecodeRune(r, rune(low)); pair != utf8.RuneError {
+					r = pair
+					i += 6
+				}
+			}
+			b.WriteRune(r)
 		case c == '%' && i+2 < len(s) && isHex(s[i+1:i+3]):
 			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
 			if latin1 && v >= 0x80 {

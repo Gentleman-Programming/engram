@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -301,5 +302,43 @@ func TestHTTPUnknownTransportErrorIsNeutral(t *testing.T) {
 	}
 	if got := failureClass(gzip.ErrChecksum); got != "the host sent a malformed response" {
 		t.Fatalf("gzip: %q", got)
+	}
+}
+
+// A proxy URL with a path or a query worked before the proxy check existed:
+// net/http ignores both when it connects to a proxy.
+func TestUsableProxyKeepsURLsTheTransportAccepts(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"http://proxy.example.test:3128":         true,
+		"http://proxy.example.test:3128/":        true,
+		"http://proxy.example.test:3128/squid":   true,
+		"http://proxy.example.test:3128/?zone=a": true,
+		"http://user:pw@proxy.example.test:3128": true,
+		"socks5://proxy.example.test:1080":       true,
+		"ftp://proxy.example.test":               false,
+		"http://:3128":                           false,
+		"http://proxy.example.test:99999":        false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if got := usableProxy(u); got != want {
+			t.Errorf("usableProxy(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// JavaScript's escape writes a character outside the BMP as two %u
+// surrogate escapes; they decode to the one character.
+func TestPercentDecodeJoinsSurrogatePairs(t *testing.T) {
+	for in, want := range map[string]string{
+		"pw%uD83D%uDE00x": "pw\U0001F600x",
+		"%uD83Dx":         "\uFFFDx",
+		"%u00E9":          "\u00e9",
+	} {
+		if got := percentDecode(in, false, true); got != want {
+			t.Errorf("percentDecode(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

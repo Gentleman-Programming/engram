@@ -109,10 +109,13 @@ const maxLoginPath = 2048
 // path reads in a listing as it is.
 func validLoginPath(p string) bool {
 	if len(p) > maxLoginPath || !utf8.ValidString(p) || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") ||
-		strings.ContainsAny(p, "\\?#") || strings.ContainsFunc(p, hiddenRune) {
+		strings.ContainsAny(p, "\\#") || strings.ContainsFunc(p, hiddenRune) {
 		return false
 	}
-	low := strings.ToLower(p)
+	// A query is allowed (a login page often takes one); the rules below
+	// are about where the path leads, so they apply to the part before it.
+	path, _, _ := strings.Cut(p, "?")
+	low := strings.ToLower(path)
 	if strings.Contains(low, "%2f") || strings.Contains(low, "%5c") {
 		return false
 	}

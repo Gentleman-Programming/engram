@@ -100,7 +100,7 @@ unless you pass `--replace`.
 | `--allow-host H` | `http-credential` | A host the credential may be sent to; repeat for more |
 | `--header TEMPLATE` | `http-credential` | The header to send, with `{secret}` where the value goes |
 | `--origin URL` | `web-login` | The only origin the login may be used on, e.g. `https://app.example.com` |
-| `--login-path P` | `web-login` | The path of the login page on that origin, e.g. `/login` (default `/`), at most 2048 bytes; no scheme, host, query (`?`), fragment (`#`), backslash, encoded slash (`%2f`, `%5c`), `..` segment, control or bidirectional characters |
+| `--login-path P` | `web-login` | The path of the login page on that origin, e.g. `/login` (default `/`), at most 2048 bytes; a query (`?...`) is allowed; no scheme, host, fragment (`#`), backslash, encoded slash (`%2f`, `%5c`), `..` segment, control or bidirectional characters |
 | `--secret` | `ssh-target` | Also store a secret (one line); the other kinds always ask for theirs |
 | `--replace` | all | Overwrite an existing entry with the same name |
 

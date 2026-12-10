@@ -623,14 +623,17 @@ func failureClass(err error) string {
 }
 
 // usableProxy reports a proxy URL the transport can use: http, https or
-// socks5, a host, a valid port if any, and nothing after the host.
+// socks5, a host and a valid port if any. A path or a query is accepted:
+// the transport ignores both when it connects to a proxy.
 func usableProxy(p *url.URL) bool {
 	switch p.Scheme {
 	case "http", "https", "socks5", "socks5h":
 	default:
 		return false
 	}
-	if p.Hostname() == "" || strings.HasSuffix(p.Host, ":") || p.Opaque != "" || p.RawQuery != "" || p.Path != "" && p.Path != "/" {
+	// A host ending in a bare colon is what the proxy library produces for a
+	// value it could not parse (it retries with "http://" in front).
+	if p.Hostname() == "" || strings.HasSuffix(p.Host, ":") || p.Opaque != "" {
 		return false
 	}
 	_, ok := normalizePort(p.Port(), false)
