@@ -48,6 +48,9 @@ var vaultWaitForStop = func(stopped <-chan error) error {
 }
 
 func vaultServe(dir string, args []string) int {
+	if parsed, msg := parseVaultArgs(args, nil, []string{"--stdio"}); msg == "" && parsed.flags["--stdio"] {
+		return vaultServeStdio(dir, parsed)
+	}
 	if _, code := vaultCheckArgs(args, 0, nil, nil, ""); code != 0 {
 		return code
 	}
@@ -56,12 +59,9 @@ func vaultServe(dir string, args []string) int {
 		return code
 	}
 	defer v.Close()
-	b, err := broker.Start(dir, v)
-	if errors.Is(err, broker.ErrAlreadyRunning) {
-		return vaultFail("a broker is already running for this vault")
-	}
-	if err != nil {
-		return vaultFail(strings.TrimPrefix(err.Error(), "vault broker: "))
+	b, msg := vaultStartBroker(dir, v)
+	if msg != "" {
+		return vaultFail(msg)
 	}
 	fmt.Fprintf(os.Stderr, "engram vault: broker listening on %s\n", broker.SocketPath(dir))
 	stopped := make(chan error, 1)
@@ -75,6 +75,19 @@ func vaultServe(dir string, args []string) int {
 		return vaultFail(strings.TrimPrefix(closeErr.Error(), "vault broker: "))
 	}
 	return 0
+}
+
+// vaultStartBroker starts the broker on an open vault, or returns the
+// message that says why it could not.
+func vaultStartBroker(dir string, v *vault.Vault) (*broker.Broker, string) {
+	b, err := broker.Start(dir, v)
+	if errors.Is(err, broker.ErrAlreadyRunning) {
+		return nil, "a broker is already running for this vault"
+	}
+	if err != nil {
+		return nil, strings.TrimPrefix(err.Error(), "vault broker: ")
+	}
+	return b, ""
 }
 
 // vaultCheckNames parses a human broker command that takes exactly the given

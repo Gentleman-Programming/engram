@@ -441,13 +441,13 @@ func TestVaultExistingSubcommandsStillDispatch(t *testing.T) {
 func TestVaultUsageListsBrokerCommands(t *testing.T) {
 	cfg, _ := vaultTestConfig(t)
 	stdout, _, code := runVaultCmd(t, cfg, "--help")
-	for _, want := range []string{"  serve ", "  session <name>", "  grant <session> <entry>", "  revoke <session> <entry>", "  grants ", "  entries ", "  ssh <entry> -- <command...>", "ENGRAM_VAULT_SESSION"} {
+	for _, want := range []string{"  serve ", "  session <name>", "  grant <session> <entry>", "  revoke <session> <entry>", "  grants ", "  entries ", "  ssh <entry> -- <command...>", "ENGRAM_VAULT_SESSION", "  serve --stdio "} {
 		if code != 0 || !strings.Contains(stdout, want) {
 			t.Fatalf("vault usage lacks %q:\n%s", want, stdout)
 		}
 	}
 	main, _ := captureOutput(t, printUsage)
-	for _, want := range []string{"serve, session <name>, grant <session> <entry>, revoke <session> <entry>, grants", "entries, ssh <entry> -- <command...>"} {
+	for _, want := range []string{"serve, session <name>, grant <session> <entry>, revoke <session> <entry>, grants", "entries, ssh <entry> -- <command...>", "Harness: serve --stdio"} {
 		if !strings.Contains(main, want) {
 			t.Fatalf("engram usage lacks %q", want)
 		}

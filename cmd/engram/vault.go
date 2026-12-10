@@ -31,7 +31,9 @@ const (
 
 Manage the local vault of credentials and access targets. Passphrases and
 secret values are typed only into an interactive terminal with echo off; they
-are never read from arguments, pipes or environment variables.
+are never read from arguments, pipes or environment variables. The one
+exception is "serve --stdio", started by a harness that writes the passphrase
+to its standard input.
 
 Commands:
   init                     Create the vault (asks for a new passphrase twice)
@@ -48,6 +50,12 @@ Broker commands (you run these in a terminal; they ask for the passphrase):
   grant <session> <entry>  Let a session use an entry
   revoke <session> <entry> Take a grant back
   grants                   List sessions and their grants (never tokens)
+
+Harness command (started by a program, not in a terminal):
+  serve --stdio            Run the broker as a child process: the first line of
+                           standard input is the passphrase, then one JSON request
+                           per line, one JSON answer per line; closing standard
+                           input stops it (see docs/VAULT.md)
 
 Agent commands (no terminal or passphrase; the session token is read from
 ENGRAM_VAULT_SESSION):
@@ -217,15 +225,20 @@ func vaultFail(msg string) int {
 	return 1
 }
 
-// vaultError maps vault errors to their user-facing message.
+// vaultError prints the user-facing message for a vault error.
 func vaultError(err error) int {
+	return vaultFail(vaultErrorText(err))
+}
+
+// vaultErrorText maps vault errors to their user-facing message.
+func vaultErrorText(err error) string {
 	switch {
 	case errors.Is(err, vault.ErrWrongPassphrase):
-		return vaultFail("wrong passphrase")
+		return "wrong passphrase"
 	case errors.Is(err, vault.ErrNoVault):
-		return vaultFail(`no vault found; run "engram vault init"`)
+		return `no vault found; run "engram vault init"`
 	default:
-		return vaultFail(strings.TrimPrefix(err.Error(), "vault: "))
+		return strings.TrimPrefix(err.Error(), "vault: ")
 	}
 }
 

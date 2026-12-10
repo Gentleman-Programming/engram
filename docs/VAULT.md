@@ -19,20 +19,26 @@ Built:
 - The broker (`engram vault serve`): sessions, grants, an audit log, and SSH to
   granted `ssh-target` entries that have no stored key. See
   [Letting an agent use an entry](#letting-an-agent-use-an-entry).
+- `engram vault serve --stdio`, the broker started and administered by a
+  harness. See [Driving the broker from a harness](#driving-the-broker-from-a-harness).
 
 Not built yet:
 
 - SSH targets with a stored private key, HTTP credentials and web logins
   through the broker. Those entries can be stored and granted, but an agent
   cannot use them yet.
-- Session switches in the terminal UI or the desktop panel; today grants are
-  set with `engram vault grant` and `engram vault revoke`.
+- Session switches in the terminal UI or the desktop panel. A harness can
+  build them on `engram vault serve --stdio`; without one, grants are set
+  with `engram vault grant` and `engram vault revoke`.
 
 ## Secrets are typed only into a terminal
 
 Every command that needs the vault passphrase or a secret value asks for it in
 an interactive terminal, with echo off. There is no flag, positional argument
-or environment variable that carries a passphrase or a secret.
+or environment variable that carries a passphrase or a secret. The one
+exception is `engram vault serve --stdio`, which reads the passphrase from a
+pipe held by the harness that started it; see
+[Driving the broker from a harness](#driving-the-broker-from-a-harness).
 
 If standard input is not a terminal (a pipe, a file, a script), the command
 stops before reading anything:
@@ -42,7 +48,8 @@ engram vault: this command needs an interactive terminal; secrets are never read
 ```
 
 It exits with code 2. This is deliberate: an agent that runs `engram` through
-a pipe can neither supply nor learn a passphrase. It is not a barrier against
+a pipe can neither supply nor learn a passphrase (`serve --stdio` reads one,
+but only to unlock the vault; it never prints one). It is not a barrier against
 a program that creates its own pseudo-terminal; what protects the values is
 that no command prints one.
 
@@ -163,7 +170,9 @@ Passphrase changed.
 ### Broker commands
 
 `serve`, `session`, `grant`, `revoke` and `grants` are described in
-[Letting an agent use an entry](#letting-an-agent-use-an-entry).
+[Letting an agent use an entry](#letting-an-agent-use-an-entry). `serve
+--stdio` is described in
+[Driving the broker from a harness](#driving-the-broker-from-a-harness).
 
 ### Help
 
@@ -435,6 +444,89 @@ socket file is removed and the vault key is cleared from memory. The next
 Only one broker runs per vault. A second `engram vault serve` fails with
 `a broker is already running for this vault`. A socket file left behind by a
 broker that crashed is replaced on the next start.
+
+## Driving the broker from a harness
+
+This section is for people building a harness (such as Gentle Shell) that
+gives the user switches for agent sessions. The harness starts the broker as
+its own child process and administers it over the child's standard input and
+output:
+
+```
+engram vault serve --stdio
+```
+
+It needs no terminal and never prompts. Started from a terminal, it refuses
+with exit code 2: it is meant to be started by a program. `engram vault serve`
+without `--stdio` is unchanged and still requires a terminal.
+
+**This is the only place where Engram reads the passphrase from a pipe.** It
+is safe there because the pipe belongs to the parent process that started the
+broker: no other process can write to it or read from it. The harness must:
+
+- ask the user for the passphrase with hidden input (no echo, not in a log or
+  a transcript);
+- write it to the child at once and not store it, on disk or in memory, after
+  that;
+- never hand the pipe, or the session tokens it receives, to the agent. The
+  agent gets tools that the harness runs with `engram vault ssh`, setting
+  `ENGRAM_VAULT_SESSION` only for that one child process.
+
+### Protocol
+
+1. The harness writes the passphrase as the first line of standard input. The
+   trailing `\n` or `\r\n` is removed; nothing else is trimmed, so spaces and
+   any characters are part of the passphrase.
+2. The broker opens the vault and starts exactly as `engram vault serve`, then
+   writes one line:
+
+   ```
+   {"ready":true,"socket":"/home/you/.engram/vault/broker.sock","dir":"/home/you/.engram/vault"}
+   ```
+
+   Both paths are absolute. On any failure (no vault, wrong passphrase, a
+   broker already running, ...) it writes `{"error":"<message>"}` instead and
+   exits 1. The message never contains the passphrase.
+3. Then each line the harness writes is one JSON request, and the broker
+   writes exactly one JSON line for each, in the same order. `id` is a number
+   the harness chooses; it is echoed back.
+
+   | Request | Answer |
+   |---|---|
+   | `{"id":1,"op":"session","name":"deploy-check"}` | `{"id":1,"ok":true,"token":"<64 hex digits>"}` |
+   | `{"id":2,"op":"grant","session":"deploy-check","entry":"vps"}` | `{"id":2,"ok":true}` |
+   | `{"id":3,"op":"revoke","session":"deploy-check","entry":"vps"}` | `{"id":3,"ok":true}` |
+   | `{"id":4,"op":"grants"}` | `{"id":4,"ok":true,"sessions":[{"name":"deploy-check","entries":["vps"],"changed":["vps"]}]}` |
+   | `{"id":5,"op":"entries"}` | `{"id":5,"ok":true,"entries":[{"name":"vps","kind":"ssh-target","metadata":{"host":"100.64.0.1","user":"deploy"},"has_secret":false}]}` |
+
+   `changed` is present only when a granted entry was replaced by another
+   destination (see grants above). `entries` lists every entry in the vault,
+   granted or not, with its metadata and whether it has a secret, never a
+   value.
+
+   A refused request gets `{"id":N,"ok":false,"error":"<message>"}`, with the
+   same messages as the terminal commands (for example
+   `no session named "ghost"`). A line that is not a JSON object, or that has
+   a field of the wrong type, gets `each request must be one JSON object on one
+   line`, and an unknown `op` gets `unknown op "..."; ...`; the id is echoed
+   when it could be read and is `0` otherwise. The broker keeps running after
+   any refusal.
+4. When the harness closes the child's standard input (or exits), the broker
+   stops exactly as on Ctrl+C: every session and grant ends, running commands
+   are stopped, the socket is removed, the vault key is cleared, and the
+   process exits 0. SIGINT and SIGTERM stop it too.
+
+Standard output carries only these protocol lines. Anything for a human goes
+to standard error. Neither ever holds the passphrase, and a token appears only
+in the answer to `session`.
+
+These requests carry no proof: the pipe is the proof. They go through the same
+broker operations as the terminal commands, with the same rules and the same
+audit lines (`session-create`, `grant-add`, `grant-remove`): session creation
+and grants are refused if the audit log cannot be written, and a revoke always
+takes effect. While it runs, the socket serves agents and the terminal
+commands (`engram vault grants`, `grant`, ...) exactly as with
+`engram vault serve`.
 
 ## What the vault promises, and what it does not
 

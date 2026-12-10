@@ -178,85 +178,112 @@ func failure(status int, msg string) (int, any) {
 	return status, ErrorResponse{Error: msg}
 }
 
-func (b *Broker) createSession(_ *http.Request, body []byte) (int, any) {
-	var req SessionRequest
-	if err := decodeBody(body, &req); err != nil {
-		return failure(http.StatusBadRequest, `the request must be JSON: {"name": "..."}`)
+// AdminError is a refused administrative operation. Message is the text for
+// the human; Status is the HTTP status the socket API answers with.
+type AdminError struct {
+	Status  int
+	Message string
+}
+
+func (e *AdminError) Error() string { return e.Message }
+
+func adminErr(status int, msg string) *AdminError {
+	return &AdminError{Status: status, Message: msg}
+}
+
+// adminReply turns the result of an administrative operation into the HTTP
+// status and body.
+func adminReply(status int, v any, err error) (int, any) {
+	var ae *AdminError
+	if errors.As(err, &ae) {
+		return failure(ae.Status, ae.Message)
 	}
-	if !vault.ValidName(req.Name) {
-		return failure(http.StatusBadRequest, "invalid session name (1-64 characters: letters, digits, '.', '_', '-'; must start with a letter or digit)")
+	if err != nil {
+		return failure(http.StatusInternalServerError, err.Error())
+	}
+	return status, v
+}
+
+// The administrative operations below are shared by the socket API, which
+// checks a proof first, and by "engram vault serve --stdio", whose channel is
+// the parent process's pipe. Both write the same audit lines.
+
+// CreateSession creates a session and returns its token. It is refused, and
+// nothing is created, if the audit line cannot be written.
+func (b *Broker) CreateSession(name string) (SessionResponse, error) {
+	if !vault.ValidName(name) {
+		return SessionResponse{}, adminErr(http.StatusBadRequest, "invalid session name (1-64 characters: letters, digits, '.', '_', '-'; must start with a letter or digit)")
 	}
 	token, err := randomHex(tokenSize)
 	if err != nil {
-		return failure(http.StatusInternalServerError, "could not create a token")
+		return SessionResponse{}, adminErr(http.StatusInternalServerError, "could not create a token")
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, exists := b.sessions[req.Name]; exists {
-		return failure(http.StatusConflict, fmt.Sprintf("a session named %q already exists", req.Name))
+	if _, exists := b.sessions[name]; exists {
+		return SessionResponse{}, adminErr(http.StatusConflict, fmt.Sprintf("a session named %q already exists", name))
 	}
-	if err := b.audit(auditRecord{Session: req.Name, Operation: opSessionCreate, Outcome: outcomeOK}); err != nil {
-		return failure(http.StatusInternalServerError, msgAuditAdmin)
+	if err := b.audit(auditRecord{Session: name, Operation: opSessionCreate, Outcome: outcomeOK}); err != nil {
+		return SessionResponse{}, adminErr(http.StatusInternalServerError, msgAuditAdmin)
 	}
-	b.sessions[req.Name] = token
-	b.grants[req.Name] = map[string]vault.EntryInfo{}
-	return http.StatusCreated, SessionResponse{Name: req.Name, Token: token}
+	b.sessions[name] = token
+	b.grants[name] = map[string]vault.EntryInfo{}
+	return SessionResponse{Name: name, Token: token}, nil
 }
 
-func (b *Broker) addGrant(_ *http.Request, body []byte) (int, any) {
-	var req GrantRequest
-	if err := decodeBody(body, &req); err != nil {
-		return failure(http.StatusBadRequest, `the request must be JSON: {"session": "...", "entry": "..."}`)
+// AddGrant lets a session use an entry, bound to the entry's kind and
+// destination as they are now. It is refused, and nothing changes, if the
+// audit line cannot be written.
+func (b *Broker) AddGrant(session, entry string) error {
+	if !b.hasSession(session) {
+		return adminErr(http.StatusNotFound, fmt.Sprintf("no session named %q", session))
 	}
-	if !b.hasSession(req.Session) {
-		return failure(http.StatusNotFound, fmt.Sprintf("no session named %q", req.Session))
-	}
-	info, err := b.vault.Entry(req.Entry)
+	info, err := b.vault.Entry(entry)
 	if err != nil {
 		if errors.Is(err, vault.ErrEntryNotFound) || errors.Is(err, vault.ErrInvalidName) {
-			return failure(http.StatusNotFound, fmt.Sprintf("no entry named %q in the vault", req.Entry))
+			return adminErr(http.StatusNotFound, fmt.Sprintf("no entry named %q in the vault", entry))
 		}
-		return failure(http.StatusInternalServerError, msgVaultRead)
+		return adminErr(http.StatusInternalServerError, msgVaultRead)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	granted, exists := b.grants[req.Session]
+	granted, exists := b.grants[session]
 	if !exists {
-		return failure(http.StatusNotFound, fmt.Sprintf("no session named %q", req.Session))
+		return adminErr(http.StatusNotFound, fmt.Sprintf("no session named %q", session))
 	}
-	if err := b.audit(auditRecord{Session: req.Session, Entry: req.Entry, Operation: opGrantAdd, Outcome: outcomeOK}); err != nil {
-		return failure(http.StatusInternalServerError, msgAuditAdmin)
+	if err := b.audit(auditRecord{Session: session, Entry: entry, Operation: opGrantAdd, Outcome: outcomeOK}); err != nil {
+		return adminErr(http.StatusInternalServerError, msgAuditAdmin)
 	}
 	// The grant is bound to the entry as it is now, so a different target
 	// later stored under the same name is not covered by it.
-	granted[req.Entry] = info
-	return http.StatusOK, req
+	granted[entry] = info
+	return nil
 }
 
-func (b *Broker) removeGrant(_ *http.Request, body []byte) (int, any) {
-	var req GrantRequest
-	if err := decodeBody(body, &req); err != nil {
-		return failure(http.StatusBadRequest, `the request must be JSON: {"session": "...", "entry": "..."}`)
-	}
+// RemoveGrant takes a grant back. It always removes the grant, even when the
+// audit line cannot be written.
+func (b *Broker) RemoveGrant(session, entry string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	granted, exists := b.grants[req.Session]
+	granted, exists := b.grants[session]
 	if !exists {
-		return failure(http.StatusNotFound, fmt.Sprintf("no session named %q", req.Session))
+		return adminErr(http.StatusNotFound, fmt.Sprintf("no session named %q", session))
 	}
-	if _, ok := granted[req.Entry]; !ok {
-		return failure(http.StatusNotFound, fmt.Sprintf("session %q has no grant for entry %q", req.Session, req.Entry))
+	if _, ok := granted[entry]; !ok {
+		return adminErr(http.StatusNotFound, fmt.Sprintf("session %q has no grant for entry %q", session, entry))
 	}
 	// Taking access away never waits on the audit log: a revoke that failed
 	// for that reason would leave the access on.
-	delete(granted, req.Entry)
-	if err := b.audit(auditRecord{Session: req.Session, Entry: req.Entry, Operation: opGrantRemove, Outcome: outcomeOK}); err != nil {
+	delete(granted, entry)
+	if err := b.audit(auditRecord{Session: session, Entry: entry, Operation: opGrantRemove, Outcome: outcomeOK}); err != nil {
 		log.Printf("engram vault broker: audit log write failed for a revoke (the grant was removed): %v", err)
 	}
-	return http.StatusOK, req
+	return nil
 }
 
-func (b *Broker) listGrants(_ *http.Request, _ []byte) (int, any) {
+// Grants lists every session and its grants, marking those whose entry
+// changed since it was granted. It never holds tokens.
+func (b *Broker) Grants() (GrantsResponse, error) {
 	b.mu.Lock()
 	grants := make(map[string]map[string]vault.EntryInfo, len(b.sessions))
 	for name := range b.sessions {
@@ -270,7 +297,7 @@ func (b *Broker) listGrants(_ *http.Request, _ []byte) (int, any) {
 			s.Entries = append(s.Entries, entry)
 			current, err := b.vault.Entry(entry)
 			if err != nil && !errors.Is(err, vault.ErrEntryNotFound) {
-				return failure(http.StatusInternalServerError, msgVaultRead)
+				return GrantsResponse{}, adminErr(http.StatusInternalServerError, msgVaultRead)
 			}
 			if err == nil && !sameTarget(grants[name][entry], current) {
 				s.Changed = append(s.Changed, entry)
@@ -278,7 +305,37 @@ func (b *Broker) listGrants(_ *http.Request, _ []byte) (int, any) {
 		}
 		out.Sessions = append(out.Sessions, s)
 	}
-	return http.StatusOK, out
+	return out, nil
+}
+
+func (b *Broker) createSession(_ *http.Request, body []byte) (int, any) {
+	var req SessionRequest
+	if err := decodeBody(body, &req); err != nil {
+		return failure(http.StatusBadRequest, `the request must be JSON: {"name": "..."}`)
+	}
+	resp, err := b.CreateSession(req.Name)
+	return adminReply(http.StatusCreated, resp, err)
+}
+
+func (b *Broker) addGrant(_ *http.Request, body []byte) (int, any) {
+	var req GrantRequest
+	if err := decodeBody(body, &req); err != nil {
+		return failure(http.StatusBadRequest, `the request must be JSON: {"session": "...", "entry": "..."}`)
+	}
+	return adminReply(http.StatusOK, req, b.AddGrant(req.Session, req.Entry))
+}
+
+func (b *Broker) removeGrant(_ *http.Request, body []byte) (int, any) {
+	var req GrantRequest
+	if err := decodeBody(body, &req); err != nil {
+		return failure(http.StatusBadRequest, `the request must be JSON: {"session": "...", "entry": "..."}`)
+	}
+	return adminReply(http.StatusOK, req, b.RemoveGrant(req.Session, req.Entry))
+}
+
+func (b *Broker) listGrants(_ *http.Request, _ []byte) (int, any) {
+	out, err := b.Grants()
+	return adminReply(http.StatusOK, out, err)
 }
 
 func (b *Broker) hasSession(name string) bool {

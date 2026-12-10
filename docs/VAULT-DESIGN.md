@@ -222,8 +222,9 @@ processes:
    writes it as the first line of the child's standard input. This is the only
    place where the passphrase is read from a pipe; every other command still
    requires a terminal.
-2. The broker answers one JSON line: `{"ready":true,"socket":"<path>"}` or
-   `{"error":"..."}` and a non-zero exit.
+2. The broker answers one JSON line: `{"ready":true,"socket":"<path>","dir":"<vault directory>"}`
+   or `{"error":"..."}` and a non-zero exit. The protocol is specified in
+   `docs/VAULT.md`, "Driving the broker from a harness".
 3. After that, each line the harness writes is one administrative request and
    each line it reads is the answer: create a session, grant, revoke, list
    grants, list entries (names and metadata, never values).
