@@ -14603,6 +14603,20 @@ func cleanMarkdown(text string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(text), " "))
 }
 
+// passiveCaptureOrg returns the org label the captured project carries in
+// .engram/config.json. Passive capture has no explicit org argument, so it
+// resolves the label through the session's registered directory, the same
+// source a normal save inherits from its working directory (#2511). An
+// unresolvable session or directory leaves the org unset, keeping the previous
+// no-org behavior for projects without a label.
+func (s *Store) passiveCaptureOrg(sessionID string) string {
+	session, err := s.GetSession(sessionID)
+	if err != nil || session == nil || strings.TrimSpace(session.Directory) == "" {
+		return ""
+	}
+	return strings.TrimSpace(s.InspectProject(session.Directory).Org)
+}
+
 // PassiveCapture extracts learnings from text and saves them as observations.
 // It deduplicates against existing observations using content hash matching.
 func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, error) {
@@ -14620,6 +14634,8 @@ func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, e
 	if len(learnings) == 0 {
 		return result, nil
 	}
+
+	org := s.passiveCaptureOrg(p.SessionID)
 
 	for _, learning := range learnings {
 		// Check if this learning already exists (by content hash) within this project
@@ -14654,6 +14670,7 @@ func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, e
 			Content:           learning,
 			Project:           p.Project,
 			Scope:             "project",
+			Org:               org,
 			ToolName:          p.Source,
 			Timings:           p.Timings,
 		})
