@@ -175,7 +175,13 @@ func TestHookExternalProjectRouting(t *testing.T) {
 				}
 				switch action {
 				case "codex-user-prompt-submit":
-					expected, _ := json.Marshal(map[string]string{"systemMessage": codexToolSearchMessage})
+					// The bootstrap carries model-visible context; a systemMessage would only warn the user.
+					expected, _ := json.Marshal(map[string]map[string]string{
+						"hookSpecificOutput": {
+							"hookEventName":     "UserPromptSubmit",
+							"additionalContext": codexToolSearchMessage,
+						},
+					})
 					if stdout.String() != string(expected) {
 						t.Errorf("prompt output=%q want %q", stdout.String(), expected)
 					}
