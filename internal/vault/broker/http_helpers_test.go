@@ -108,6 +108,7 @@ func (u *upstream) addr() string { return u.srv.Listener.Addr().String() }
 // to a port where nothing listens.
 func routeHTTP(t *testing.T, routes map[string]*upstream) {
 	t.Helper()
+	clearProxyEnv(t)
 	_, pool := testCert()
 	oldCAs, oldDial := HTTPRootCAs, HTTPDialAddress
 	HTTPRootCAs = pool
@@ -118,6 +119,14 @@ func routeHTTP(t *testing.T, routes map[string]*upstream) {
 		return "127.0.0.1:1"
 	}
 	t.Cleanup(func() { HTTPRootCAs, HTTPDialAddress = oldCAs, oldDial })
+}
+
+// clearProxyEnv keeps the machine's proxy settings out of the tests.
+func clearProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
 }
 
 // putHTTPEntries adds the http-credential entries the HTTP tests use.

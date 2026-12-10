@@ -488,10 +488,15 @@ It is not a proxy: other programs cannot send traffic through it.
    ```
 
    Any HTTP response exits with code 0, a 404 or a 500 included: read the
-   status on stderr. A refusal by the broker or a failed request (DNS, TLS,
-   no response headers within 30 seconds, no body data for 60 seconds, or
-   the whole request taking more than 5 minutes) exits with code 1 and the
-   reason.
+   status on stderr. A refusal by the broker or a failed request exits with
+   code 1 and the reason. Failures are reported as fixed messages, such as
+   `the request failed: the server's TLS certificate did not verify`,
+   `could not connect to the host`, `the connection to the host failed`,
+   `the host sent a malformed response` or `timed out`; the broker does not
+   pass on the transport's own error text. The time limits: 30 seconds for
+   the response headers, 60 seconds for each wait for more body data from
+   the host (a slow reader on your side does not count), and 5 minutes for
+   the whole request.
 
 What the broker enforces:
 
@@ -506,10 +511,12 @@ What the broker enforces:
   anywhere the agent did not name;
 - the secret is replaced with `[redacted]` wherever it appears in the
   response headers or body, and a header whose name contains it is dropped; a
-  response with a content encoding the broker cannot decode, and a partial
-  response (`206` or `Content-Range`), are not passed on;
-- a secret that starts or ends with a space or tab cannot be used (the
-  request is refused as an unusable entry): store it without them;
+  response with any content encoding other than none, `identity` or a single
+  `gzip` (which the broker decodes), and a partial response (`206` or
+  `Content-Range`), are not passed on;
+- a secret that starts or ends with a space or tab, or holds a control
+  character, cannot be used: the request is refused with a message saying
+  so; store the entry again with a credential without them;
 - the response body is cut at 10 MiB; the command then exits with code 1
   after printing what arrived;
 - the server certificate is always verified.

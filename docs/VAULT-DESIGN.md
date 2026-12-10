@@ -241,20 +241,27 @@ Rules, all enforced in the broker:
    value, is refused and audited as `entry_invalid`. So is a secret that
    starts or ends with a space or tab: servers trim those from header values,
    so an echo would come back without them and the redaction would miss it.
+   Each case has its own message: a bad template points at `--header`, a bad
+   secret says to store the entry again with a credential without leading or
+   trailing blanks or control characters. Neither repeats the secret.
 4. The caller may not send the template's header (in any case), `Host`,
    `Proxy-*`, `Connection`, `Transfer-Encoding`, `Content-Length`,
    `Accept-Encoding`, `Upgrade`, `TE`, `Trailer`, `Range` or `If-Range`, nor
-   `Authorization` and
-   `Cookie` when the template sets one of them; nor any name or value with
+   `Authorization` and `Cookie` when the template sets one of them; nor any name or value with
    CR, LF or NUL. Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS.
 5. Redirects are never followed: a 3xx is returned as it came, so the
    credential goes to no host, and no path, the caller did not name.
 6. The request body is at most 1 MiB. The broker waits at most 30 seconds for
-   the response headers and at most 60 seconds between two reads of the
-   body, gives the whole request (sending the body included) at most 5
+   the response headers and at most 60 seconds for each wait for more body
+   bytes from the host (time spent writing to a slow caller does not count),
+   gives the whole request (sending the body included) at most 5
    minutes, streams the body and cuts it at 10 MiB, saying so in the last
-   frame. A time limit ends the request with an error frame and an `error`
-   audit line. The request is cancelled when the caller disconnects. The
+   frame (the limit counts the decoded body). A time limit ends the request
+   with an error frame and an `error` audit line. A failed request is
+   reported with a fixed message per kind of failure (certificate did not
+   verify, could not connect, connection failed, malformed response, timed
+   out), never with the transport's error text, which can quote bytes the
+   host sent in an escaped form the redaction would not match. The request is cancelled when the caller disconnects. The
    transport is used only for these requests; TLS verification is always on,
    and the process's HTTPS proxy settings are honored.
 7. The response comes back as NDJSON frames: the status and headers, then
@@ -263,9 +270,11 @@ Rules, all enforced in the broker:
 8. Every occurrence of the exact secret bytes in a response header value or
    in the body is replaced with `[redacted]`, also when it is split across
    reads. When the body is cut at the limit, an ending that could be the
-   start of the secret is dropped. A response with a content encoding the
-   broker cannot decode (anything but gzip, which the transport decodes) is
-   not passed on, because the redaction could not see inside it. Neither is a
+   start of the secret is dropped. The broker asks for gzip and decodes it
+   itself, reading every `Content-Encoding` line and every comma-separated
+   value: a response is passed on only with no encoding, `identity`, or a
+   single `gzip`. Any other encoding, or more than one layer, is not passed
+   on, because the redaction could not see inside it. Neither is a
    partial response (`206` or a `Content-Range` header): an echoed secret
    returned in ranges would reach the agent in pieces no single response
    contains. A response header whose name contains the secret, in any case,

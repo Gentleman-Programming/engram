@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,28 +20,30 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/net/http/httpproxy"
+
 	"github.com/Gentleman-Programming/engram/v3/internal/vault"
 )
 
 const (
-	// maxHTTPRequestBody bounds the body an agent may send upstream.
-	maxHTTPRequestBody = 1 << 20
+	// MaxHTTPRequestBody bounds the body an agent may send upstream.
+	MaxHTTPRequestBody = 1 << 20
 	// maxHTTPEnvelope bounds the JSON request to the broker: the body travels
 	// in base64 (4/3 of its size) next to the URL and headers.
 	maxHTTPEnvelope = 2 << 20
-	// maxHTTPResponseBody is where the response body stream is cut.
-	maxHTTPResponseBody = 10 << 20
+	// MaxHTTPResponseBody is where the response body stream is cut.
+	MaxHTTPResponseBody = 10 << 20
 	// maxDestination bounds the destination written to the audit log.
 	maxDestination = 256
 
 	redactedText = "[redacted]"
 
-	msgHTTPBodyTooLarge = "the request body must be at most 1 MiB"
-	msgHTTPMethod       = "method must be one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
-	msgHTTPHostRefused  = "the URL host and port are not in this entry's allowed hosts"
-	msgHTTPTemplate     = `this http-credential has no usable header template; store it again with a --header such as "Authorization: Bearer {secret}"`
-	msgHTTPHeaderCtl    = "header names and values must not contain CR, LF or NUL"
-	msgAuditHTTP        = "the audit log cannot be written; the request was not sent"
+	msgHTTPMethod      = "method must be one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
+	msgHTTPHostRefused = "the URL host and port are not in this entry's allowed hosts"
+	msgHTTPSecret      = "this http-credential's secret cannot be sent in a header: it starts or ends with a space or tab, or holds a control character; store the entry again with a credential that has neither"
+	msgHTTPTemplate    = `this http-credential has no usable header template; store it again with a --header such as "Authorization: Bearer {secret}"`
+	msgHTTPHeaderCtl   = "header names and values must not contain CR, LF or NUL"
+	msgAuditHTTP       = "the audit log cannot be written; the request was not sent"
 )
 
 var (
@@ -62,7 +65,10 @@ var (
 
 	httpMethods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
-	errUnusableEntry = errors.New("unusable http-credential")
+	errUnusableEntry  = errors.New("unusable http-credential")
+	errUnusableSecret = errors.New("unusable http-credential secret")
+
+	msgHTTPBodyTooLarge = fmt.Sprintf("the request body must be at most %d MiB", MaxHTTPRequestBody>>20)
 )
 
 // HTTPHeader is one header line of a request or response.
@@ -122,7 +128,7 @@ func (b *Broker) runHTTP(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		refuse(http.StatusUnauthorized, msgUnauthorized)
 		return
-	case errors.As(readErr, &tooBig) || decodeErr == nil && len(req.Body) > maxHTTPRequestBody:
+	case errors.As(readErr, &tooBig) || decodeErr == nil && len(req.Body) > MaxHTTPRequestBody:
 		refuse(http.StatusRequestEntityTooLarge, msgHTTPBodyTooLarge)
 		return
 	case decodeErr != nil:
@@ -176,7 +182,7 @@ func (b *Broker) runHTTP(w http.ResponseWriter, r *http.Request) {
 	var status int
 	useErr := b.vault.Use(req.Entry, func(secret []byte) error {
 		if !usableSecret(secret) {
-			return errUnusableEntry
+			return errUnusableSecret
 		}
 		var body io.Reader = http.NoBody
 		if len(req.Body) > 0 {
@@ -219,6 +225,9 @@ func (b *Broker) runHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Printf("engram vault broker: audit log write failed after an http request: %v", err)
 		}
 		return
+	case errors.Is(useErr, errUnusableSecret):
+		rec.Outcome = outcomeEntryInvalid
+		refuse(http.StatusConflict, msgHTTPSecret)
 	case errors.Is(useErr, errUnusableEntry):
 		rec.Outcome = outcomeEntryInvalid
 		refuse(http.StatusConflict, msgHTTPTemplate)
@@ -423,7 +432,12 @@ func checkCallerHeaders(hs []HTTPHeader, tmplName string) string {
 func newHTTPTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
 	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Read on every request (http.ProxyFromEnvironment reads it once
+		// per process).
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			return httpproxy.FromEnvironment().ProxyFunc()(r.URL)
+		},
+		DisableCompression: true, // forwardHTTP asks for gzip and decodes it
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, HTTPDialAddress(addr))
 		},
@@ -440,7 +454,8 @@ func newHTTPTransport() *http.Transport {
 // frame. It never follows a redirect: Transport.RoundTrip returns the 3xx.
 //
 // The whole request is bounded by httpTotalTimeout, sending the body
-// included, and the wait between two body reads by httpIdleTimeout.
+// included. httpIdleTimeout bounds each wait for upstream body bytes; time
+// spent writing to a slow caller does not count.
 func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPFrame) {
 	errTotal := fmt.Errorf("the request did not finish within %s", httpTotalTimeout)
 	errIdle := fmt.Errorf("the response body stalled for more than %s", httpIdleTimeout)
@@ -449,12 +464,17 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 	ctx, stop := context.WithTimeoutCause(ctx, httpTotalTimeout, errTotal)
 	defer stop()
 	req = req.WithContext(ctx)
+	// Error text from the transport can quote upstream bytes with escapes the
+	// redaction would not match, so the caller gets a fixed message instead.
 	failed := func(prefix string, err error) HTTPFrame {
 		if c := context.Cause(ctx); c == errTotal || c == errIdle {
 			return HTTPFrame{Error: c.Error()}
 		}
-		return HTTPFrame{Error: redactString(prefix+err.Error(), secret)}
+		return HTTPFrame{Error: prefix + failureClass(err)}
 	}
+	// The broker asks for gzip and decodes it itself, so it sees every
+	// Content-Encoding line the upstream sent.
+	req.Header.Set("Accept-Encoding", "gzip")
 
 	tr := newHTTPTransport()
 	defer tr.CloseIdleConnections()
@@ -463,31 +483,40 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 		return 0, failed("the request failed: ", err)
 	}
 	defer resp.Body.Close()
-	// The transport asks for gzip and decodes it itself. Any other encoding
-	// would hide the credential from the redaction.
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+	gz, ok := encodingOf(resp.Header)
+	if !ok {
 		return 0, HTTPFrame{Error: "the response uses a content encoding the broker cannot inspect, so it is not passed on"}
 	}
 	if resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Range") != "" {
 		return 0, HTTPFrame{Error: "a partial response (206 or Content-Range) is not passed on"}
 	}
-	out.write(HTTPFrame{Status: resp.StatusCode, Headers: responseHeaders(resp.Header, secret)})
+	header := resp.Header.Clone()
+	header.Del("Content-Encoding")
+	if gz {
+		header.Del("Content-Length") // it counts the encoded bytes
+	}
+	out.write(HTTPFrame{Status: resp.StatusCode, Headers: responseHeaders(header, secret)})
 
+	var raw io.Reader = resp.Body
+	if gz {
+		raw = &gunzipReader{r: resp.Body}
+	}
 	idle := time.AfterFunc(httpIdleTimeout, func() { stall(errIdle) })
 	defer idle.Stop()
 
 	red := redactor{secret: secret}
 	// One byte past the limit is read to tell a cut body from one that is
-	// exactly the limit.
-	body := io.LimitReader(resp.Body, maxHTTPResponseBody+1)
+	// exactly the limit. The limit applies to the decoded body.
+	body := io.LimitReader(raw, MaxHTTPResponseBody+1)
 	buf := make([]byte, 32<<10)
 	var total int
 	for {
-		n, err := body.Read(buf)
 		idle.Reset(httpIdleTimeout)
-		cut := total+n > maxHTTPResponseBody
+		n, err := body.Read(buf)
+		idle.Stop()
+		cut := total+n > MaxHTTPResponseBody
 		if cut {
-			n = maxHTTPResponseBody - total
+			n = MaxHTTPResponseBody - total
 		}
 		total += n
 		if n > 0 {
@@ -509,6 +538,71 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 		case err != nil:
 			return resp.StatusCode, failed("reading the response failed: ", err)
 		}
+	}
+}
+
+// encodingOf reads every Content-Encoding line and comma-separated value.
+// It accepts none, identity, or one gzip (which the broker decodes); any
+// other encoding, or more than one layer, would hide the body from the
+// redaction.
+func encodingOf(h http.Header) (gz bool, ok bool) {
+	for _, line := range h.Values("Content-Encoding") {
+		for _, v := range strings.Split(line, ",") {
+			switch v = strings.ToLower(strings.TrimSpace(v)); {
+			case v == "identity" || v == "":
+			case v == "gzip" && !gz:
+				gz = true
+			default:
+				return false, false
+			}
+		}
+	}
+	return gz, true
+}
+
+// gunzipReader decodes a gzip body, starting on the first read so that an
+// empty body (a HEAD answer, a 304) is simply empty.
+type gunzipReader struct {
+	r  io.Reader
+	zr *gzip.Reader
+}
+
+func (g *gunzipReader) Read(p []byte) (int, error) {
+	if g.zr == nil {
+		zr, err := gzip.NewReader(g.r)
+		if err != nil {
+			return 0, err // io.EOF for an empty body
+		}
+		zr.Multistream(false)
+		g.zr = zr
+	}
+	return g.zr.Read(p)
+}
+
+// failureClass names what went wrong without any text from the upstream.
+func failureClass(err error) string {
+	var certErr *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var netErr net.Error
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	switch {
+	case errors.As(err, &certErr) || errors.As(err, &unknownCA) || errors.As(err, &hostErr) || errors.As(err, &invalid):
+		return "the server's TLS certificate did not verify"
+	case errors.Is(err, context.Canceled):
+		return "the request was cancelled"
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout():
+		return "timed out"
+	case errors.As(err, &dnsErr) || errors.As(err, &opErr) && opErr.Op == "dial":
+		return "could not connect to the host"
+	case errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum):
+		return "the host sent a malformed response"
+	case errors.As(err, &opErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		return "the connection to the host failed"
+	default:
+		return "the host sent a malformed response"
 	}
 }
 

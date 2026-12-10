@@ -239,17 +239,26 @@ func (b *Broker) stream(ctx context.Context, out *frameWriter, info vault.EntryI
 	return Frame{Exit: &code}
 }
 
-// frameWriter writes frames (Frame for ssh, HTTPFrame for http) one at a
-// time and flushes each, so output reaches the agent as it is produced.
+// frame is a line of a response stream: Frame for ssh, HTTPFrame for http.
+type frame interface{ streamFrame() }
+
+func (Frame) streamFrame()     {}
+func (HTTPFrame) streamFrame() {}
+
+// frameWriter writes frames one at a time and flushes each, so output
+// reaches the agent as it is produced.
 type frameWriter struct {
 	mu sync.Mutex
 	w  http.ResponseWriter
 	rc *http.ResponseController
 }
 
-func (f *frameWriter) write(fr any) {
+func (f *frameWriter) write(fr frame) {
 	line, err := json.Marshal(fr)
 	if err != nil {
+		// Both frame types hold only strings, bytes, ints and bools, so this
+		// does not happen; if it does, the stream ends without a final frame.
+		log.Printf("engram vault broker: encode a response frame: %v", err)
 		return
 	}
 	f.mu.Lock()

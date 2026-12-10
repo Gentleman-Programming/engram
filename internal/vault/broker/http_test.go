@@ -404,7 +404,7 @@ func TestHTTPSlowUpstreamHeadersTimeOut(t *testing.T) {
 	start := time.Now()
 	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/slow"})
 	got := decodeHTTPStream(t, r.body)
-	if r.status != 200 || got.err == "" || !strings.Contains(got.err, "timeout awaiting response headers") || got.status != 0 {
+	if r.status != 200 || got.err != "the request failed: timed out" || got.status != 0 {
 		t.Fatalf("slow upstream: %d %+v", r.status, got)
 	}
 	if time.Since(start) > 4*time.Second {
@@ -801,7 +801,8 @@ func TestHTTPSecretWithSurroundingWhitespaceIsUnusable(t *testing.T) {
 		}
 		e.grant(t, "agent", name)
 		r := e.http(t, token, HTTPRequest{Entry: name, Method: "GET", URL: "https://api.example.test/"})
-		if r.status != http.StatusConflict || !strings.Contains(r.body, "no usable header template") {
+		want := `{"error":"this http-credential's secret cannot be sent in a header: it starts or ends with a space or tab, or holds a control character; store the entry again with a credential that has neither"}` + "\n"
+		if r.status != http.StatusConflict || r.body != want {
 			t.Fatalf("%q: %d %s", secret, r.status, r.body)
 		}
 		_, lines := readAudit(t, e.dir)
@@ -853,8 +854,17 @@ func TestHTTPUnwritableAuditLogSendsNothing(t *testing.T) {
 	}
 }
 
-func TestHTTPTransportErrorIsRedacted(t *testing.T) {
-	e, token := newHTTPEnv(t, "web-api")
+// Transport errors can quote upstream bytes with escapes the redaction
+// would not match, so none of their text reaches the caller.
+func TestHTTPTransportErrorIsAFixedMessage(t *testing.T) {
+	e, token := newHTTPEnv(t)
+	const odd = `odd"secret\value-0123456789`
+	if err := e.vault.Put(vault.Entry{Name: "odd-api", Kind: vault.KindHTTPCredential, Metadata: vault.Metadata{
+		AllowedHosts: []string{"api.example.test"}, HeaderTemplate: "X-Api-Key: {secret}",
+	}, Secret: vault.NewSecret([]byte(odd))}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	e.grant(t, "agent", "odd-api")
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, buf, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -866,12 +876,20 @@ func TestHTTPTransportErrorIsRedacted(t *testing.T) {
 	})
 	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
 
-	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/"})
+	r := e.http(t, token, HTTPRequest{Entry: "odd-api", Method: "GET", URL: "https://api.example.test/"})
 	got := decodeHTTPStream(t, r.body)
-	if !strings.HasPrefix(got.err, "the request failed: ") || !strings.Contains(got.err, "[redacted]") {
+	if got.err != "the request failed: the host sent a malformed response" {
 		t.Fatalf("result = %+v", got)
 	}
-	assertNoSecret(t, e, r)
+	if len(up.requests()) != 1 || up.requests()[0].header.Get("X-Api-Key") != odd {
+		t.Fatalf("the upstream did not get the credential")
+	}
+	raw, _ := readAudit(t, e.dir)
+	for _, part := range []string{"secret", "0123456789"} {
+		if strings.Contains(r.body, part) || strings.Contains(raw, part) {
+			t.Fatalf("part %q of the secret reached the caller or the audit log", part)
+		}
+	}
 }
 
 func TestHTTPAuditDestinationIsCut(t *testing.T) {

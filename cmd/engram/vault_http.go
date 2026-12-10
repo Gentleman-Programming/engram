@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	vaultHTTPUsage   = `usage: engram vault http <entry> [--method M] [--header "Name: value"]... [--data-stdin] <url>`
-	vaultHTTPMaxBody = 1 << 20
+	vaultHTTPUsage = `usage: engram vault http <entry> [--method M] [--header "Name: value"]... [--data-stdin] <url>`
 )
 
 // vaultHTTP asks the broker to make one HTTPS request with a granted
@@ -45,12 +44,12 @@ func vaultHTTP(dir string, args []string) int {
 		return code
 	}
 	if parsed.flags["--data-stdin"] {
-		body, err := io.ReadAll(io.LimitReader(os.Stdin, vaultHTTPMaxBody+1))
+		body, err := io.ReadAll(io.LimitReader(os.Stdin, broker.MaxHTTPRequestBody+1))
 		if err != nil {
 			return vaultFail("read standard input: " + err.Error())
 		}
-		if len(body) > vaultHTTPMaxBody {
-			return vaultFail("the request body on standard input must be at most 1 MiB")
+		if len(body) > broker.MaxHTTPRequestBody {
+			return vaultFail(fmt.Sprintf("the request body on standard input must be at most %d MiB", broker.MaxHTTPRequestBody>>20))
 		}
 		req.Body = body
 	}
@@ -84,7 +83,7 @@ func vaultHTTP(dir string, args []string) int {
 				fmt.Fprintf(os.Stderr, "%s: %s\n", h.Name, h.Value)
 			}
 		case f.End && f.Truncated:
-			return vaultFail("the response body was cut at 10 MiB")
+			return vaultFail(fmt.Sprintf("the response body was cut at %d MiB", broker.MaxHTTPResponseBody>>20))
 		case f.End:
 			return 0
 		}

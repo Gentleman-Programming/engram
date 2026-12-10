@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +38,10 @@ type cliUpstream struct {
 
 func startCLIUpstream(t *testing.T, handler http.HandlerFunc) *cliUpstream {
 	t.Helper()
+	// Keep the machine's proxy settings out of the test.
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("key: %v", err)
@@ -195,6 +200,12 @@ func TestVaultHTTPRefusalsAndFailures(t *testing.T) {
 
 func TestVaultHTTPUsageAndToken(t *testing.T) {
 	cfg := httpCLIEnv(t, "test-api")
+	for _, args := range [][]string{{"http", "test-api", "--method", "", "https://api.example.test/"}, {"http", "test-api", "--method=", "https://api.example.test/"}} {
+		stdout, stderr, code := runVaultCmd(t, cfg, args...)
+		if code != 2 || stdout != "" || stderr != "engram vault: --method needs a value\n" {
+			t.Errorf("%q: exit=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
 	const usage = "engram vault: usage: engram vault http <entry> [--method M] [--header \"Name: value\"]... [--data-stdin] <url>\n"
 	for _, args := range [][]string{{"http"}, {"http", "test-api"}, {"http", "test-api", "https://a/", "extra"}, {"http", "--method"}} {
 		stdout, stderr, code := runVaultCmd(t, cfg, args...)
@@ -221,5 +232,38 @@ func TestVaultHTTPUsageAndToken(t *testing.T) {
 	main, _ := captureOutput(t, printUsage)
 	if !strings.Contains(main, "entries, ssh <entry> -- <command...>, http <entry> <url>") {
 		t.Fatalf("engram usage lacks the http command")
+	}
+}
+
+func TestVaultHTTPCutResponseExitsNonZero(t *testing.T) {
+	cfg := httpCLIEnv(t, "test-api")
+	startCLIUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", broker.MaxHTTPResponseBody+10)))
+	})
+	stdout, stderr, code := runVaultCmd(t, cfg, "http", "test-api", "https://api.example.test/")
+	if code != 1 || len(stdout) != broker.MaxHTTPResponseBody || !strings.HasPrefix(stderr, "HTTP 200\n") || !strings.HasSuffix(stderr, "engram vault: the response body was cut at 10 MiB\n") {
+		t.Fatalf("exit=%d stdout=%d bytes stderr=%q", code, len(stdout), stderr)
+	}
+}
+
+func TestVaultHTTPBrokerClosingEarlyFails(t *testing.T) {
+	cfg, dir, _ := brokerTestConfig(t)
+	// Something on the broker socket that sends a status frame and hangs up.
+	l, err := net.Listen("unix", broker.SocketPath(dir))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"status":200}` + "\n" + `{"body":"YWJj"}` + "\n"))
+		}))
+	}()
+	t.Setenv("ENGRAM_VAULT_SESSION", strings.Repeat("ab", 32))
+	stubVaultTerminal(t, false)
+	stdout, stderr, code := runVaultCmd(t, cfg, "http", "test-api", "https://api.example.test/")
+	if code != 1 || stdout != "abc" || stderr != "HTTP 200\nengram vault: the broker closed the connection before the response ended\n" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
