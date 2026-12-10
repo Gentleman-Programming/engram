@@ -65,7 +65,10 @@ var (
 
 	httpMethods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
-	errUnusableEntry  = errors.New("unusable http-credential")
+	errUnusableEntry = errors.New("unusable http-credential")
+	// errProxyConfig is a proxy setting in the environment that does not
+	// make a usable proxy URL. Its value is never repeated.
+	errProxyConfig    = errors.New("unusable proxy setting")
 	errUnusableSecret = errors.New("unusable http-credential secret")
 
 	msgHTTPBodyTooLarge = fmt.Sprintf("the request body must be at most %d MiB", MaxHTTPRequestBody>>20)
@@ -435,7 +438,11 @@ func newHTTPTransport() *http.Transport {
 		// Read on every request (http.ProxyFromEnvironment reads it once
 		// per process).
 		Proxy: func(r *http.Request) (*url.URL, error) {
-			return httpproxy.FromEnvironment().ProxyFunc()(r.URL)
+			p, err := httpproxy.FromEnvironment().ProxyFunc()(r.URL)
+			if err != nil || p != nil && !usableProxy(p) {
+				return nil, errProxyConfig
+			}
+			return p, nil
 		},
 		DisableCompression: true, // forwardHTTP asks for gzip and decodes it
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -470,7 +477,10 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 		if c := context.Cause(ctx); c == errTotal || c == errIdle {
 			return HTTPFrame{Error: c.Error()}
 		}
-		return HTTPFrame{Error: prefix + failureClass(err)}
+		if class := failureClass(err); class != "" {
+			return HTTPFrame{Error: prefix + class}
+		}
+		return HTTPFrame{Error: strings.TrimSuffix(prefix, ": ")}
 	}
 	// The broker asks for gzip and decodes it itself, so it sees every
 	// Content-Encoding line the upstream sent.
@@ -579,7 +589,8 @@ func (g *gunzipReader) Read(p []byte) (int, error) {
 	return g.zr.Read(p)
 }
 
-// failureClass names what went wrong without any text from the upstream.
+// failureClass names what went wrong without any text from the upstream, or
+// returns "" when it cannot tell.
 func failureClass(err error) string {
 	var certErr *tls.CertificateVerificationError
 	var unknownCA x509.UnknownAuthorityError
@@ -589,6 +600,8 @@ func failureClass(err error) string {
 	var opErr *net.OpError
 	var dnsErr *net.DNSError
 	switch {
+	case errors.Is(err, errProxyConfig):
+		return "the proxy setting (HTTPS_PROXY, HTTP_PROXY or ALL_PROXY) is not valid; the request was not sent"
 	case errors.As(err, &certErr) || errors.As(err, &unknownCA) || errors.As(err, &hostErr) || errors.As(err, &invalid):
 		return "the server's TLS certificate did not verify"
 	case errors.Is(err, context.Canceled):
@@ -597,13 +610,31 @@ func failureClass(err error) string {
 		return "timed out"
 	case errors.As(err, &dnsErr) || errors.As(err, &opErr) && opErr.Op == "dial":
 		return "could not connect to the host"
-	case errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum):
+	// Before the EOF case: a gzip body cut short also reports an EOF.
+	// net/http reports a bad status line or header only in its error text,
+	// which is matched here and never passed on.
+	case errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || strings.Contains(err.Error(), "malformed HTTP"):
 		return "the host sent a malformed response"
 	case errors.As(err, &opErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
 		return "the connection to the host failed"
 	default:
-		return "the host sent a malformed response"
+		return "" // unclassified: the caller says only that the request failed
 	}
+}
+
+// usableProxy reports a proxy URL the transport can use: http, https or
+// socks5, a host, a valid port if any, and nothing after the host.
+func usableProxy(p *url.URL) bool {
+	switch p.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return false
+	}
+	if p.Hostname() == "" || strings.HasSuffix(p.Host, ":") || p.Opaque != "" || p.RawQuery != "" || p.Path != "" && p.Path != "/" {
+		return false
+	}
+	_, ok := normalizePort(p.Port(), false)
+	return p.Port() == "" || ok
 }
 
 // hopByHop are the response headers that describe one connection, not the

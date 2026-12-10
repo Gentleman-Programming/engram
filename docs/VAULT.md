@@ -100,7 +100,7 @@ unless you pass `--replace`.
 | `--allow-host H` | `http-credential` | A host the credential may be sent to; repeat for more |
 | `--header TEMPLATE` | `http-credential` | The header to send, with `{secret}` where the value goes |
 | `--origin URL` | `web-login` | The only origin the login may be used on, e.g. `https://app.example.com` |
-| `--login-path P` | `web-login` | The path of the login page on that origin, e.g. `/login` (default `/`); no scheme, host, `..` segment or control characters |
+| `--login-path P` | `web-login` | The path of the login page on that origin, e.g. `/login` (default `/`), at most 2048 bytes; no scheme, host, query (`?`), fragment (`#`), backslash, encoded slash (`%2f`, `%5c`), `..` segment, control or bidirectional characters |
 | `--secret` | `ssh-target` | Also store a secret (one line); the other kinds always ask for theirs |
 | `--replace` | all | Overwrite an existing entry with the same name |
 
@@ -507,7 +507,9 @@ It is not a proxy: other programs cannot send traffic through it.
    code 1 and the reason. Failures are reported as fixed messages, such as
    `the request failed: the server's TLS certificate did not verify`,
    `could not connect to the host`, `the connection to the host failed`,
-   `the host sent a malformed response` or `timed out`; the broker does not
+   `the host sent a malformed response`, `timed out` or `the proxy setting
+   (HTTPS_PROXY, HTTP_PROXY or ALL_PROXY) is not valid; the request was not
+   sent`, and only `the request failed` for anything else; the broker does not
    pass on the transport's own error text. The time limits: 30 seconds for
    the response headers, 60 seconds for each wait for more body data from
    the host (a slow reader on your side does not count), and 5 minutes for
@@ -599,8 +601,10 @@ What the broker does, in order:
 4. types the user name and the password, submits the form, and waits until
    the page is on the allowed origin without a visible password field;
 5. reads the cookies the browser would send to the allowed origin and that
-   origin's localStorage, and refuses the whole result if any of them holds
-   the password (as typed or percent-encoded);
+   origin's localStorage, and refuses the whole result if the page has left
+   the origin or if any name or value holds the password: as typed, or after
+   percent-decoding up to three times (`encodeURIComponent`, `escape`, form
+   encoding with `+`, either hex case);
 6. closes the browser (kills it if it does not close) and deletes the
    profile.
 
@@ -620,7 +624,21 @@ Limits:
   5 seconds after it loads to show its form. A page that logs in without
   loading a new document and keeps its password field visible is reported as
   still on the login page only when the 60 seconds run out.
-- One login runs at a time per broker; a second waits for the first.
+- One login runs at a time per broker; a second waits for the first, and the
+  wait counts in its 60 seconds.
+- Origins are compared as the browser reports them (lower-case host, no
+  trailing dot, no default port). A host that is not ASCII must be stored in
+  its `xn--` form.
+- If the agent can change what the allowed origin serves (it deploys the
+  app, for example), a page script can send the password anywhere. Grant a
+  web-login only for an origin the agent cannot modify, or use an account
+  whose password is worthless elsewhere.
+- The user name is not secret: it is listed with the entry, a site cookie
+  may hold it, and the browser profile holds it on disk during the run.
+- The browser may contact its vendor's servers despite the flags.
+- An older engram binary that modifies the vault drops `login_path`.
+- A broker that was killed during a login leaves its profile directory; the
+  next broker start removes it.
 - The browser is found in this order: the program named by
   `ENGRAM_VAULT_BROWSER` in the broker's environment (set it where you start
   the broker; the agent cannot choose it), then the usual install locations

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -276,3 +277,29 @@ type flushRecorder struct {
 func (f *flushRecorder) Header() http.Header { return http.Header{} }
 func (f *flushRecorder) WriteHeader(int)     {}
 func (f *flushRecorder) Flush()              { f.flushes++ }
+
+// A malformed proxy setting is named as such, without its value; the
+// request never leaves.
+func TestHTTPMalformedProxySettingIsNamed(t *testing.T) {
+	e, token := newHTTPEnv(t, "web-api")
+	up := newUpstream(t, nil)
+	routeHTTP(t, map[string]*upstream{"api.example.test:443": up})
+	t.Setenv("HTTPS_PROXY", "http://[proxy-bad-value")
+	r := e.http(t, token, HTTPRequest{Entry: "web-api", Method: "GET", URL: "https://api.example.test/"})
+	got := decodeHTTPStream(t, r.body)
+	if got.err != "the request failed: the proxy setting (HTTPS_PROXY, HTTP_PROXY or ALL_PROXY) is not valid; the request was not sent" {
+		t.Fatalf("frame = %+v", got)
+	}
+	if strings.Contains(r.body, "proxy-bad-value") || len(up.requests()) != 0 {
+		t.Fatalf("the value was echoed or the request was sent: %q", r.body)
+	}
+}
+
+func TestHTTPUnknownTransportErrorIsNeutral(t *testing.T) {
+	if got := failureClass(errors.New("something nobody classified")); got != "" {
+		t.Fatalf("failureClass = %q, want none", got)
+	}
+	if got := failureClass(gzip.ErrChecksum); got != "the host sent a malformed response" {
+		t.Fatalf("gzip: %q", got)
+	}
+}

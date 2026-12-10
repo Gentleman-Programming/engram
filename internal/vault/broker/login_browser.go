@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -179,6 +180,37 @@ func removeProfile(dir string) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// removeStaleProfiles removes the "login-*" profile directories that a
+// broker killed during a login left in the vault directory: they can hold
+// the session and the user name. A link with that name is removed as a link;
+// what it points to is not touched. Other files are left alone.
+func removeStaleProfiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "login-") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		switch {
+		case fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			// A symbolic link, or on Windows a junction (reported as
+			// irregular): Remove deletes the link itself.
+			if err := os.Remove(p); err != nil {
+				log.Printf("engram vault broker: could not remove a stale login link %s: %v", p, err)
+			}
+		case fi.IsDir():
+			removeProfile(p)
+		}
 	}
 }
 

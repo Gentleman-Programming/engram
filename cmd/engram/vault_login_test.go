@@ -4,8 +4,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
@@ -14,8 +17,9 @@ import (
 )
 
 // fakeLoginBroker listens on the broker socket of cfg and answers every
-// request with status and body, recording the request body.
-func fakeLoginBroker(t *testing.T, status int, body string) (store.Config, *string) {
+// request with status and body. The returned function gives the last
+// request it received.
+func fakeLoginBroker(t *testing.T, status int, body string) (store.Config, func() string) {
 	t.Helper()
 	cfg, dir, _ := brokerTestConfig(t)
 	l, err := net.Listen("unix", broker.SocketPath(dir))
@@ -23,11 +27,14 @@ func fakeLoginBroker(t *testing.T, status int, body string) (store.Config, *stri
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
+	var mu sync.Mutex
 	var got string
 	go func() {
 		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
 			got = r.Method + " " + r.URL.Path + " " + r.Header.Get("Authorization") + " " + string(raw)
+			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(body))
@@ -35,7 +42,11 @@ func fakeLoginBroker(t *testing.T, status int, body string) (store.Config, *stri
 	}()
 	t.Setenv("ENGRAM_VAULT_SESSION", strings.Repeat("ab", 32))
 	stubVaultTerminal(t, false)
-	return cfg, &got
+	return cfg, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return got
+	}
 }
 
 const storageStateJSON = `{"cookies":[{"name":"sid","value":"abc","domain":"app.example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}],"origins":[{"origin":"https://app.example.com","localStorage":[]}]}` + "\n"
@@ -47,12 +58,31 @@ func TestVaultLoginWritesTheStorageStateToStdout(t *testing.T) {
 	if code != 0 || stderr != "" || stdout != storageStateJSON {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	if *got != "POST /v1/login Bearer "+strings.Repeat("ab", 32)+` {"entry":"app"}` {
-		t.Fatalf("request = %q", *got)
+	if got() != "POST /v1/login Bearer "+strings.Repeat("ab", 32)+` {"entry":"app"}` {
+		t.Fatalf("request = %q", got())
 	}
 
-	if _, _, code := runVaultCmd(t, cfg, "login", "app", "--show"); code != 0 || !strings.HasSuffix(*got, ` {"entry":"app","show":true}`) {
-		t.Fatalf("--show: exit=%d request=%q", code, *got)
+	if _, _, code := runVaultCmd(t, cfg, "login", "app", "--show"); code != 0 || !strings.HasSuffix(got(), ` {"entry":"app","show":true}`) {
+		t.Fatalf("--show: exit=%d request=%q", code, got())
+	}
+}
+
+func TestVaultLoginFailedStdoutWriteExitsNonZero(t *testing.T) {
+	cfg, _ := fakeLoginBroker(t, http.StatusOK, storageStateJSON)
+	closed, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_ = closed.Close() // every write to it fails
+	code := 0
+	_, stderr := captureOutput(t, func() {
+		captured := os.Stdout
+		os.Stdout = closed
+		defer func() { os.Stdout = captured }()
+		code = vaultLogin(filepath.Join(cfg.DataDir, "vault"), []string{"app"})
+	})
+	if code != 1 || stderr != "engram vault: could not write the session to standard output\n" {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
 	}
 }
 

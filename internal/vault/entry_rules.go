@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SecretPlaceholder marks where an http-credential header template takes the
@@ -90,27 +92,47 @@ func validateEntry(e Entry) error {
 			return invalid("allowed_origin", "must be https://host or https://host:port (http only for localhost and 127.0.0.1)")
 		}
 		if m.LoginPath != "" && !validLoginPath(m.LoginPath) {
-			return invalid("login_path", "must be a path on the allowed origin starting with /: no scheme, host, backslash, .. segment or control characters")
+			return invalid("login_path", "must be a path on the allowed origin starting with /, at most 2048 bytes: no scheme, host, query, fragment, backslash, encoded slash, .. segment or control characters")
 		}
 	}
 	return nil
 }
 
-// validLoginPath accepts a path (with an optional query) that stays on the
-// origin it is appended to. "//host" and "/\host" are read by browsers as
-// another host, and a ".." segment could climb out of a path the user meant.
+// maxLoginPath bounds a web-login's login path.
+const maxLoginPath = 2048
+
+// validLoginPath accepts a path that stays on the origin it is appended to.
+// "//host", "/\host" and their percent-encoded forms are read by browsers or
+// servers as another host or path, and a ".." segment could climb out of a
+// path the user meant. A login path is a path: no query or fragment. Control,
+// line-separator and bidirectional-override characters are refused so the
+// path reads in a listing as it is.
 func validLoginPath(p string) bool {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsRune(p, '\\') || hasControl(p) {
+	if len(p) > maxLoginPath || !utf8.ValidString(p) || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") ||
+		strings.ContainsAny(p, "\\?#") || strings.ContainsFunc(p, hiddenRune) {
 		return false
 	}
-	path, _, _ := strings.Cut(p, "?")
-	path, _, _ = strings.Cut(path, "#")
-	for _, seg := range strings.Split(path, "/") {
-		if seg == ".." || strings.EqualFold(seg, "%2e%2e") || strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+	low := strings.ToLower(p)
+	if strings.Contains(low, "%2f") || strings.Contains(low, "%5c") {
+		return false
+	}
+	for _, seg := range strings.Split(low, "/") {
+		if seg == ".." || seg == "%2e%2e" || seg == ".%2e" || seg == "%2e." {
 			return false
 		}
 	}
 	return true
+}
+
+// hiddenRune reports a control character (C0, DEL, C1), a line or paragraph
+// separator, or a bidirectional mark, embedding, override or isolate.
+func hiddenRune(r rune) bool {
+	switch {
+	case unicode.IsControl(r), r == 0x2028, r == 0x2029, r == 0x061C, r == 0x200E, r == 0x200F,
+		r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
 }
 
 // onlyFields refuses any metadata field the kind does not use.

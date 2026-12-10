@@ -262,7 +262,8 @@ Rules, all enforced in the broker:
    with an error frame and an `error` audit line. A failed request is
    reported with a fixed message per kind of failure (certificate did not
    verify, could not connect, connection failed, malformed response, timed
-   out), never with the transport's error text, which can quote bytes the
+   out, a proxy setting that is not valid so nothing was sent; anything else
+   is only "the request failed"), never with the transport's error text, which can quote bytes the
    host sent in an escaped form the redaction would not match. The request is cancelled when the caller disconnects. The
    transport is used only for these requests; TLS verification is always on,
    and the process's HTTPS proxy settings are honored.
@@ -337,7 +338,11 @@ Flow, all in the broker:
    origin and login path it had when granted; otherwise the same refusal as
    on the other routes. Its origin must be `https` (the store also accepts
    `http://localhost` and `http://127.0.0.1`; a login refuses them as
-   `entry_invalid`).
+   `entry_invalid`). A host that is not ASCII must be stored in its `xn--`
+   (punycode) form. Origins are compared as the browser reports them:
+   lower-case host, no trailing dot, no default port; stored data is not
+   rewritten. An entry that cannot be used (not https, a non-ASCII host, no
+   user name, no password) gets its own fixed message.
 2. Open origin plus login path; poll until the document has loaded (a single
    load event proved unreliable). If the page is not on the allowed origin,
    for example after a redirect to an identity provider, stop.
@@ -358,16 +363,26 @@ Flow, all in the broker:
 6. Read the cookies the browser would send to the allowed origin
    (`Network.getCookies` for the origin's URLs only, kept only if their
    domain is the origin's host or a parent of it) and the origin's
-   localStorage. If any name or value holds the password, as typed or
-   percent-encoded, the whole result is refused: a site that keeps the
-   password client-side would hand it to the agent.
+   localStorage, read in one evaluation together with the document's origin;
+   if that origin is no longer the allowed one (the page moved on after
+   the last check) the result is refused. If any cookie or storage name or
+   value holds the password, the whole result is refused: a site that keeps
+   the password client-side would hand it to the agent. "Holds" means: the
+   exact bytes, or the bytes after percent-decoding up to three rounds,
+   each round tried with `+` kept and read as a space, and with `%XX` above
+   7F read as UTF-8 (`encodeURIComponent`) and as Latin-1 plus `%uXXXX`
+   (JavaScript's `escape`), in upper- or lower-case hex.
 7. Close the browser (`Browser.close`, then kill after 3 seconds), wait for
    it, and remove the profile, retrying for a few seconds because Windows
    keeps its files locked for a moment. This runs on every outcome, when the
    caller disconnects, and when the broker closes.
 
 The whole login is bounded at 60 seconds. One login runs at a time per
-broker. Failures are fixed messages by class; nothing from the page (text,
+broker; a login waiting for its turn counts the wait in its 60 seconds and,
+when they run out, fails as `timeout` without starting a browser. When a
+broker starts, it removes `login-*` profile directories that a killed broker
+left in the vault directory; a link with that name is removed as a link,
+never followed, and other files are left alone. Failures are fixed messages by class; nothing from the page (text,
 title, URL beyond the origin, screenshots, console) reaches the agent, and
 the user name and password appear in no message, log line or audit line.
 The audit log gets a `started` line before the browser starts (no line, no
@@ -396,6 +411,18 @@ Honest limits:
 - With `--show`, the window shows the login to anyone at the screen.
 - A page whose post-login view still shows a password field (a "change
   password" form) is reported as still on the login page.
+- If the agent can change what the allowed origin serves (for example, it
+  deploys the app under test), a page script can send the password anywhere
+  as it is typed. The vault cannot prevent that. Grant a web-login only for
+  an origin the agent cannot modify, or use an account whose password is
+  worthless elsewhere.
+- The user name is not treated as secret: it is listed with the entry, and a
+  site cookie may contain it. During the run the browser profile holds the
+  user name on disk; the password was not found there.
+- The browser itself may contact its vendor's servers despite the flags that
+  turn background networking off.
+- A vault written with `login_path` and then modified by an older binary,
+  which does not know the field, loses it; the entry then logs in at `/`.
 
 ## Broker driven by a harness
 

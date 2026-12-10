@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,7 +34,14 @@ import (
 //	left-origin       after submitting, a page on another origin
 //	cookie-password   the session cookie holds the password
 //	storage-password  a localStorage value holds the password
+//	storage-left      the storage read finds the page on another origin
+//	leak              the password, encoded as fakeLeakEnv says, in a
+//	                  cookie or a localStorage name or value
 const (
+	// fakeLeakEnv is "<place>:<encoding>" for the leak scenario: place is
+	// cookie-value, cookie-name, storage-value or storage-name; encoding is
+	// one of fakeEncode's.
+	fakeLeakEnv          = "ENGRAM_BROKER_TEST_FAKE_BROWSER_LEAK"
 	fakeBrowserEnv       = "ENGRAM_BROKER_TEST_FAKE_BROWSER"
 	fakeBrowserRecordEnv = "ENGRAM_BROKER_TEST_FAKE_BROWSER_RECORD"
 	fakeOrigin           = "https://app.example.test"
@@ -141,6 +150,9 @@ func runFakeBrowser(scenario, record string, in io.Reader, out io.Writer) {
 			if scenario == "cookie-password" {
 				cookies[1]["value"] = "remember=" + password
 			}
+			if place, enc, _ := strings.Cut(os.Getenv(fakeLeakEnv), ":"); scenario == "leak" && strings.HasPrefix(place, "cookie-") {
+				cookies[1][strings.TrimPrefix(place, "cookie-")] = "r=" + fakeEncode(enc, password)
+			}
 			reply(m.ID, m.SessionID, map[string]any{"cookies": cookies})
 		case "Runtime.evaluate":
 			expr := m.Params.Expression
@@ -180,7 +192,16 @@ func runFakeBrowser(scenario, record string, in io.Reader, out io.Writer) {
 				if scenario == "storage-password" {
 					items = append(items, []string{"saved", "{\"p\":\"" + password + "\"}"})
 				}
-				reply(m.ID, m.SessionID, value(items))
+				if place, enc, _ := strings.Cut(os.Getenv(fakeLeakEnv), ":"); scenario == "leak" && strings.HasPrefix(place, "storage-") {
+					item := []string{"k", "v"}
+					item[map[string]int{"storage-name": 0, "storage-value": 1}[place]] = "s=" + fakeEncode(enc, password)
+					items = append(items, item)
+				}
+				origin := fakeOrigin
+				if scenario == "storage-left" {
+					origin = "https://idp.example.test"
+				}
+				reply(m.ID, m.SessionID, value([]any{origin, items}))
 			default:
 				msg, _ := json.Marshal(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": "unknown script"}})
 				_, _ = out.Write(append(msg, 0))
@@ -191,9 +212,9 @@ func runFakeBrowser(scenario, record string, in io.Reader, out io.Writer) {
 	}
 }
 
-// fakeBrowserRun is what the tests learn about the fake browsers a test
-// started.
-type fakeBrowserRun struct {
+// browserRun is what a test learns about the browsers it started, fake or
+// real.
+type browserRun struct {
 	record string
 	mu     sync.Mutex
 	pids   []int
@@ -202,13 +223,13 @@ type fakeBrowserRun struct {
 }
 
 // fakeBrowser makes the broker start the fake browser with the scenario.
-func fakeBrowser(t *testing.T, scenario string) *fakeBrowserRun {
+func fakeBrowser(t *testing.T, scenario string) *browserRun {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("test binary: %v", err)
 	}
-	run := &fakeBrowserRun{record: filepath.Join(shortTempDir(t), "browser"), start: make(chan struct{}, 16)}
+	run := &browserRun{record: filepath.Join(shortTempDir(t), "browser"), start: make(chan struct{}, 16)}
 	oldPath, oldHook := browserPath, onBrowserStart
 	browserPath = func() (string, bool) { return self, true }
 	onBrowserStart = func(pid int, profile string) {
@@ -225,7 +246,7 @@ func fakeBrowser(t *testing.T, scenario string) *fakeBrowserRun {
 	return run
 }
 
-func (r *fakeBrowserRun) args(t *testing.T) []string {
+func (r *browserRun) args(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile(r.record + ".args")
 	if err != nil {
@@ -238,7 +259,7 @@ func (r *fakeBrowserRun) args(t *testing.T) []string {
 	return args
 }
 
-func (r *fakeBrowserRun) typed(t *testing.T) []string {
+func (r *browserRun) typed(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile(r.record + ".typed")
 	if os.IsNotExist(err) {
@@ -252,7 +273,7 @@ func (r *fakeBrowserRun) typed(t *testing.T) []string {
 	return typed
 }
 
-func (r *fakeBrowserRun) assertNotStarted(t *testing.T) {
+func (r *browserRun) assertNotStarted(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(r.record + ".args"); !os.IsNotExist(err) {
 		t.Fatalf("the browser was started (stat err = %v)", err)
@@ -262,7 +283,7 @@ func (r *fakeBrowserRun) assertNotStarted(t *testing.T) {
 // assertCleanedUp checks that every browser the test started has exited and
 // its profile directory is gone, and that no profile is left in the vault
 // directory.
-func (r *fakeBrowserRun) assertCleanedUp(t *testing.T, vaultDir string) {
+func (r *browserRun) assertCleanedUp(t *testing.T, vaultDir string) {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -280,4 +301,48 @@ func (r *fakeBrowserRun) assertCleanedUp(t *testing.T, vaultDir string) {
 	if len(left) > 0 {
 		t.Errorf("profile directories left in the vault directory: %v", left)
 	}
+}
+
+// fakeEncode encodes s the way a page script might before storing it.
+func fakeEncode(encoding, s string) string {
+	switch encoding {
+	case "encodeURIComponent":
+		return jsEncodeURIComponent(s, "%%%02X")
+	case "encodeURIComponent-lower":
+		return jsEncodeURIComponent(s, "%%%02x")
+	case "double":
+		return jsEncodeURIComponent(jsEncodeURIComponent(s, "%%%02X"), "%%%02X")
+	case "escape":
+		var b strings.Builder
+		for _, r := range s {
+			switch {
+			case r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@*_+-./", r)):
+				b.WriteRune(r)
+			case r < 0x100:
+				fmt.Fprintf(&b, "%%%02X", r)
+			default:
+				fmt.Fprintf(&b, "%%u%04X", r)
+			}
+		}
+		return b.String()
+	case "form":
+		return url.QueryEscape(s)
+	default:
+		return s
+	}
+}
+
+// jsEncodeURIComponent is JavaScript's encodeURIComponent with the given
+// format for each byte.
+func jsEncodeURIComponent(s, format string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-_.!~*'()", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, format, c)
+		}
+	}
+	return b.String()
 }

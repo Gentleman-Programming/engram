@@ -14,7 +14,7 @@ func TestWebLoginPathIsOptionalAndValidated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	for _, path := range []string{"", "/", "/login", "/auth/sign-in?next=%2Fhome", "/a.b/c_d-e"} {
+	for _, path := range []string{"", "/", "/login", "/auth/sign-in", "/a.b/c_d-e", "/caf%C3%A9/%20x", "/" + strings.Repeat("a", 2047)} {
 		e := with(validWebLoginEntry(), func(m *Metadata) { m.LoginPath = path })
 		if err := v.Put(e); err != nil {
 			t.Errorf("Put with login_path %q: %v", path, err)
@@ -28,6 +28,8 @@ func TestWebLoginPathIsOptionalAndValidated(t *testing.T) {
 	for _, path := range []string{
 		"login", "//evil-host.example.com/login", "/\\evil-host.example.com", "https://evil-host.example.com/login",
 		"/a/../admin", "/..", "/a/..", "/login\r\nX: y", "/login\n", "/login\x00", "/login\x7f",
+		"/" + strings.Repeat("a", 2048), "/login?next=/home", "/login#top", "/a%2fevil-host", "/a%2Fb", "/a%5cb", "/a%5Cb",
+		"/login\u2028", "/login\u2029", "/login\u202e", "/login\u2066", "/login\u200f", "/login\u0085", "/login\xff",
 	} {
 		e := with(validWebLoginEntry(), func(m *Metadata) { m.LoginPath = path })
 		err := v.Put(e)

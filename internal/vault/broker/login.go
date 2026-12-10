@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,9 +59,12 @@ type StorageItem struct {
 const (
 	opLogin = "login"
 
-	msgLoginJSON  = `the request must be JSON: {"entry": "...", "show": false}`
-	msgLoginEntry = "this web-login cannot be used: a login needs an https:// allowed origin; store the entry again with one"
-	msgAuditLogin = "the audit log cannot be written; the login was not attempted"
+	msgLoginJSON       = `the request must be JSON: {"entry": "...", "show": false}`
+	msgLoginHTTPS      = "this web-login cannot be used: a login needs an https:// allowed origin; store the entry again with one"
+	msgLoginNonASCII   = "this web-login cannot be used: its allowed origin has a host that is not ASCII; store the entry again with the host in its xn-- (punycode) form"
+	msgLoginNoUser     = "this web-login cannot be used: it has no user name; store the entry again with --user"
+	msgLoginNoPassword = "this web-login cannot be used: it has no password; store the entry again"
+	msgAuditLogin      = "the audit log cannot be written; the login was not attempted"
 )
 
 var (
@@ -78,6 +82,8 @@ var (
 	loginAllowLoopbackHTTP = false
 
 	errLoginTimeout = errors.New("login timed out")
+	// errNoLoginPassword is a web-login whose stored password is empty.
+	errNoLoginPassword = errors.New("web-login without a password")
 )
 
 // loginFailure is a failed login: a fixed message per class, never text from
@@ -152,25 +158,29 @@ func (b *Broker) runLogin(w http.ResponseWriter, r *http.Request) {
 	if len(rec.Destination) > maxDestination {
 		rec.Destination = rec.Destination[:maxDestination] // origins and paths are ASCII
 	}
-	if !loginOriginAllowed(origin) || info.Metadata.User == "" || !info.HasSecret {
+	norm, problem := loginEntryProblem(info)
+	if problem != "" {
 		rec.Outcome = outcomeEntryInvalid
-		refuse(http.StatusConflict, msgLoginEntry)
+		refuse(http.StatusConflict, problem)
 		return
 	}
 
 	// The login ends when the caller goes away, the broker closes or the
-	// time limit passes.
+	// time limit passes. The limit counts the wait for the login slot too.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(b.stopping, cancel)()
+	ctx, stopTimer := context.WithTimeoutCause(ctx, loginTimeout, errLoginTimeout)
+	defer stopTimer()
 
 	// One login at a time: each one runs a browser.
 	select {
 	case b.loginSlot <- struct{}{}:
 		defer func() { <-b.loginSlot }()
 	case <-ctx.Done():
-		rec.Outcome = outcomeError + ":" + failCancelled.class
-		refuse(failCancelled.status, failCancelled.msg)
+		f := endedFailure(ctx)
+		rec.Outcome = outcomeError + ":" + f.class
+		refuse(f.status, f.msg)
 		return
 	}
 
@@ -179,7 +189,7 @@ func (b *Broker) runLogin(w http.ResponseWriter, r *http.Request) {
 	var fail *loginFailure
 	useErr := b.vault.Use(req.Entry, func(password []byte) error {
 		if len(password) == 0 {
-			return errUnusableSecret
+			return errNoLoginPassword
 		}
 		// As for ssh and http: the started line is written before the
 		// browser starts; without it nothing starts.
@@ -189,7 +199,7 @@ func (b *Broker) runLogin(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		started = true
-		state, fail = browserLogin(ctx, b.dir, origin, path, info.Metadata.User, password, req.Show)
+		state, fail = browserLogin(ctx, b.dir, norm, path, info.Metadata.User, password, req.Show)
 		return nil
 	})
 	switch {
@@ -208,9 +218,9 @@ func (b *Broker) runLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, state)
-	case errors.Is(useErr, errUnusableSecret):
+	case errors.Is(useErr, errNoLoginPassword):
 		rec.Outcome = outcomeEntryInvalid
-		refuse(http.StatusConflict, msgLoginEntry)
+		refuse(http.StatusConflict, msgLoginNoPassword)
 	case errors.Is(useErr, vault.ErrEntryNotFound):
 		refuse(http.StatusForbidden, msgNotAvailable) // removed in the meantime
 	default:
@@ -219,8 +229,29 @@ func (b *Broker) runLogin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// loginOriginAllowed accepts an https origin, and http://127.0.0.1:<port>
-// only when the tests allow it.
+// loginEntryProblem returns the entry's origin normalized as a browser
+// reports it, or the reason the entry cannot be used for a login. No reason
+// repeats the user name or the password.
+func loginEntryProblem(info vault.EntryInfo) (origin, problem string) {
+	m := info.Metadata
+	if strings.ContainsFunc(m.AllowedOrigin, func(r rune) bool { return r >= 0x80 }) {
+		return "", msgLoginNonASCII
+	}
+	origin, ok := normalizeOrigin(m.AllowedOrigin)
+	if !ok || !loginOriginAllowed(origin) {
+		return "", msgLoginHTTPS
+	}
+	if m.User == "" {
+		return "", msgLoginNoUser
+	}
+	if !info.HasSecret {
+		return "", msgLoginNoPassword
+	}
+	return origin, ""
+}
+
+// loginOriginAllowed accepts a normalized https origin, and
+// http://127.0.0.1:<port> only when the tests allow it.
 func loginOriginAllowed(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil {
@@ -229,8 +260,18 @@ func loginOriginAllowed(origin string) bool {
 	return u.Scheme == "https" || loginAllowLoopbackHTTP && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != ""
 }
 
+// endedFailure is the failure for a login whose context ended: the time
+// limit, or the caller or the broker going away.
+func endedFailure(ctx context.Context) *loginFailure {
+	if errors.Is(context.Cause(ctx), errLoginTimeout) {
+		return failTimeout()
+	}
+	return &failCancelled
+}
+
 // browserLogin runs one login in a browser of its own, with a throwaway
-// profile in the vault directory, and returns the session. Whatever happens,
+// profile in the vault directory, and returns the session. ctx carries the
+// time limit; origin is normalized. Whatever happens,
 // the browser is closed or killed, waited for, and its profile removed
 // before it returns.
 func browserLogin(ctx context.Context, dir, origin, path, user string, password []byte, show bool) (*StorageState, *loginFailure) {
@@ -243,8 +284,6 @@ func browserLogin(ctx context.Context, dir, origin, path, user string, password 
 		return nil, &failBrowser
 	}
 	defer removeProfile(profile)
-	ctx, cancel := context.WithTimeoutCause(ctx, loginTimeout, errLoginTimeout)
-	defer cancel()
 	br, err := launchBrowser(exe, profile, show)
 	if err != nil {
 		return nil, &failBrowser
@@ -268,10 +307,7 @@ func browserLogin(ctx context.Context, dir, origin, path, user string, password 
 		res = <-done
 	}
 	if res.fail != nil && res.fail.class == failBrowser.class && ctx.Err() != nil {
-		if errors.Is(context.Cause(ctx), errLoginTimeout) {
-			return nil, failTimeout()
-		}
-		return nil, &failCancelled
+		return nil, endedFailure(ctx)
 	}
 	return res.state, res.fail
 }
@@ -298,13 +334,25 @@ const (
 };
 const passwords = () => Array.from(document.querySelectorAll('input[type="password"]')).filter(visible);
 `
+	// jsNorm normalizes an origin as normalizeOrigin does: lower-case host
+	// without a trailing dot, no default port; "" for anything else.
+	jsNorm = `const norm = (o) => {
+  try {
+    const u = new URL(o);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    return u.protocol + "//" + u.hostname.toLowerCase().replace(/\.$/, "") + (u.port ? ":" + u.port : "");
+  } catch (err) {
+    return "";
+  }
+};
+`
 	// jsActionOrigin is the origin the form posts to. getAttribute is
 	// called through the prototype: an input named "action" or
 	// "getAttribute" replaces those properties on the form.
 	jsActionOrigin = `const actionOrigin = (form) => {
   try {
     const a = Element.prototype.getAttribute.call(form, "action");
-    return new URL(a || location.href, document.baseURI).origin;
+    return norm(new URL(a || location.href, document.baseURI).href);
   } catch (err) {
     return "";
   }
@@ -314,7 +362,7 @@ const passwords = () => Array.from(document.querySelectorAll('input[type="passwo
 ` + jsVisible + `return [document.readyState, location.origin, location.href, String(performance.timeOrigin), passwords().length > 0];
 })()`
 	jsFindForm = tagFindForm + `((origin) => {
-` + jsVisible + jsActionOrigin + `if (location.origin !== origin) return "origin";
+` + jsVisible + jsNorm + jsActionOrigin + `if (norm(location.origin) !== origin) return "origin";
 const pw = passwords()[0];
 if (!pw || !pw.form) return "noform";
 const form = pw.form;
@@ -327,7 +375,7 @@ return "ok";
 })(%s)`
 	jsField = tagField + `globalThis.__engramLogin.%s`
 	jsCheck = tagCheck + `((origin, name) => {
-if (location.origin !== origin) return "origin";
+` + jsNorm + `if (norm(location.origin) !== origin) return "origin";
 const f = globalThis.__engramLogin;
 const e = f && f[name];
 if (!e || !document.contains(e) || document.activeElement !== e) return "focus";
@@ -335,20 +383,22 @@ try { e.select(); } catch (err) { e.value = ""; }
 return "ok";
 })(%s, %s)`
 	jsSubmit = tagSubmit + `((origin) => {
-` + jsActionOrigin + `if (location.origin !== origin) return "origin";
+` + jsNorm + jsActionOrigin + `if (norm(location.origin) !== origin) return "origin";
 const f = globalThis.__engramLogin;
 if (!f || !document.contains(f.form)) return "noform";
 if (actionOrigin(f.form) !== origin) return "formorigin";
 HTMLFormElement.prototype.requestSubmit.call(f.form);
 return "ok";
 })(%s)`
+	// jsStorage returns the document's origin with its localStorage, in one
+	// evaluation, so what is read belongs to the origin that is checked.
 	jsStorage = tagStorage + `(() => {
-const out = [];
+` + jsNorm + `const out = [];
 for (let i = 0; i < localStorage.length; i++) {
   const k = localStorage.key(i);
   out.push([k, localStorage.getItem(k)]);
 }
-return out;
+return [norm(location.origin), out];
 })()`
 )
 
@@ -508,7 +558,7 @@ func loginFlow(ctx context.Context, c *cdpConn, origin, path, user string, passw
 			return nil, &failBrowser
 		}
 	}
-	if before.origin != origin {
+	if pageOrigin(before.origin) != origin {
 		return nil, &failPageOrigin
 	}
 
@@ -593,7 +643,7 @@ func (p *loginPage) waitAfterSubmit(ctx context.Context, origin string, before p
 	var last pageState
 	for {
 		if !sleep(ctx) {
-			if last.password && last.origin == origin && errors.Is(context.Cause(ctx), errLoginTimeout) {
+			if last.password && pageOrigin(last.origin) == origin && errors.Is(context.Cause(ctx), errLoginTimeout) {
 				return pageState{}, &failStillOnLogin
 			}
 			return pageState{}, &failBrowser
@@ -610,7 +660,7 @@ func (p *loginPage) waitAfterSubmit(ctx context.Context, origin string, before p
 		}
 		last = st
 		switch {
-		case st.origin != origin:
+		case pageOrigin(st.origin) != origin:
 			return pageState{}, &failLeftOrigin
 		case st.doc != before.doc && st.password:
 			return pageState{}, &failStillOnLogin
@@ -649,21 +699,27 @@ func (p *loginPage) readSession(ctx context.Context, origin, path, href string, 
 	if err != nil {
 		return nil, &failBrowser
 	}
+	var storage []json.RawMessage
+	var docOrigin string
 	var items [][]string
-	if err := p.evalValue(ctx, world, jsStorage, &items); err != nil {
+	if err := p.evalValue(ctx, world, jsStorage, &storage); err != nil || len(storage) != 2 ||
+		json.Unmarshal(storage[0], &docOrigin) != nil || json.Unmarshal(storage[1], &items) != nil {
 		return nil, &failBrowser
+	}
+	if docOrigin != origin {
+		return nil, &failLeftOrigin // the page moved on after the last look
 	}
 
 	u, _ := url.Parse(origin)
 	host := strings.ToLower(u.Hostname())
-	leaks := passwordForms(password)
+	pw := string(password)
 	state := &StorageState{Cookies: []StorageCookie{}, Origins: []StorageOrigin{{Origin: origin, LocalStorage: []StorageItem{}}}}
 	for _, c := range got.Cookies {
 		d := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
 		if d != host && !strings.HasSuffix(host, "."+d) {
 			continue
 		}
-		if holdsAny(leaks, c.Name, c.Value) {
+		if holdsPassword(pw, c.Name, c.Value) {
 			return nil, &failSessionPassword
 		}
 		sameSite := c.SameSite
@@ -677,7 +733,7 @@ func (p *loginPage) readSession(ctx context.Context, origin, path, href string, 
 		if len(it) != 2 {
 			return nil, &failBrowser
 		}
-		if holdsAny(leaks, it[0], it[1]) {
+		if holdsPassword(pw, it[0], it[1]) {
 			return nil, &failSessionPassword
 		}
 		state.Origins[0].LocalStorage = append(state.Origins[0].LocalStorage, StorageItem{Name: it[0], Value: it[1]})
@@ -685,28 +741,77 @@ func (p *loginPage) readSession(ctx context.Context, origin, path, href string, 
 	return state, nil
 }
 
-// passwordForms are the forms in which a site commonly stores a value it
-// was given: as typed, and percent-encoded.
-func passwordForms(password []byte) []string {
-	pw := string(password)
-	out := []string{pw}
-	for _, f := range []string{url.QueryEscape(pw), url.PathEscape(pw)} {
-		if !slices.Contains(out, f) {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func holdsAny(forms []string, values ...string) bool {
+// holdsPassword reports whether any value holds the password: as it is, or
+// after percent-decoding it up to three times. Each round is tried with "+"
+// kept and read as a space, and with %XX above 7F read as UTF-8 bytes
+// (encodeURIComponent) and as Latin-1 characters (JavaScript's escape, which
+// also writes %uXXXX).
+func holdsPassword(password string, values ...string) bool {
 	for _, v := range values {
-		for _, f := range forms {
-			if strings.Contains(v, f) {
-				return true
+		if strings.Contains(v, password) {
+			return true
+		}
+		for _, plus := range []bool{false, true} {
+			for _, latin1 := range []bool{false, true} {
+				cur := v
+				for range 3 {
+					next := percentDecode(cur, plus, latin1)
+					if next == cur {
+						break
+					}
+					if strings.Contains(next, password) {
+						return true
+					}
+					cur = next
+				}
 			}
 		}
 	}
 	return false
+}
+
+// percentDecode decodes every valid %XX and %uXXXX in s and leaves anything
+// else as it is.
+func percentDecode(s string, plus, latin1 bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '+' && plus:
+			b.WriteByte(' ')
+		case c == '%' && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') && isHex(s[i+2:i+6]):
+			v, _ := strconv.ParseUint(s[i+2:i+6], 16, 32)
+			b.WriteRune(rune(v))
+			i += 5
+		case c == '%' && i+2 < len(s) && isHex(s[i+1:i+3]):
+			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
+			if latin1 && v >= 0x80 {
+				b.WriteRune(rune(v))
+			} else {
+				b.WriteByte(byte(v))
+			}
+			i += 2
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// pageOrigin is an origin a page reported, normalized; "" if it is none.
+func pageOrigin(o string) string {
+	n, _ := normalizeOrigin(o)
+	return n
 }
 
 // formCode maps the answer of a form script to its failure, nil for "ok".
@@ -736,4 +841,37 @@ func failAfter(ctx context.Context, err error, alt *loginFailure) *loginFailure 
 func jsString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
+}
+
+// normalizeOrigin returns origin as a browser reports location.origin:
+// scheme, lower-case host without a trailing dot, and the port unless it is
+// the scheme's default. A host that is not ASCII (an internationalized name
+// not in punycode form), or anything that is not an http or https origin,
+// is refused.
+func normalizeOrigin(origin string) (string, bool) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+		return "", false
+	}
+	host := u.Hostname()
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return "", false
+		}
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return "", false
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if port == map[string]string{"https": "443", "http": "80"}[u.Scheme] {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host, true
 }

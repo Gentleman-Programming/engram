@@ -102,6 +102,8 @@ func Start(dir string, v *vault.Vault) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only now, as the one broker of this vault: no login is running.
+	removeStaleProfiles(dir)
 	b := &Broker{
 		dir:      dir,
 		vault:    v,

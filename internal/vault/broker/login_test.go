@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -181,6 +182,7 @@ func TestLoginFailuresAreFixedMessages(t *testing.T) {
 		{"form-origin", http.StatusBadGateway, "the login form posts to another origin", "error:form_origin", 0},
 		{"still-password", http.StatusBadGateway, "still on the login page after submitting: wrong credentials, a second factor or a captcha", "error:still_on_login_page", 2},
 		{"left-origin", http.StatusBadGateway, "the site left the allowed origin after submitting", "error:left_origin", 2},
+		{"storage-left", http.StatusBadGateway, "the site left the allowed origin after submitting", "error:left_origin", 2},
 		{"cookie-password", http.StatusBadGateway, "the site keeps the password in its cookies or local storage, so the session is not handed over", "error:session_holds_password", 2},
 		{"storage-password", http.StatusBadGateway, "the site keeps the password in its cookies or local storage, so the session is not handed over", "error:session_holds_password", 2},
 	}
@@ -428,4 +430,190 @@ func TestLoginNeedsTokenAndJSON(t *testing.T) {
 		}
 	}
 	run.assertNotStarted(t)
+}
+
+// A site that stores the password client-side, in any common encoding, as a
+// name or a value, does not get its session handed over.
+func TestLoginRefusesASessionHoldingTheEncodedPassword(t *testing.T) {
+	const special = "Pw!1 x&y/z \u00e9"
+	e, token := newLoginEnv(t)
+	entry := webLoginEntry("special", fakeOrigin, "/login")
+	entry.Secret = vault.NewSecret([]byte(special))
+	if err := e.vault.Put(entry); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	e.grant(t, "agent", "special")
+	e.grant(t, "agent", "app")
+	want := `{"error":"the site keeps the password in its cookies or local storage, so the session is not handed over"}` + "\n"
+	for _, place := range []string{"cookie-value", "cookie-name", "storage-value", "storage-name"} {
+		for _, enc := range []string{"plain", "encodeURIComponent", "encodeURIComponent-lower", "escape", "double", "form"} {
+			run := fakeBrowser(t, "leak")
+			t.Setenv(fakeLeakEnv, place+":"+enc)
+			for _, name := range []string{"special", "app"} {
+				r := e.login(t, token, name, false)
+				if r.status != http.StatusBadGateway || r.body != want {
+					t.Errorf("%s %s (%s): %d %s", place, enc, name, r.status, r.body)
+				}
+				if strings.Contains(r.body, special) || strings.Contains(r.body, webPassword) {
+					t.Fatalf("the reply holds the password")
+				}
+			}
+			run.assertCleanedUp(t, e.dir)
+		}
+	}
+}
+
+func TestStartRemovesStaleLoginProfiles(t *testing.T) {
+	dir, v := newVault(t)
+	stale := filepath.Join(dir, "login-123456")
+	if err := os.MkdirAll(filepath.Join(stale, "Default"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "Default", "Cookies"), []byte("user=qa"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "login-note"), []byte("a file"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	outside := shortTempDir(t)
+	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	link := filepath.Join(dir, "login-x")
+	linked := makeDirLink(outside, link) == nil
+
+	b, err := Start(dir, v)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the stale profile is still there (stat err = %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "login-note")); err != nil {
+		t.Fatalf("a file that is not a profile was removed: %v", err)
+	}
+	if !linked {
+		t.Skip("this system refused to create a directory link; the link case is not tested here")
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("the link is still there (lstat err = %v)", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(outside, "keep")); err != nil || string(raw) != "keep" {
+		t.Fatalf("the link's target was touched: %q %v", raw, err)
+	}
+}
+
+// makeDirLink creates link pointing at target: a symbolic link, or on
+// Windows without the privilege for one, a junction.
+func makeDirLink(target, link string) error {
+	if err := os.Symlink(target, link); err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+}
+
+func TestLoginOriginsAreCompared(t *testing.T) {
+	for _, tc := range []struct{ in, out string }{
+		{"https://app.example.test", "https://app.example.test"},
+		{"https://APP.Example.Test", "https://app.example.test"},
+		{"https://app.example.test:443", "https://app.example.test"},
+		{"https://app.example.test.", "https://app.example.test"},
+		{"https://app.example.test:8443", "https://app.example.test:8443"},
+		{"http://127.0.0.1:80", "http://127.0.0.1"},
+		{"http://LOCALHOST:3000", "http://localhost:3000"},
+		{"https://xn--bcher-kva.example", "https://xn--bcher-kva.example"},
+	} {
+		if got, ok := normalizeOrigin(tc.in); !ok || got != tc.out {
+			t.Errorf("normalizeOrigin(%q) = %q %v, want %q", tc.in, got, ok, tc.out)
+		}
+	}
+	for _, bad := range []string{"https://b\u00fccher.example", "null", "", "chrome-error://chromewebdata"} {
+		if got, ok := normalizeOrigin(bad); ok {
+			t.Errorf("normalizeOrigin(%q) = %q, want refused", bad, got)
+		}
+	}
+
+	e, token := newLoginEnv(t)
+	for i, origin := range []string{"https://APP.Example.test", "https://app.example.test:443", "https://app.example.test."} {
+		name := fmt.Sprintf("form%d", i)
+		if err := e.vault.Put(webLoginEntry(name, origin, "/login")); err != nil {
+			t.Fatalf("seed %s: %v", origin, err)
+		}
+		e.grant(t, "agent", name)
+		run := fakeBrowser(t, "ok")
+		r := e.login(t, token, name, false)
+		var state StorageState
+		if r.status != http.StatusOK || json.Unmarshal([]byte(r.body), &state) != nil || state.Origins[0].Origin != fakeOrigin || len(state.Cookies) != 2 {
+			t.Fatalf("%s: %d %s", origin, r.status, r.body)
+		}
+		run.assertCleanedUp(t, e.dir)
+	}
+
+	if err := e.vault.Put(webLoginEntry("idn", "https://b\u00fccher.example", "/login")); err != nil {
+		t.Fatalf("seed idn: %v", err)
+	}
+	e.grant(t, "agent", "idn")
+	run := fakeBrowser(t, "ok")
+	r := e.login(t, token, "idn", false)
+	if r.status != http.StatusConflict || r.body != `{"error":"this web-login cannot be used: its allowed origin has a host that is not ASCII; store the entry again with the host in its xn-- (punycode) form"}`+"\n" {
+		t.Fatalf("idn: %d %s", r.status, r.body)
+	}
+	if got := lastAudit(t, e.dir, 1); got[0].Outcome != "entry_invalid" {
+		t.Fatalf("audit = %+v", got)
+	}
+	run.assertNotStarted(t)
+}
+
+// A login waiting for the slot counts its wait against the same limit and
+// launches nothing when the limit passes.
+func TestWaitingLoginTimesOut(t *testing.T) {
+	setDuration(t, &loginTimeout, 500*time.Millisecond)
+	e, token := newLoginEnv(t, "app")
+	run := fakeBrowser(t, "ok")
+	e.broker.loginSlot <- struct{}{} // another login holds the slot
+	t.Cleanup(func() { <-e.broker.loginSlot })
+	r := e.login(t, token, "app", false)
+	if r.status != http.StatusGatewayTimeout || r.body != `{"error":"the login did not finish within 500ms"}`+"\n" {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if got := lastAudit(t, e.dir, 1); got[0].Outcome != "error:timeout" || got[0].Destination != fakeOrigin+"/login" {
+		t.Fatalf("audit = %+v", got)
+	}
+	run.assertNotStarted(t)
+}
+
+// Each reason a stored web-login cannot be used has its own message, and
+// none repeats the user name or the password.
+func TestLoginEntryProblems(t *testing.T) {
+	ok := vault.EntryInfo{Name: "app", Kind: vault.KindWebLogin, HasSecret: true, Metadata: vault.Metadata{User: webUser, AllowedOrigin: "https://App.example.test:443"}}
+	if origin, problem := loginEntryProblem(ok); problem != "" || origin != "https://app.example.test" {
+		t.Fatalf("usable entry: %q %q", origin, problem)
+	}
+	cases := map[string]struct {
+		change func(*vault.EntryInfo)
+		msg    string
+	}{
+		"http origin": {func(e *vault.EntryInfo) { e.Metadata.AllowedOrigin = "http://localhost:3000" }, msgLoginHTTPS},
+		"non-ASCII":   {func(e *vault.EntryInfo) { e.Metadata.AllowedOrigin = "https://b\u00fccher.example" }, msgLoginNonASCII},
+		"no user":     {func(e *vault.EntryInfo) { e.Metadata.User = "" }, msgLoginNoUser},
+		"no password": {func(e *vault.EntryInfo) { e.HasSecret = false }, msgLoginNoPassword},
+	}
+	seen := map[string]bool{}
+	for name, tc := range cases {
+		e := ok
+		tc.change(&e)
+		_, problem := loginEntryProblem(e)
+		if problem != tc.msg {
+			t.Errorf("%s: %q, want %q", name, problem, tc.msg)
+		}
+		if strings.Contains(problem, webUser) || strings.Contains(problem, webPassword) || strings.Contains(problem, "http-credential") {
+			t.Errorf("%s: message %q names a credential or another kind", name, problem)
+		}
+		seen[problem] = true
+	}
+	if len(seen) != len(cases) {
+		t.Fatalf("messages are not distinct: %v", seen)
+	}
 }

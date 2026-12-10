@@ -35,7 +35,8 @@ func vaultLogin(dir string, args []string) int {
 	if err != nil {
 		return vaultFail(err.Error())
 	}
-	// No reply limit here: the broker bounds a login itself.
+	// No limit on the wait for the reply headers: the broker bounds a login
+	// itself. The reply body is capped below.
 	resp, code := vaultBrokerSend(vaultBrokerClient(dir, 0), http.MethodPost, "/v1/login", raw, map[string]string{"Authorization": "Bearer " + token})
 	if code != 0 {
 		return code
@@ -48,6 +49,8 @@ func vaultLogin(dir string, args []string) int {
 	if err != nil || len(body) > maxVaultLoginReply || !json.Valid(body) {
 		return vaultFail("the broker gave an unreadable answer")
 	}
-	_, _ = os.Stdout.Write(body)
+	if n, err := os.Stdout.Write(body); err != nil || n != len(body) {
+		return vaultFail("could not write the session to standard output")
+	}
 	return 0
 }
