@@ -619,15 +619,6 @@ func detectGitRootDirContext(parent context.Context, dir string) string {
 	return repositoryRootFromCommonDir(commonDir)
 }
 
-func detectGitCommonDir(dir string) string {
-	return detectGitCommonDirContext(context.Background(), dir)
-}
-
-func detectGitCommonDirContext(parent context.Context, dir string) string {
-	commonDir, _ := detectGitCommonDirContextResult(parent, dir)
-	return commonDir
-}
-
 func detectGitCommonDirContextResult(parent context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()

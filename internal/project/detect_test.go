@@ -1474,3 +1474,10 @@ func TestChildScan_TimeoutFallsBackWithoutStartingReads(t *testing.T) {
 		t.Fatalf("timeout result = %+v, want dir_basename fallback", res)
 	}
 }
+
+// detectGitCommonDir is a test helper. Production callers go through
+// detectGitCommonDirContextResult, so the Git-version guard can surface.
+func detectGitCommonDir(dir string) string {
+	commonDir, _ := detectGitCommonDirContextResult(context.Background(), dir)
+	return commonDir
+}
