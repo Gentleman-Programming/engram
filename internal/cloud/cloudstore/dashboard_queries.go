@@ -943,6 +943,14 @@ func (cs *CloudStore) loadDashboardNeutralReadModel(ctx context.Context) (dashbo
 		cs.dashboardReadModelMu.Unlock()
 		return build.wait(ctx)
 	}
+	// A generation whose rebuild crossed the build deadline serves the last
+	// published model: a slow build must not leave the dashboard unavailable
+	// and restart from scratch on every request.
+	if stale := cs.dashboardReadModelStale; stale != nil && stale.gen == cs.dashboardReadModelGen {
+		model := stale.model
+		cs.dashboardReadModelMu.Unlock()
+		return model, nil
+	}
 	buildCtx, cancelBuild := context.WithTimeout(context.Background(), dashboardReadModelBuildTimeout)
 	build := &dashboardReadModelBuild{ctx: buildCtx, gen: cs.dashboardReadModelGen, done: make(chan struct{})}
 	cs.dashboardReadModelBuild = build
@@ -981,6 +989,13 @@ func (cs *CloudStore) runDashboardReadModelBuild(build *dashboardReadModelBuild,
 
 var errDashboardReadModelBuildAborted = errors.New("cloudstore: dashboard read model build aborted")
 
+// dashboardReadModelStale is the servable floor during a slow rebuild: the last
+// published model plus the generation whose build crossed the deadline.
+type dashboardReadModelStale struct {
+	gen   uint64
+	model dashboardReadModel
+}
+
 // dashboardReadModelBuild is one in-flight read-model build shared by every
 // cache miss that arrives while it runs.
 type dashboardReadModelBuild struct {
@@ -1010,7 +1025,8 @@ func (build *dashboardReadModelBuild) wait(ctx context.Context) (dashboardReadMo
 
 // finishDashboardReadModelBuild publishes a successful build only when no
 // invalidation happened since it started, then releases its waiters. Errors
-// are never cached.
+// are never cached; a build that crossed the deadline only keeps the last
+// published model servable for its generation.
 func (cs *CloudStore) finishDashboardReadModelBuild(build *dashboardReadModelBuild) {
 	cs.dashboardReadModelMu.Lock()
 	if build.ctx != nil && build.ctx.Err() != nil {
@@ -1026,6 +1042,11 @@ func (cs *CloudStore) finishDashboardReadModelBuild(build *dashboardReadModelBui
 		cs.dashboardReadModel = build.model
 		cs.dashboardReadModelOK = true
 		cs.dashboardReadModelDirty = nil
+		cs.dashboardReadModelStale = &dashboardReadModelStale{gen: build.gen, model: build.model}
+	} else if build.gen == cs.dashboardReadModelGen && errors.Is(build.err, context.DeadlineExceeded) && cs.dashboardReadModelStale != nil {
+		// The rebuild ran past the deadline: keep the last published model
+		// servable for this generation instead of rebuilding it again.
+		cs.dashboardReadModelStale.gen = build.gen
 	}
 	cs.dashboardReadModelMu.Unlock()
 	close(build.done)

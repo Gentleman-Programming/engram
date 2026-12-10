@@ -324,6 +324,51 @@ func TestDashboardReadModelTimedOutBuildCanBeRetried(t *testing.T) {
 	})
 }
 
+// A rebuild that crosses the build deadline must neither leave the dashboard
+// unavailable nor restart the full build on every request: readers are served
+// the last successfully published model until the next invalidation.
+func TestDashboardReadModelTimedOutRebuildServesRetainedModel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		model := dashboardPrincipalReadModel()
+		var calls atomic.Int32
+		var slow atomic.Bool
+		cs := &CloudStore{dashboardReadModelLoad: func(ctx context.Context) (dashboardReadModel, error) {
+			calls.Add(1)
+			if slow.Load() {
+				<-ctx.Done()
+				return dashboardReadModel{}, ctx.Err()
+			}
+			return model, nil
+		}}
+
+		rows, err := cs.ListProjects("")
+		characterizationEqual(t, rows, model.projects, err)
+
+		slow.Store(true)
+		cs.invalidateDashboardReadModel()
+		if _, err := cs.ListProjects(""); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed-out rebuild error = %v, want build deadline", err)
+		}
+		synctest.Wait()
+
+		for range 2 {
+			rows, err := cs.ListProjects("")
+			characterizationEqual(t, rows, model.projects, err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("loader ran %d times, want one warm build and one timed-out rebuild", got)
+		}
+
+		slow.Store(false)
+		cs.invalidateDashboardReadModel()
+		rows, err = cs.ListProjects("")
+		characterizationEqual(t, rows, model.projects, err)
+		if got := calls.Load(); got != 3 {
+			t.Fatalf("loader ran %d times, want a rebuild after the next change", got)
+		}
+	})
+}
+
 func TestDashboardReadModelLateSuccessAfterDeadlineIsNotCached(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
