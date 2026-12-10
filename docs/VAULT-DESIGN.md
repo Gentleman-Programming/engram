@@ -209,6 +209,42 @@ line cannot be written, `ssh` does not run. A second line records the
 outcome. An entry name that is not a valid name is not written; the line
 only marks it invalid, so a caller cannot fill the log with it.
 
+## Broker driven by a harness
+
+A harness (Gentle Shell) gives the user a panel with switches. For that it has
+to administer the broker without asking for the passphrase on every change.
+
+`engram vault serve --stdio` is the broker started as a child process of the
+harness. Its standard input and output are a private channel between the two
+processes:
+
+1. The harness asks the user for the passphrase once, with hidden input, and
+   writes it as the first line of the child's standard input. This is the only
+   place where the passphrase is read from a pipe; every other command still
+   requires a terminal.
+2. The broker answers one JSON line: `{"ready":true,"socket":"<path>"}` or
+   `{"error":"..."}` and a non-zero exit.
+3. After that, each line the harness writes is one administrative request and
+   each line it reads is the answer: create a session, grant, revoke, list
+   grants, list entries (names and metadata, never values).
+4. When standard input closes, the broker stops. If the harness exits, every
+   session and switch goes with it.
+
+Requests on this channel need no proof: only the parent process holds the
+pipe, so the socket impersonation of threat 12 does not apply to it. The
+socket still serves agent requests, and still serves administrative requests
+with proofs for a human in a terminal.
+
+The harness keeps session tokens in its own memory. It does not put them in
+the agent's environment: the agent gets tools (`vault_entries`, `vault_ssh`)
+that the harness executes by running `engram vault ssh` with the token set
+only for that one child process. The model therefore never holds the token.
+
+What this costs: the passphrase crosses one pipe, and the harness process
+holds the passphrase for an instant and the session tokens for as long as it
+runs. A process of the same user that can read the harness's memory or attach
+to it gets those; this is the same-user limit again, not a new one.
+
 ## Where each piece lives
 
 | Project | Piece |
