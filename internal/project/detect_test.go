@@ -83,6 +83,17 @@ func TestExtractRepoName(t *testing.T) {
 			want: "100%",
 		},
 		{
+			// Windows clones may record a drive-letter remote with backslashes.
+			name: "Windows path remote with .git suffix",
+			url:  `C:\repos\my-app.git`,
+			want: "my-app",
+		},
+		{
+			name: "Windows path remote with mixed separators",
+			url:  `C:\repos/team/my-app`,
+			want: "my-app",
+		},
+		{
 			name: "Empty URL returns empty",
 			url:  "",
 			want: "",
@@ -206,6 +217,57 @@ func TestDetectProjectFull_LiteralRemoteNames(t *testing.T) {
 				t.Fatalf("detection = %+v, want literal %q", res, want)
 			}
 		})
+	}
+}
+
+// A separator-bearing remote must resolve to the repository name instead of a
+// path-like value that normalize maps to the "unknown" sentinel (#2504).
+func TestDetectProjectFull_GitRemoteWindowsPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "local-clone")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGit(t, dir)
+	cmd := exec.Command("git", "-C", dir, "remote", "add", "origin", `C:\repos\my-app.git`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v\n%s", err, out)
+	}
+
+	res := DetectProjectFull(dir)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	if res.Source != SourceGitRemote || res.Project != "my-app" {
+		t.Fatalf("windows path remote detection = %+v, want source=%q project=%q", res, SourceGitRemote, "my-app")
+	}
+	// The persisted binding must report the same identity on the next call.
+	if again := DetectProjectFull(dir); again.Project != "my-app" || again.Source != SourceGitRemote {
+		t.Fatalf("persisted binding detection = %+v, want source=%q project=%q", again, SourceGitRemote, "my-app")
+	}
+}
+
+// A remote that yields no usable project name must fall back to the git-root
+// identity rather than persisting the "unknown" sentinel (#2504).
+func TestDetectProjectFull_RemoteWithoutUsableNameFallsBackToGitRoot(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "local-clone")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGit(t, dir)
+	cmd := exec.Command("git", "-C", dir, "remote", "add", "origin", "https://host/team/unknown.git")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v\n%s", err, out)
+	}
+
+	res := DetectProjectFull(dir)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	if res.Source != SourceGitRoot || res.Project != "local-clone" {
+		t.Fatalf("unusable remote detection = %+v, want source=%q project=%q", res, SourceGitRoot, "local-clone")
+	}
+	if again := DetectProjectFull(dir); again.Project != "local-clone" {
+		t.Fatalf("persisted binding detection = %+v, want project=%q", again, "local-clone")
 	}
 }
 
