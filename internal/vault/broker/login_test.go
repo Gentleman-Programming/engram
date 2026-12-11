@@ -124,6 +124,26 @@ func TestLoginHandsBackTheSessionOnly(t *testing.T) {
 	run.assertCleanedUp(t, e.dir)
 }
 
+// A login path with a query opens that page: the query reaches the browser as
+// a query, on the entry's origin.
+func TestLoginOpensALoginPathWithItsQuery(t *testing.T) {
+	e, token := newLoginEnv(t)
+	const path = "/login?next=%2Fhome&lang=en"
+	if err := e.vault.Put(webLoginEntry("query", fakeOrigin, path)); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	e.grant(t, "agent", "query")
+	run := fakeBrowser(t, "ok")
+
+	if r := e.login(t, token, "query", false); r.status != http.StatusOK {
+		t.Fatalf("login: %d %s", r.status, r.body)
+	}
+	opened, err := os.ReadFile(run.record + ".url")
+	if err != nil || string(opened) != fakeOrigin+path {
+		t.Fatalf("the browser opened %q (err %v), want %q", opened, err, fakeOrigin+path)
+	}
+}
+
 func TestLoginLaunchesTheBrowserOverAPrivatePipe(t *testing.T) {
 	e, token := newLoginEnv(t, "app")
 	for _, show := range []bool{false, true} {

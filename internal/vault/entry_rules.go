@@ -104,7 +104,7 @@ const maxLoginPath = 2048
 // validLoginPath accepts a path that stays on the origin it is appended to.
 // "//host", "/\host" and their percent-encoded forms are read by browsers or
 // servers as another host or path, and a ".." segment could climb out of a
-// path the user meant. A login path is a path: no query or fragment. Control,
+// path the user meant. A query is allowed, a fragment is not. Control,
 // line-separator and bidirectional-override characters are refused so the
 // path reads in a listing as it is.
 func validLoginPath(p string) bool {

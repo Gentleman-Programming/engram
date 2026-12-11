@@ -114,6 +114,7 @@ func runFakeBrowser(scenario, record string, in io.Reader, out io.Writer) {
 			SessionID string `json:"sessionId"`
 			Params    struct {
 				Text       string `json:"text"`
+				URL        string `json:"url"`
 				Expression string `json:"expression"`
 			} `json:"params"`
 		}
@@ -132,6 +133,7 @@ func runFakeBrowser(scenario, record string, in io.Reader, out io.Writer) {
 		case "Target.attachToTarget":
 			reply(m.ID, "", map[string]any{"sessionId": "S1"})
 		case "Page.navigate":
+			_ = os.WriteFile(record+".url", []byte(m.Params.URL), 0o600)
 			reply(m.ID, m.SessionID, map[string]any{"frameId": "F1", "loaderId": "L1"})
 		case "Page.createIsolatedWorld":
 			reply(m.ID, m.SessionID, map[string]any{"executionContextId": 7})
