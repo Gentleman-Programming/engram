@@ -331,7 +331,9 @@ func vaultAgentToken() (string, int) {
 // other processes of the same user can read.
 func vaultAgentTokenFromStdin() (string, int) {
 	const maxLine = 256
-	line := make([]byte, 0, maxLine)
+	// One byte of room past the limit, so the buffer is never reallocated and
+	// the deferred clear reaches every byte that was read.
+	line := make([]byte, 0, maxLine+1)
 	defer clear(line[:cap(line)])
 	one := make([]byte, 1)
 	for len(line) <= maxLine {

@@ -471,7 +471,15 @@ func TestVaultAgentTokenFromStandardInput(t *testing.T) {
 		t.Fatalf("rest of standard input = %q, err %v", rest, err)
 	}
 
+	// The longest token accepted is 256 bytes; one more is refused below.
+	longest := strings.Repeat("a", 256)
+	withStdin(t, []byte(longest+"\n"))
+	if got, code := vaultAgentToken(); code != 0 || got != longest {
+		t.Fatalf("256-byte token: got %d bytes, exit %d", len(got), code)
+	}
+
 	for name, in := range map[string]string{
+		"one byte too long": strings.Repeat("a", 257) + "\n",
 		"empty":             "",
 		"blank line":        "\nbody",
 		"no line end":       token,
