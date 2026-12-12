@@ -106,6 +106,11 @@ func browserArgs(profile string, show bool, pipeFlags []string) []string {
 	if !show {
 		args = append(args, "--headless=new")
 	}
+	if runtime.GOOS == "darwin" {
+		// Without it Chrome asks the macOS Keychain for a key to encrypt the
+		// throwaway profile, which can wait on a system prompt.
+		args = append(args, "--use-mock-keychain")
+	}
 	args = append(args, pipeFlags...)
 	return append(args, "about:blank")
 }

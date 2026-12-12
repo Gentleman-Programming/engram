@@ -158,6 +158,9 @@ func TestLoginLaunchesTheBrowserOverAPrivatePipe(t *testing.T) {
 				t.Errorf("show=%v: %s not passed: %q", show, want, args)
 			}
 		}
+		if slices.Contains(args, "--use-mock-keychain") != (runtime.GOOS == "darwin") {
+			t.Errorf("show=%v: the mock keychain flag belongs to macOS only: %q", show, args)
+		}
 		if slices.Contains(args, "--headless=new") == show {
 			t.Errorf("show=%v: headless flag wrong: %q", show, args)
 		}
@@ -262,7 +265,7 @@ func TestLoginEndsWithTheCallerAndTheBroker(t *testing.T) {
 		go func() {
 			defer close(done)
 			if resp, err := e.client.Do(req); err == nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			}
 		}()
 		return done
@@ -344,7 +347,7 @@ func TestLoginRefusalsAreIdenticalToTheOtherRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var sb strings.Builder
 		resp.Header.Del("Date")
 		_ = resp.Header.Write(&sb)
