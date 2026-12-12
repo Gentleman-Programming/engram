@@ -2550,3 +2550,11 @@ test("the detached serve spawn does not hand the session scratch temp to the ser
   assert.doesNotMatch(call, /\.\.\.process\.env/);
   assert.match(source, /const SESSION_SCRATCH_NAME = \/\^\(\?:gp\|ga\)\[A-Za-z0-9\]\{6\}\$\//);
 });
+
+test("the injected protocol names the one tool that derives a topic_key (#2525)", () => {
+  const protocol = source.split("### CANONICAL TOPIC WORKFLOW")[1].split("### NATIVE SESSION ATTRIBUTION")[0];
+  assert.match(protocol, /mem_suggest_topic_key/, "step 4 must name the tool that produces a canonical topic_key");
+  assert.match(protocol, /never invents one/, "the protocol must state that a save does not invent a key");
+  const saveSchema = source.split("mem_save: Type.Object({")[1].split("\n  }),")[0];
+  assert.match(saveSchema, /topic_key: optionalString\("[^"]*mem_suggest_topic_key/, "the mem_save schema must name the derivation path");
+});

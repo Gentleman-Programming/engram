@@ -582,7 +582,8 @@ For selected writes, use mem_search on the bounded topic in the intended project
 Read candidates in full with mem_get_observation; snippets are not identity evidence.
 For the same bounded topic use mem_update by ID: keep topic_key, preserve every still-valid fact,
 and record superseded facts as history. For a genuinely new topic use mem_save with a deliberate,
-distinct topic_key. If already covered, write nothing.
+distinct topic_key; derive one with mem_suggest_topic_key when you have none, since a save never
+invents a key and an existing key updates that topic in place. If already covered, write nothing.
 On ambiguous identity or failed lookup, do not overwrite or fall back to a duplicate save.
 A failed read is not evidence of absence. A suggested topic_key is a hint, not proof of identity.
 Never merge across projects or scopes.

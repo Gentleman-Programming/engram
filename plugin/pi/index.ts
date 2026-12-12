@@ -146,7 +146,7 @@ A memory is an evolving topic, not a log entry. Follow this workflow for every l
 1. **SEARCH first.** Use \`mem_search\` on the bounded subject in the intended project and scope before writing.
 2. **READ in full.** Use \`mem_get_observation\` on plausible candidates; search snippets are not enough to decide identity.
 3. **SAME bounded topic?** Use \`mem_update\` by ID. Keep the existing \`topic_key\`, preserve every still-valid fact, and rewrite only what changed. Record superseded facts as history inside the content instead of leaving competing current truths.
-4. **Genuinely new topic?** Use \`mem_save\` with a deliberate, distinct \`topic_key\`. If the learning is already covered, write nothing.
+4. **Genuinely new topic?** Use \`mem_save\` with a deliberate, distinct \`topic_key\`. When you have no key yet, call \`mem_suggest_topic_key\` with the same \`type\`, \`title\` and \`content\`, then pass the returned \`topic_key\` to \`mem_save\`. A save never invents one, because saving a key that already exists updates that topic in place, so an unkeyed save stays keyless. If the learning is already covered, write nothing.
 5. **Ambiguous identity or failed lookup?** Do not blindly overwrite and do not fall back to a duplicate save. A failed read is not evidence of absence.
 6. **Never merge across projects or scopes.** A matching suggested \`topic_key\` or a similar title is a hint, not proof of identity.
 
@@ -162,7 +162,7 @@ Format for \`mem_save\`:
 - **title**: Verb + what — short, searchable
 - **type**: bugfix | decision | architecture | discovery | pattern | config | preference
 - **scope**: \`project\` (default) | \`personal\` | \`global\`
-- **topic_key**: stable, deliberate key for the topic; reuse via \`mem_update\` rather than duplicating
+- **topic_key**: stable, deliberate key for the topic; reuse via \`mem_update\` rather than duplicating. Derive it with \`mem_suggest_topic_key\`; a save never invents one, so an unkeyed save stays keyless
 - **content**:
   **What**: One sentence — what was done
   **Why**: What motivated it
@@ -2258,7 +2258,7 @@ const MEMORY_TOOL_SCHEMAS: Record<string, ReturnType<typeof Type.Object>> = {
     content: Type.String({ description: "Structured memory content. New topics only: search and read first; use mem_update for an existing topic." }),
     type: optionalString("Observation type/category"),
     scope: optionalString("Scope: project, personal, or global"),
-    topic_key: optionalString("Stable, deliberate topic key; reuse via mem_update rather than duplicating"),
+    topic_key: optionalString("Stable, deliberate topic key; reuse via mem_update rather than duplicating. Derive one with mem_suggest_topic_key and pass it here; mem_save never invents a key"),
     project: optionalString("Optional explicit project"),
     org: optionalString("Optional org — a free-text grouping axis orthogonal to scope"),
     cwd: optionalString("Optional directory whose Engram project receives this write; must agree with project when both are set"),
