@@ -4825,6 +4825,78 @@ func TestPassiveCaptureStoresLearnings(t *testing.T) {
 	}
 }
 
+// TestPassiveCaptureStoresProjectOrg is a regression test for #2511: a passive
+// capture has no explicit org argument, so it must carry the org its project
+// carries in .engram/config.json — resolved through the session's registered
+// directory — and an org-filtered search must find it, exactly like a normal
+// save made from that same project.
+func TestPassiveCaptureStoresProjectOrg(t *testing.T) {
+	s := newTestStore(t)
+
+	projectDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projectDir, ".engram"), 0o755); err != nil {
+		t.Fatalf("create .engram dir: %v", err)
+	}
+	config := []byte(`{"project_name":"acme-app","org":"acme-corp"}`)
+	if err := os.WriteFile(filepath.Join(projectDir, ".engram", "config.json"), config, 0o644); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+	if err := s.CreateSession("s1", "acme-app", projectDir); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// A normal save from this project carries the org its config declares.
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s1",
+		Type:      "decision",
+		Title:     "Active rollout save",
+		Content:   "Rollout stays gated behind a feature flag",
+		Project:   "acme-app",
+		Scope:     "project",
+		Org:       "acme-corp",
+	}); err != nil {
+		t.Fatalf("add active observation: %v", err)
+	}
+
+	passiveText := `## Key Learnings:
+
+1. Rollout must also record who owns the feature flag
+`
+	result, err := s.PassiveCapture(PassiveCaptureParams{
+		SessionID: "s1",
+		Content:   passiveText,
+		Project:   "acme-app",
+		Source:    "test",
+	})
+	if err != nil {
+		t.Fatalf("passive capture: %v", err)
+	}
+	if result.Saved != 1 {
+		t.Fatalf("expected 1 saved, got %d", result.Saved)
+	}
+
+	results, err := s.Search("rollout", SearchOptions{Project: "acme-app", Org: "acme-corp", Limit: 10})
+	if err != nil {
+		t.Fatalf("search org=acme-corp: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected the active save and the passive capture under org=acme-corp, got %d: %#v", len(results), results)
+	}
+	for _, sr := range results {
+		if sr.Org == nil || *sr.Org != "acme-corp" {
+			t.Fatalf("expected org=acme-corp on %q, got %v", sr.Title, sr.Org)
+		}
+	}
+
+	otherOrg, err := s.Search("rollout", SearchOptions{Project: "acme-app", Org: "globex-inc", Limit: 10})
+	if err != nil {
+		t.Fatalf("search org=globex-inc: %v", err)
+	}
+	if len(otherOrg) != 0 {
+		t.Fatalf("expected no observations under an unrelated org, got %#v", otherOrg)
+	}
+}
+
 func TestPassiveCaptureEmptyContent(t *testing.T) {
 	s := newTestStore(t)
 
