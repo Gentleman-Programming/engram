@@ -839,6 +839,13 @@ func main() {
 		migrateOrphanedDatabase(cfg.DataDir)
 	}
 
+	if len(os.Args) > 2 && (os.Args[2] == "--help" || os.Args[2] == "-h") {
+		if help := commandHelp(os.Args[1]); help != "" {
+			fmt.Print(help)
+			return
+		}
+	}
+
 	switch os.Args[1] {
 	case "serve":
 		if err := cmdServe(cfg); err != nil {
@@ -876,6 +883,18 @@ func main() {
 		cmdDelete(cfg)
 	case "timeline":
 		cmdTimeline(cfg)
+	case "get":
+		cmdGet(cfg)
+	case "update":
+		cmdUpdate(cfg)
+	case "list":
+		cmdList(cfg)
+	case "pin":
+		cmdPin(cfg)
+	case "unpin":
+		cmdUnpin(cfg)
+	case "review":
+		cmdReview(cfg)
 	case "conflicts":
 		cmdConflicts(cfg)
 	case "doctor":
@@ -1491,14 +1510,14 @@ func cmdTUI(cfg store.Config) {
 
 func cmdSearch(cfg store.Config) {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: engram search <query> [--type TYPE] [--project PROJECT|--all] [--scope SCOPE] [--org ORG] [--limit N] [--match all|any]")
+		fmt.Fprintln(os.Stderr, "usage: engram search <query> [--type TYPE] [--project PROJECT|--all] [--scope SCOPE] [--org ORG] [--limit N] [--match all|any] [--full] [--json]")
 		exitFunc(1)
 	}
 
 	// Collect the query (everything that's not a flag)
 	var queryParts []string
 	opts := store.SearchOptions{Limit: 10}
-	allProjects := false
+	allProjects, full, asJSON := false, false, false
 
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
@@ -1539,7 +1558,16 @@ func cmdSearch(cfg store.Config) {
 			}
 			opts.Org = strings.TrimSpace(os.Args[i+1])
 			i++
+		case "--full":
+			full = true
+		case "--json":
+			asJSON = true
 		default:
+			if strings.HasPrefix(os.Args[i], "--") {
+				fmt.Fprintf(os.Stderr, "error: unknown flag %s\n", os.Args[i])
+				exitFunc(1)
+				return
+			}
 			queryParts = append(queryParts, os.Args[i])
 		}
 	}
@@ -1558,7 +1586,7 @@ func cmdSearch(cfg store.Config) {
 	defer s.Close()
 	resolved, resolveErr := resolveCLIProjectScope(s, opts.Project, allProjects, true)
 	if resolveErr != nil {
-		fatal(resolveErr)
+		fatal(withProjectHint(s, resolveErr))
 		return
 	}
 	opts.Project = resolved
@@ -1569,8 +1597,20 @@ func cmdSearch(cfg store.Config) {
 		return
 	}
 
+	if asJSON {
+		if results == nil {
+			results = []store.SearchResult{}
+		}
+		printJSON(results)
+		return
+	}
 	if len(results) == 0 {
 		fmt.Printf("No memories found for: %q\n", query)
+		if resolved != "" {
+			if hint := otherProjectMatches(s, query, opts); hint != "" {
+				fmt.Println(hint)
+			}
+		}
 		return
 	}
 
@@ -1584,14 +1624,22 @@ func cmdSearch(cfg store.Config) {
 		if r.Org != nil {
 			org = fmt.Sprintf(" | org: %s", *r.Org)
 		}
-		fmt.Printf("[%d] #%d (%s) — %s\n    %s\n    %s%s | scope: %s%s\n\n",
+		topic := ""
+		if r.TopicKey != nil && *r.TopicKey != "" {
+			topic = fmt.Sprintf(" | topic: %s", *r.TopicKey)
+		}
+		content := r.Content
+		if !full {
+			content = truncate(content, 300)
+		}
+		fmt.Printf("[%d] #%d (%s) — %s\n    %s\n    %s%s | scope: %s%s%s\n\n",
 			i+1, r.ID, r.Type, r.Title,
-			truncate(r.Content, 300),
-			timeutil.FormatLocal(r.CreatedAt), project, r.Scope, org)
+			content,
+			timeutil.FormatLocal(r.CreatedAt), project, r.Scope, org, topic)
 	}
 }
 
-const saveUsage = "usage: engram save <title> <content> [--type TYPE] [--project PROJECT] [--scope SCOPE] [--topic TOPIC_KEY] [--org ORG]\nUntracked folders inside a HOME Git repository require --project, ENGRAM_PROJECT, or .engram/config.json project_name."
+const saveUsage = "usage: engram save <title> <content|-> [--type TYPE] [--project PROJECT] [--scope SCOPE] [--topic TOPIC_KEY] [--org ORG]\nUntracked folders inside a HOME Git repository require --project, ENGRAM_PROJECT, or .engram/config.json project_name."
 
 type saveArgs struct {
 	title       string
@@ -1616,7 +1664,7 @@ func parseSaveArgs(args []string) (saveArgs, error) {
 			endOfOptions = true
 			continue
 		}
-		if !endOfOptions && strings.HasPrefix(arg, "-") {
+		if !endOfOptions && strings.HasPrefix(arg, "-") && arg != "-" {
 			if arg != "--type" && arg != "--project" && arg != "--scope" && arg != "--topic" && arg != "--org" {
 				return saveArgs{}, fmt.Errorf("unknown save flag: %s", arg)
 			}
@@ -1661,6 +1709,14 @@ func cmdSave(cfg store.Config) {
 	}
 	title := args.title
 	content := args.content
+	if content == "-" {
+		raw, err := io.ReadAll(stdinReader())
+		if err != nil {
+			fatal(fmt.Errorf("read content from stdin: %w", err))
+			return
+		}
+		content = string(raw)
+	}
 	typ := args.typ
 	projectName := args.projectName
 	scope := args.scope
@@ -1775,7 +1831,11 @@ func cmdSave(cfg store.Config) {
 		fatal(err)
 	}
 
-	fmt.Printf("Memory saved: #%d %q (%s)\n", id, title, typ)
+	revised := ""
+	if saved, err := s.GetObservation(id); err == nil && saved.RevisionCount > 1 {
+		revised = fmt.Sprintf(" — revised an existing memory (revision %d)", saved.RevisionCount)
+	}
+	fmt.Printf("Memory saved: #%d %q (%s)%s\n", id, title, typ, revised)
 	if truncation.Truncated {
 		fmt.Fprintf(os.Stderr, "⚠ WARNING: Content was truncated from %d to %d bytes. Consider splitting into smaller observations.\n", truncation.OriginalBytes, truncation.LimitBytes)
 	}
@@ -1849,20 +1909,32 @@ func rejectDeleteHelpTarget(target, usage string) bool {
 }
 
 func cmdDeleteObservation(cfg store.Config) {
+	const usage = "engram delete <observation_id>... [--hard]"
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: engram delete <observation_id> [--hard]")
+		fmt.Fprintln(os.Stderr, "usage: "+usage)
 		exitFunc(1)
 		return
 	}
 
-	id, err := strconv.ParseInt(os.Args[2], 10, 64)
-	if err != nil {
+	// Leading numeric arguments are ids; everything after them goes through the
+	// strict trailing check, so an unsupported flag still aborts before any delete.
+	var ids []int64
+	rest := os.Args[2:]
+	for len(rest) > 0 {
+		id, err := strconv.ParseInt(rest[0], 10, 64)
+		if err != nil {
+			break
+		}
+		ids = append(ids, id)
+		rest = rest[1:]
+	}
+	if len(ids) == 0 {
 		fmt.Fprintf(os.Stderr, "error: invalid observation id %q\n", os.Args[2])
 		exitFunc(1)
 		return
 	}
 
-	flags, ok := parseDeleteTrailingArgs(os.Args[3:], "engram delete <observation_id> [--hard]", "--hard")
+	flags, ok := parseDeleteTrailingArgs(rest, usage, "--hard")
 	if !ok {
 		return
 	}
@@ -1875,16 +1947,20 @@ func cmdDeleteObservation(cfg store.Config) {
 	}
 	defer s.Close()
 
-	if err := storeDeleteObservation(s, id, hard); err != nil {
-		fatal(err)
-		return
-	}
-
 	kind := "soft-deleted"
 	if hard {
 		kind = "hard-deleted"
 	}
-	fmt.Printf("Observation #%d %s\n", id, kind)
+	for i, id := range ids {
+		if err := storeDeleteObservation(s, id, hard); err != nil {
+			if i > 0 {
+				fmt.Fprintf(os.Stderr, "%d of %d observations were deleted before this error\n", i, len(ids))
+			}
+			fatal(err)
+			return
+		}
+		fmt.Printf("Observation #%d %s\n", id, kind)
+	}
 }
 
 func cmdDeleteSession(cfg store.Config) {
@@ -4125,7 +4201,11 @@ func printNextSteps(steps []string) {
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 func printUsage() {
-	fmt.Printf(`engram v%s — Persistent memory for AI coding agents
+	fmt.Print(usageText())
+}
+
+func usageText() string {
+	return fmt.Sprintf(`engram v%s — Persistent memory for AI coding agents
 
 Usage:
   engram <command> [arguments]
@@ -4157,9 +4237,10 @@ Commands:
   compatibility --data-dir <absolute-directory> --json
                      Read-only offline store observation (JSON). It never opens, migrates or repairs
                      the store, and never authorizes automatic opening; see README
-  search <query>     Search memories [--type TYPE] [--project PROJECT|--all] [--scope SCOPE] [--org ORG] [--limit N] [--match all|any]
-  save <title> <msg> Save a memory  [--type TYPE] [--project PROJECT] [--scope SCOPE] [--org ORG]
-  delete <obs_id>    Delete an observation [--hard] (soft-delete by default; --hard removes permanently)
+  search <query>     Search memories [--type TYPE] [--project PROJECT|--all] [--scope SCOPE] [--org ORG] [--limit N] [--match all|any] [--full] [--json]
+  save <title> <msg> Save a memory; <msg> - reads it from stdin  [--type TYPE] [--project PROJECT] [--scope SCOPE] [--org ORG] [--topic KEY]
+                       --topic KEY  Save again with the same key to revise that memory instead of adding one
+  delete <obs_id>... Delete one or more observations [--hard] (soft-delete by default; --hard removes permanently)
   delete session <id>
                      Delete a session by ID (session must have no observations)
   delete prompt <id>
@@ -4168,6 +4249,14 @@ Commands:
                      Cascade-delete a project: soft-deletes observations (or hard if --hard),
                      removes prompts; with --hard also removes sessions
   timeline <obs_id>  Show chronological context around an observation [--before N] [--after N] [--project PROJECT|--all]
+  get <ref>...       Print observations in full; <ref> is an id or topic:KEY[@PROJECT]
+                     [--project P] [--max-chars N] [--json]
+  update <ref>       Edit an observation [--title T] [--content TEXT|-] [--append TEXT|-] [--type T]
+                     [--topic KEY] [--project P] [--find OLD --replace NEW]; - reads the text from stdin
+  list               List recent observations [--project PROJECT|--all] [--type TYPE] [--limit N] [--json]
+  pin <ref>          Pin an observation so context always includes it; unpin <obs_id> undoes it
+  review             List memories whose review date has passed [--project PROJECT|--all] [--limit N] [--json]
+  review mark <id>   Confirm a memory is still true: restarts its review date
   conflicts <sub>   Inspect and manage memory conflict relations
                        list     [--project P]  [--status S]  [--since RFC3339]  [--limit N]
                        show     <relation_id>
