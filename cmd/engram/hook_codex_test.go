@@ -579,6 +579,57 @@ func TestCodexUserPromptSubsequentMessageSharesDeadlineAndPersistsOnce(t *testin
 		t.Fatalf("prompt posts = %d, want one dispatch per call without retry", got)
 	}
 }
+
+// A Codex UserPromptSubmit reply reaches the model only through
+// hookSpecificOutput.additionalContext - the field the Claude Code plugin has
+// used since #653. A top-level systemMessage renders to the terminal as a
+// user-facing warning and is never delivered to the model (issue #2526).
+func TestCodexUserPromptReminderUsesModelVisibleContext(t *testing.T) {
+	now := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/project/current":
+			_, _ = io.WriteString(w, `{"project":"engram","project_source":"git_root"}`)
+		case "/health":
+			codexMockHealth(w)
+		case "/runtime-sessions/resolve":
+			codexMockResolved(w, r)
+		case "/prompts":
+			w.WriteHeader(http.StatusNoContent)
+		case "/sessions/s":
+			_, _ = io.WriteString(w, `{"started_at":"2026-02-20T11:40:00Z"}`)
+		case "/observations":
+			_, _ = io.WriteString(w, `[{"created_at":"2026-02-20T11:40:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	stateDir := t.TempDir()
+	input := []byte(`{"cwd":"C:/work","session_id":"s","prompt":"remind me"}`)
+	_ = runCodexUserPromptSubmit(input, server.URL, stateDir, func() time.Time { return now })
+	output := string(runCodexUserPromptSubmit(input, server.URL, stateDir, func() time.Time { return now }))
+
+	var reply struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+		SystemMessage string `json:"systemMessage"`
+	}
+	if err := json.Unmarshal([]byte(output), &reply); err != nil {
+		t.Fatalf("reminder output = %q, want valid JSON: %v", output, err)
+	}
+	if reply.SystemMessage != "" || strings.Contains(output, "systemMessage") {
+		t.Errorf("reminder output = %q - systemMessage shows the user a warning and never reaches the model (issue #2526)", output)
+	}
+	if reply.HookSpecificOutput.HookEventName != "UserPromptSubmit" ||
+		!strings.Contains(reply.HookSpecificOutput.AdditionalContext, "MEMORY REMINDER") {
+		t.Errorf("reminder output = %q, want the reminder in hookSpecificOutput.additionalContext", output)
+	}
+}
+
 func TestCodexUserPromptProjectAuthorityMatchesUnixJQ(t *testing.T) {
 	now := time.Date(2026, 2, 20, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
