@@ -285,16 +285,12 @@ func detectFromGitBinding(dir string, options DetectionOptions, historyDirectory
 		return DetectionResult{Error: err}, true
 	}
 	var commonDir string
-	var commonDirErr error
 	if inspection != nil {
 		commonDir = inspection.commonDir
 	} else if options.Context == nil {
-		commonDir, commonDirErr = detectGitCommonDirContextResult(context.Background(), dir)
+		commonDir = detectGitCommonDir(dir)
 	} else {
-		commonDir, commonDirErr = detectGitCommonDirContextResult(ctx, dir)
-	}
-	if commonDirErr != nil {
-		return DetectionResult{Error: commonDirErr}, true
+		commonDir = detectGitCommonDirContext(ctx, dir)
 	}
 	if commonDir == "" {
 		return DetectionResult{}, false
@@ -601,46 +597,58 @@ func detectGitRootDirContext(parent context.Context, dir string) string {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 
-	commonDir, _ := gitRevParsePath(ctx, dir, "--git-common-dir")
+	commonDir := gitRevParsePath(ctx, dir, "--git-common-dir")
 	if commonDir == "" {
 		return ""
 	}
 
-	worktreeDir, _ := gitRevParsePath(ctx, dir, "--show-toplevel")
+	worktreeDir := gitRevParsePath(ctx, dir, "--show-toplevel")
 	if worktreeDir != "" {
 		// Ordinary repositories and submodules have the same git and common
 		// directories, so their checkout root is authoritative. A linked
 		// worktree has a per-worktree git directory and must retain the shared
 		// primary root derived from git-common-dir.
-		if gitDir, _ := gitRevParsePath(ctx, dir, "--git-dir"); gitDir == commonDir {
+		if gitDir := gitRevParsePath(ctx, dir, "--git-dir"); gitDir == commonDir {
 			return worktreeDir
 		}
 	}
 	return repositoryRootFromCommonDir(commonDir)
 }
 
-func detectGitCommonDirContextResult(parent context.Context, dir string) (string, error) {
+func detectGitCommonDir(dir string) string {
+	return detectGitCommonDirContext(context.Background(), dir)
+}
+
+func detectGitCommonDirContext(parent context.Context, dir string) string {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	return gitRevParsePath(ctx, dir, "--git-common-dir")
 }
 
-func gitRevParsePath(ctx context.Context, dir, argument string) (string, error) {
-	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", argument)
+func gitRevParsePath(ctx context.Context, dir, argument string) string {
+	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", argument)
 	out, err := cmd.Output()
 	if err != nil {
-		return "", gitPathFormatRequirementError(ctx, dir, err)
+		return ""
 	}
-	raw := strings.TrimSuffix(string(out), "\n")
-	// Git before 2.31 echoes an unknown revision option instead of rejecting it.
-	if lines := strings.Split(raw, "\n"); len(lines) > 1 && lines[0] == "--path-format=absolute" {
-		return "", gitPathFormatRequirementError(ctx, dir, nil)
+	path := strings.TrimSpace(string(out))
+	if path == "" {
+		return ""
 	}
-	path := filepath.Clean(strings.TrimSpace(raw))
-	if path == "." || path == "" {
-		return "", nil
+	return absoluteGitPath(dir, path)
+}
+
+// absoluteGitPath resolves a rev-parse path the way --path-format=absolute does
+// (Git 2.31+): relative output is relative to dir, and the result is the real
+// path. Older Git lacks the option, so the conversion happens here instead.
+func absoluteGitPath(dir, path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
 	}
-	return path, nil
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	return canonicalizePath(path)
 }
 
 func repositoryRootFromCommonDir(commonDir string) string {
