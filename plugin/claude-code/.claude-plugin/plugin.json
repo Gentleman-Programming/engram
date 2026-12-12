@@ -1,11 +1,11 @@
 {
   "name": "engram",
   "description": "Persistent memory for AI coding agents. Survives across sessions and compactions.",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "author": {
     "name": "Gentleman Programming"
   },
-  "homepage": "https://github.com/Gentleman-Programming/engram",
+  "homepage": "https://gentlemanprogramming.com/",
   "repository": "https://github.com/Gentleman-Programming/engram",
   "license": "MIT"
 }
