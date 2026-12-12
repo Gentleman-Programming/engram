@@ -286,7 +286,8 @@ func normalizeHost(h string) (string, bool) {
 		return "", false
 	}
 	for _, c := range h {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':') {
+		allowed := c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':'
+		if !allowed {
 			return "", false
 		}
 	}
@@ -372,7 +373,8 @@ func validHeaderName(name string) bool {
 		return false
 	}
 	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", r)) {
+		token := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", r)
+		if !token {
 			return false
 		}
 	}
@@ -492,7 +494,7 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 	if err != nil {
 		return 0, failed("the request failed: ", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	gz, ok := encodingOf(resp.Header)
 	if !ok {
 		return 0, HTTPFrame{Error: "the response uses a content encoding the broker cannot inspect, so it is not passed on"}
@@ -541,6 +543,12 @@ func forwardHTTP(req *http.Request, out *frameWriter, secret []byte) (int, HTTPF
 			}
 			return resp.StatusCode, HTTPFrame{End: true, Truncated: true}
 		case errors.Is(err, io.EOF):
+			// A limit that fires tears the connection down, and the transport
+			// can report that as a clean end of the body. A body cut by a
+			// limit is not a complete response.
+			if c := context.Cause(ctx); c == errTotal || c == errIdle {
+				return resp.StatusCode, HTTPFrame{Error: c.Error()}
+			}
 			if chunk := red.feed(nil, true); len(chunk) > 0 {
 				out.write(HTTPFrame{Body: chunk})
 			}
