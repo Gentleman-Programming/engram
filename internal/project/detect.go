@@ -327,8 +327,12 @@ func detectFromGitBinding(dir string, options DetectionOptions, historyDirectory
 		remote = detectFromGitRemoteContext(ctx, dir)
 	}
 	if remote != "" {
-		legacyProject = normalize(remote)
-		source = SourceGitRemote
+		// A remote that yields no usable project name must not replace the
+		// git-root identity with the "unknown" sentinel.
+		if named := normalize(remote); named != "unknown" {
+			legacyProject = named
+			source = SourceGitRemote
+		}
 	}
 	binding, err := readRepositoryBinding(commonDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -816,14 +820,15 @@ func detectFromGitRemoteContext(parent context.Context, dir string) string {
 // Supported URL formats:
 //   - SSH:   git@github.com:user/repo.git
 //   - HTTPS: https://github.com/user/repo.git
+//   - Local: C:\repos\repo.git or /srv/git/repo.git
 //   - Either with or without the trailing .git suffix
 func extractRepoName(url string) string {
 	// Strip trailing .git suffix
 	url = strings.TrimSuffix(url, ".git")
 
-	// Split on both "/" and ":" to handle SSH and HTTPS uniformly
+	// Split on "/", ":", and "\\" to handle SSH, HTTPS, and Windows paths uniformly
 	parts := strings.FieldsFunc(url, func(r rune) bool {
-		return r == '/' || r == ':'
+		return r == '/' || r == ':' || r == '\\'
 	})
 	if len(parts) == 0 {
 		return ""
