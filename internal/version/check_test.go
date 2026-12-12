@@ -1,9 +1,12 @@
 package version
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -335,7 +338,10 @@ func TestUpdateInstructions(t *testing.T) {
 	}
 }
 
-func withCheckServer(t *testing.T, handler http.Handler) {
+// withCheckServer points the GitHub endpoint at a test server and returns the
+// update-check cache file of an isolated cache directory, so no test reads or
+// writes the cache of the machine running it.
+func withCheckServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
 
 	srv := httptest.NewServer(handler)
@@ -345,6 +351,173 @@ func withCheckServer(t *testing.T, handler http.Handler) {
 		githubLatestReleaseURL = oldURL
 		srv.Close()
 	})
+
+	return isolateUpdateCheckCache(t)
+}
+
+// isolateUpdateCheckCache redirects the platform cache directory into a temp
+// dir and returns the update-check cache file inside it.
+func isolateUpdateCheckCache(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	// XDG_CACHE_HOME covers Linux, HOME covers darwin, LocalAppData covers Windows.
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("LocalAppData", dir)
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("user cache dir: %v", err)
+	}
+	return filepath.Join(cacheDir, "engram", "update-check.json")
+}
+
+// TestCheckLatestReusesCachedResult covers #2503: a local command must not wait
+// on GitHub on every invocation, and a failed check must not print on every run.
+func TestCheckLatestReusesCachedResult(t *testing.T) {
+	t.Run("a second run does not contact GitHub", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			_, _ = w.Write([]byte(`{"tag_name":"v1.10.7"}`))
+		}))
+
+		first := CheckLatest("1.10.7")
+		second := CheckLatest("1.10.7")
+
+		if calls != 1 {
+			t.Fatalf("GitHub requests for two runs = %d, want 1", calls)
+		}
+		want := CheckResult{Status: StatusUpToDate}
+		if first != want || second != want {
+			t.Fatalf("results = %+v and %+v, want both %+v", first, second, want)
+		}
+	})
+
+	t.Run("an available update is still reported from the cache", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			_, _ = w.Write([]byte(`{"tag_name":"v1.10.8"}`))
+		}))
+
+		first := CheckLatest("1.10.7")
+		second := CheckLatest("1.10.7")
+
+		if calls != 1 {
+			t.Fatalf("GitHub requests for two runs = %d, want 1", calls)
+		}
+		if first.Status != StatusUpdateAvailable || !strings.Contains(first.Message, "Update available: 1.10.7 -> 1.10.8") {
+			t.Fatalf("first result = %+v, want an available update notice", first)
+		}
+		if second != first {
+			t.Fatalf("second result = %+v, want the cached %+v", second, first)
+		}
+	})
+
+	t.Run("a remembered failure is not retried and stays quiet", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			http.Error(w, "rate limited", http.StatusForbidden)
+		}))
+
+		first := CheckLatest("1.10.7")
+		if first.Status != StatusCheckFailed || !strings.Contains(first.Message, "403") {
+			t.Fatalf("first result = %+v, want a check failure", first)
+		}
+
+		second := CheckLatest("1.10.7")
+		if calls != 1 {
+			t.Fatalf("GitHub requests for two runs = %d, want 1 (a remembered failure must not be retried)", calls)
+		}
+		if second != (CheckResult{}) {
+			t.Fatalf("second result = %+v, want an empty result so nothing is printed", second)
+		}
+	})
+
+	t.Run("an expired entry performs a new check", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		cacheFile := withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			_, _ = w.Write([]byte(`{"tag_name":"v1.10.7"}`))
+		}))
+		writeCacheFile(t, cacheFile, fmt.Sprintf(
+			`{"current":"1.10.7","checked_at":%q,"status":"update_available","message":"Update available: cached"}`,
+			time.Now().Add(-25*time.Hour).UTC().Format(time.RFC3339Nano),
+		))
+
+		result := CheckLatest("1.10.7")
+
+		if calls != 1 {
+			t.Fatalf("GitHub requests = %d, want 1 after the cached entry expired", calls)
+		}
+		if result != (CheckResult{Status: StatusUpToDate}) {
+			t.Fatalf("result = %+v, want the fresh %+v", result, CheckResult{Status: StatusUpToDate})
+		}
+	})
+
+	t.Run("an unreadable cache performs a new check", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		cacheFile := withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			_, _ = w.Write([]byte(`{"tag_name":"v1.10.7"}`))
+		}))
+		writeCacheFile(t, cacheFile, "not json")
+
+		if result := CheckLatest("1.10.7"); result != (CheckResult{Status: StatusUpToDate}) {
+			t.Fatalf("result = %+v, want the fresh %+v", result, CheckResult{Status: StatusUpToDate})
+		}
+		if calls != 1 {
+			t.Fatalf("GitHub requests = %d, want 1 for an unreadable cache", calls)
+		}
+	})
+
+	t.Run("a different running version performs a new check", func(t *testing.T) {
+		t.Setenv(EnvNoUpdateCheck, "")
+		calls := 0
+		withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			_, _ = w.Write([]byte(`{"tag_name":"v1.10.7"}`))
+		}))
+
+		_ = CheckLatest("1.10.7")
+		_ = CheckLatest("1.10.6")
+
+		if calls != 2 {
+			t.Fatalf("GitHub requests = %d, want 2 for two running versions", calls)
+		}
+	})
+
+	t.Run("the opt out writes no cache", func(t *testing.T) {
+		cacheFile := withCheckServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("update check transport should not run")
+		}))
+		t.Setenv(EnvNoUpdateCheck, "1")
+
+		if result := CheckLatest("1.10.7"); result != (CheckResult{}) {
+			t.Fatalf("result = %+v, want an empty result", result)
+		}
+		if _, err := os.Stat(cacheFile); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("cache file stat error = %v, want os.ErrNotExist", err)
+		}
+	})
+}
+
+func writeCacheFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("create cache dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write cache file: %v", err)
+	}
 }
 
 func withCheckTimeout(t *testing.T, timeout time.Duration) {
