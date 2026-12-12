@@ -626,16 +626,29 @@ func detectGitCommonDirContext(parent context.Context, dir string) string {
 }
 
 func gitRevParsePath(ctx context.Context, dir, argument string) string {
-	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", argument)
+	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", argument)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	path := filepath.Clean(strings.TrimSpace(string(out)))
-	if path == "." || path == "" {
+	path := strings.TrimSpace(string(out))
+	if path == "" {
 		return ""
 	}
-	return path
+	return absoluteGitPath(dir, path)
+}
+
+// absoluteGitPath resolves a rev-parse path the way --path-format=absolute does
+// (Git 2.31+): relative output is relative to dir, and the result is the real
+// path. Older Git lacks the option, so the conversion happens here instead.
+func absoluteGitPath(dir, path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	return canonicalizePath(path)
 }
 
 func repositoryRootFromCommonDir(commonDir string) string {
