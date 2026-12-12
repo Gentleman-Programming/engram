@@ -18,7 +18,7 @@ func TestVaultRedactsWhenFormatted(t *testing.T) {
 	_, v := newVaultWithEntry(t)
 	var buf bytes.Buffer
 	slog.New(slog.NewTextHandler(&buf, nil)).Info("opened", "vault", v, "value", *v)
-	decimal := strings.Trim(fmt.Sprint([]byte(testValue)), "[]")
+	decimal := strings.Trim(fmt.Sprintf("%d", []byte(testValue)), "[]")
 	outputs := map[string]string{
 		"%v":        fmt.Sprintf("%v", v),
 		"%+v":       fmt.Sprintf("%+v", v),

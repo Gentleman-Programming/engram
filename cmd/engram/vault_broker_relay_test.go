@@ -55,7 +55,7 @@ func forward(t *testing.T, real *http.Client, r *http.Request, body []byte) (int
 	if err != nil {
 		return http.StatusBadGateway, http.Header{}, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header, raw
 }
@@ -85,7 +85,7 @@ func realGrants(t *testing.T, real *http.Client, v *vault.Vault) string {
 	if err != nil {
 		t.Fatalf("ask the real broker: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	return string(raw)
 }

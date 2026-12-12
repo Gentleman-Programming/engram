@@ -221,7 +221,7 @@ func vaultAdmin(dir, method, path string, body, out any) int {
 		}
 		return vaultFail(vaultNoReplyMsg)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return vaultFail(vaultNoReplyMsg)
@@ -366,7 +366,7 @@ func vaultEntries(dir string, args []string) int {
 		}
 		return vaultFail("the broker did not answer")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return vaultBrokerRefusal(resp)
 	}
@@ -404,7 +404,7 @@ func vaultSSH(dir string, args []string) int {
 	if code != 0 {
 		return code
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return vaultBrokerRefusal(resp)
 	}

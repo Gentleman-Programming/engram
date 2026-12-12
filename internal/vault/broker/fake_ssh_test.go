@@ -36,7 +36,7 @@ func init() {
 		command = args[len(args)-1]
 	}
 	stdin, _ := io.ReadAll(os.Stdin)
-	fmt.Fprintf(os.Stdout, "out:%s\n", command)
+	_, _ = fmt.Fprintf(os.Stdout, "out:%s\n", command)
 	if len(stdin) > 0 {
 		fmt.Fprintf(os.Stderr, "stdin:%d\n", len(stdin))
 	}
@@ -99,7 +99,7 @@ func init() {
 	if os.Getenv(fakeSSHHangEnv) == "" {
 		return
 	}
-	fmt.Fprintln(os.Stdout, "started")
+	_, _ = fmt.Fprintln(os.Stdout, "started")
 	self, _ := os.Executable()
 	child := exec.Command(self)
 	child.Env = append(os.Environ(), fakeSSHGrandchildEnv+"=1", fakeSSHHangEnv+"=")

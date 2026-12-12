@@ -269,7 +269,8 @@ func TestRealBrowserStorageStaysOnTheOrigin(t *testing.T) {
 		}
 		t.Logf("%d %s", r.status, r.body)
 		left := `{"error":"the site left the allowed origin after submitting"}` + "\n"
-		if r.status != http.StatusOK && !(r.status == http.StatusBadGateway && r.body == left) {
+		leftTheOrigin := r.status == http.StatusBadGateway && r.body == left
+		if r.status != http.StatusOK && !leftTheOrigin {
 			t.Fatalf("%d %s", r.status, r.body)
 		}
 		assertNoCredentials(t, e, r)

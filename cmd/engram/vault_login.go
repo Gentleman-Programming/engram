@@ -41,7 +41,7 @@ func vaultLogin(dir string, args []string) int {
 	if code != 0 {
 		return code
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return vaultBrokerRefusal(resp)
 	}

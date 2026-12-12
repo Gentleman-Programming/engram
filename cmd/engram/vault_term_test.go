@@ -13,18 +13,18 @@ func TestVaultIsTerminalRefusesNonTerminals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 	file, err := os.Create(filepath.Join(t.TempDir(), "stdin.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	null, err := os.Open(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer null.Close()
+	defer func() { _ = null.Close() }()
 	for name, f := range map[string]*os.File{"pipe": r, "file": file, "null device": null} {
 		if vaultIsTerminal(f) {
 			t.Errorf("vaultIsTerminal(%s) = true, want false", name)

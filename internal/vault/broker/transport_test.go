@@ -41,7 +41,7 @@ func TestStaleSocketFileIsReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start over a stale socket: %v", err)
 	}
-	defer b.Close()
+	defer func() { _ = b.Close() }()
 	if r := (&testEnv{client: socketClient(path)}).do(t, "GET", "/v1/entries", nil, nil); r.status != http.StatusUnauthorized {
 		t.Fatalf("broker over a stale socket does not answer: %d %s", r.status, r.body)
 	}

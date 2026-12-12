@@ -17,7 +17,7 @@ func lockFile(file *os.File) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(event)
+	defer func() { _ = windows.CloseHandle(event) }()
 	var overlapped windows.Overlapped
 	overlapped.HEvent = event
 	err = windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped)

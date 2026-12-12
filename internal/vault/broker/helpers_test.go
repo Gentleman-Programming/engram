@@ -106,7 +106,7 @@ func (e *testEnv) do(t *testing.T, method, path string, body []byte, header map[
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
@@ -289,4 +289,11 @@ func readAudit(t *testing.T, dir string) (string, []auditLine) {
 		lines = append(lines, a)
 	}
 	return string(raw), lines
+}
+
+// usedNonces reports how many nonces the broker remembers.
+func (b *Broker) usedNonces() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.used)
 }

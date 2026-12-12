@@ -402,7 +402,7 @@ func withFileLock(dir string, fn func() error) error {
 	if err != nil {
 		return fmt.Errorf("vault: open lock file: %w", err)
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if err := lockFile(lock); err != nil {
 		return fmt.Errorf("vault: lock: %w", err)
 	}

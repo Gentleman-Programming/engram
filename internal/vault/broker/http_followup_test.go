@@ -95,7 +95,7 @@ func TestHTTPSlowCallerIsNotAStalledUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	br := bufio.NewReader(resp.Body)
 	var body strings.Builder
 	for i := 0; ; i++ {
@@ -204,7 +204,7 @@ func (p *connectProxy) String() string {
 }
 
 func (p *connectProxy) serve(c net.Conn, target string) {
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	br := bufio.NewReader(io.TeeReader(c, p))
 	req, err := http.ReadRequest(br)
 	if err != nil || req.Method != http.MethodConnect {
@@ -214,7 +214,7 @@ func (p *connectProxy) serve(c net.Conn, target string) {
 	if err != nil {
 		return
 	}
-	defer up.Close()
+	defer func() { _ = up.Close() }()
 	_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
 	go func() { _, _ = io.Copy(c, up) }()
 	_, _ = io.Copy(up, br)

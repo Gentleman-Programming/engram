@@ -174,27 +174,27 @@ func vaultServeStdio(dir string, parsed vaultArgs) int {
 	}{true, broker.SocketPath(abs), abs}
 	if err := ch.send(ready); err != nil {
 		_ = b.Close()
-		fmt.Fprintf(human, "engram vault: write to standard output: %v\n", err)
+		_, _ = fmt.Fprintf(human, "engram vault: write to standard output: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(human, "engram vault: broker listening on %s; it stops when standard input closes\n", ready.Socket)
+	_, _ = fmt.Fprintf(human, "engram vault: broker listening on %s; it stops when standard input closes\n", ready.Socket)
 
 	stop := make(chan error, 2)
 	go func() { stop <- b.Wait() }()
 	go func() {
 		if err := ch.loop(bufio.NewReaderSize(in, vaultStdioMaxLine), b, v); err != nil {
-			fmt.Fprintf(human, "engram vault: %v\n", err)
+			_, _ = fmt.Fprintf(human, "engram vault: %v\n", err)
 		}
 		stop <- nil
 	}()
 	waitErr := vaultWaitForStop(stop)
 	closeErr := b.Close()
 	if waitErr != nil {
-		fmt.Fprintf(human, "engram vault: the broker stopped: %v\n", waitErr)
+		_, _ = fmt.Fprintf(human, "engram vault: the broker stopped: %v\n", waitErr)
 		return 1
 	}
 	if closeErr != nil {
-		fmt.Fprintf(human, "engram vault: %s\n", closeErr)
+		_, _ = fmt.Fprintf(human, "engram vault: %s\n", closeErr)
 		return 1
 	}
 	return 0

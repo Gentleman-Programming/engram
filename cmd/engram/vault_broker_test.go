@@ -42,7 +42,7 @@ func init() {
 		command = args[len(args)-1]
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
-	fmt.Fprintf(os.Stdout, "out:%s\n", command)
+	_, _ = fmt.Fprintf(os.Stdout, "out:%s\n", command)
 	fmt.Fprintf(os.Stderr, "err:%s\n", command)
 	code, _ := strconv.Atoi(os.Getenv(cliFakeSSHExitEnv))
 	os.Exit(code)

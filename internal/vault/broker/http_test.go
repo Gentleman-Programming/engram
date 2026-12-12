@@ -433,7 +433,7 @@ func TestHTTPWrongKindRefusalsAreIdentical(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var sb strings.Builder
 		resp.Header.Del("Date")
 		_ = resp.Header.Write(&sb)
@@ -525,7 +525,7 @@ func TestHTTPCallerDisconnectCancelsTheUpstreamRequest(t *testing.T) {
 		t.Fatalf("the request did not reach the upstream")
 	}
 	cancel()
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	select {
 	case <-cancelled:
 	case <-time.After(10 * time.Second):
@@ -870,7 +870,7 @@ func TestHTTPTransportErrorIsAFixedMessage(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = buf.WriteString("HTTP/1.1 " + r.Header.Get("X-Api-Key") + " OK\r\n\r\n")
 		_ = buf.Flush()
 	})

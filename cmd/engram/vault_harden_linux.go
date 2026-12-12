@@ -13,6 +13,6 @@ import (
 // reported and is not fatal.
 func vaultHardenProcess(human io.Writer) {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
-		fmt.Fprintf(human, "engram vault: could not make this process non-dumpable (%v); other processes of this user may be able to read its memory\n", err)
+		_, _ = fmt.Fprintf(human, "engram vault: could not make this process non-dumpable (%v); other processes of this user may be able to read its memory\n", err)
 	}
 }

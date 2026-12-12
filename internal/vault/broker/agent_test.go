@@ -80,7 +80,7 @@ func TestRefusalsAreIndistinguishable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ssh %s: %v", entry, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var b strings.Builder
 		resp.Header.Del("Date")
 		_ = resp.Header.Write(&b)
@@ -299,7 +299,7 @@ func TestParallelSSHRequestsAcrossSessions(t *testing.T) {
 					errs <- err.Error()
 					return
 				}
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				var out, errOut string
 				var exit *int
 				dec := json.NewDecoder(resp.Body)
@@ -327,7 +327,7 @@ func TestParallelSSHRequestsAcrossSessions(t *testing.T) {
 					errs <- err.Error()
 					return
 				}
-				resp2.Body.Close()
+				_ = resp2.Body.Close()
 				if resp2.StatusCode != http.StatusForbidden {
 					errs <- fmt.Sprintf("%s on %s: status %d, want 403", session, other, resp2.StatusCode)
 				}

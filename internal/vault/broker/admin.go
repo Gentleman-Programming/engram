@@ -165,13 +165,6 @@ func (b *Broker) checkProof(r *http.Request, body []byte) ([]byte, bool) {
 	return nonce, true
 }
 
-// usedNonces reports how many nonces the broker remembers.
-func (b *Broker) usedNonces() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.used)
-}
-
 func decodeBody(body []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()

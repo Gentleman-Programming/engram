@@ -63,7 +63,7 @@ func TestKilledSSHWithChildHoldingPipesDoesNotHang(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	cancel() // the agent goes away: the broker kills ssh
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	closed := make(chan error, 1)
 	go func() { closed <- e.broker.Close() }()
