@@ -521,6 +521,7 @@ const (
 	SyncMutationDispositionPending     = "pending"
 	SyncMutationDispositionQuarantined = "quarantined"
 	SyncMutationDispositionSuperseded  = "superseded"
+	SyncMutationDispositionDiscarded   = "discarded"
 
 	SyncMutationSupersededReasonLocalEntityDeleted = "local_entity_deleted"
 )
@@ -11056,6 +11057,186 @@ func (s *Store) CleanupForeignSyncTargets(apply bool) (ForeignSyncTargetCleanupR
 	})
 	if err != nil {
 		return ForeignSyncTargetCleanupReport{}, fmt.Errorf("cleanup foreign sync targets: %w", err)
+	}
+	return report, nil
+}
+
+// ForeignSyncTargetDropAction reports one foreign target's drop outcome.
+type ForeignSyncTargetDropAction struct {
+	TargetKey        string `json:"target_key"`
+	DroppedMutations int    `json:"dropped_mutations"`
+	RetainedEnrolled int    `json:"retained_enrolled"`
+	StateRemoved     bool   `json:"state_removed"`
+}
+
+// ForeignSyncTargetDropReport aggregates the drop outcome per foreign target.
+type ForeignSyncTargetDropReport struct {
+	Actions []ForeignSyncTargetDropAction `json:"actions"`
+	Applied bool                          `json:"applied"`
+}
+
+// Foreign target attribution mirrors ListSyncStates: pending mutations belong
+// to a foreign cloud:<project> target when they are stored under the foreign
+// key itself or under the legacy cloud key carrying that project in their own
+// column.
+const foreignSyncTargetAttributionJoin = `
+			LEFT JOIN sync_mutations sm ON sm.acked_at IS NULL AND sm.disposition = 'pending' AND (
+				sm.target_key = ss.target_key
+				OR (
+					ss.target_key LIKE ? || '%'
+					AND ss.target_key <> ?
+					AND sm.target_key = ?
+					AND sm.project = substr(ss.target_key, ?)
+				)
+			)`
+
+// DropForeignSyncTargetMutations implements the explicit drop operation from
+// the approved cloud-inbox design (issue #1013) for the legacy foreign-target
+// backlog. Pending mutations attributed to unenrolled targets — stored under
+// the foreign key itself or under the legacy cloud key with the foreign
+// target's project — are moved to the reserved cloud inbox target and
+// acknowledged as discarded with an audit reason; the journal rows themselves
+// are never deleted, because the mutation log is append-only forensics. Once
+// no pending mutation remains for a foreign target, its sync_state row is
+// removed: the doctor's foreign-target check reads sync_state, so keeping the
+// row would keep reporting a target no pipeline can ever advance again.
+// Mutations whose project IS enrolled are never dropped — run
+// CleanupForeignSyncTargets (doctor repair --check sync_target_closed_space)
+// first so they are retargeted to the legacy cloud target for delivery; a
+// target with enrolled pending mutations is reported with StateRemoved=false
+// instead. When project is non-blank, only the cloud:<project> target is
+// affected; blank means every foreign target.
+func (s *Store) DropForeignSyncTargetMutations(apply bool, project string) (ForeignSyncTargetDropReport, error) {
+	report := ForeignSyncTargetDropReport{Actions: []ForeignSyncTargetDropAction{}}
+	runTx := s.withTx
+	if !apply {
+		runTx = s.withReadTx
+	}
+	err := runTx(func(tx *sql.Tx) error {
+		query := `
+			SELECT ss.target_key,
+				SUM(CASE WHEN sm.seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sync_enrolled_projects sep WHERE sep.project = sm.project) THEN 1 ELSE 0 END),
+				SUM(CASE WHEN sm.seq IS NOT NULL AND EXISTS(SELECT 1 FROM sync_enrolled_projects sep WHERE sep.project = sm.project) THEN 1 ELSE 0 END)
+			FROM sync_state ss` +
+			foreignSyncTargetAttributionJoin + `
+			WHERE ss.target_key NOT IN (?, ?, ?)
+			  AND NOT EXISTS (
+				SELECT 1 FROM sync_enrolled_projects sep
+				WHERE ss.target_key = ? || sep.project
+			  )`
+		args := []any{DefaultSyncTargetKey + ":", SyncInboxTargetKey, DefaultSyncTargetKey, len(DefaultSyncTargetKey) + 1, DefaultSyncTargetKey, SyncInboxTargetKey, DefaultSyncTargetKey, DefaultSyncTargetKey + ":"}
+		if project != "" {
+			query += `
+			  AND ss.target_key = ? || ?`
+			args = append(args, DefaultSyncTargetKey+":", project)
+		}
+		query += `
+			GROUP BY ss.target_key
+			ORDER BY ss.target_key ASC`
+		rows, err := s.queryItHook(tx, query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var action ForeignSyncTargetDropAction
+			if err := rows.Scan(&action.TargetKey, &action.DroppedMutations, &action.RetainedEnrolled); err != nil {
+				return closeRowsWithError(rows, err)
+			}
+			action.StateRemoved = action.RetainedEnrolled == 0
+			report.Actions = append(report.Actions, action)
+		}
+		if err := closeRowsWithError(rows, rows.Err()); err != nil {
+			return err
+		}
+		if !apply || len(report.Actions) == 0 {
+			return nil
+		}
+
+		anyDropped, anyStateRemoved := false, false
+		for _, action := range report.Actions {
+			droppedHere := 0
+			evidence := fmt.Sprintf(`{"target_key":%q,"dropped":%d}`, action.TargetKey, action.DroppedMutations)
+			if action.DroppedMutations > 0 {
+				// Scope 1: rows stored under the foreign key itself.
+				result, err := s.execHook(tx,
+					`UPDATE sync_mutations
+					 SET target_key = ?, acked_at = datetime('now'), disposition = ?, disposition_reason = ?, disposition_evidence = ?, disposition_at = datetime('now')
+					 WHERE target_key = ? AND acked_at IS NULL AND disposition = 'pending'
+					   AND NOT EXISTS(SELECT 1 FROM sync_enrolled_projects sep WHERE sep.project = sync_mutations.project)`,
+					SyncInboxTargetKey, SyncMutationDispositionDiscarded, "unenrolled_project_drop", evidence, action.TargetKey)
+				if err != nil {
+					return err
+				}
+				if affected, _ := result.RowsAffected(); affected > 0 {
+					droppedHere += int(affected)
+				}
+				// Scope 2: rows stored under the legacy cloud key carrying this
+				// target's project column (see ListSyncStates attribution).
+				if derivedProject := strings.TrimPrefix(action.TargetKey, DefaultSyncTargetKey+":"); derivedProject != "" {
+					result, err := s.execHook(tx,
+						`UPDATE sync_mutations
+						 SET target_key = ?, acked_at = datetime('now'), disposition = ?, disposition_reason = ?, disposition_evidence = ?, disposition_at = datetime('now')
+						 WHERE target_key = ? AND project = ? AND acked_at IS NULL AND disposition = 'pending'
+						   AND NOT EXISTS(SELECT 1 FROM sync_enrolled_projects sep WHERE sep.project = sync_mutations.project)`,
+						SyncInboxTargetKey, SyncMutationDispositionDiscarded, "unenrolled_project_drop", evidence, DefaultSyncTargetKey, derivedProject)
+					if err != nil {
+						return err
+					}
+					if affected, _ := result.RowsAffected(); affected > 0 {
+						droppedHere += int(affected)
+					}
+				}
+				if droppedHere > 0 {
+					anyDropped = true
+				}
+			}
+			// Remove the foreign state row only when nothing pending remains
+			// attributable to it. Remaining forensic rows move to the reserved
+			// inbox target (disposition kept untouched) so the FK from
+			// sync_mutations.target_key to sync_state lets the row go.
+			var pendingLeft int
+			if err := tx.QueryRow(`
+				SELECT COUNT(*)
+				FROM sync_mutations sm
+				WHERE sm.acked_at IS NULL AND sm.disposition = 'pending' AND (
+					sm.target_key = ?
+					OR (
+						? LIKE ? || '%'
+						AND ? <> ?
+						AND sm.target_key = ?
+						AND sm.project = substr(?, ?)
+					)
+				)`, action.TargetKey, action.TargetKey, DefaultSyncTargetKey, action.TargetKey, SyncInboxTargetKey, DefaultSyncTargetKey, action.TargetKey, len(DefaultSyncTargetKey)+1).Scan(&pendingLeft); err != nil {
+				return err
+			}
+			if pendingLeft == 0 {
+				if _, err := s.execHook(tx,
+					`UPDATE sync_mutations SET target_key = ? WHERE target_key = ?`,
+					SyncInboxTargetKey, action.TargetKey); err != nil {
+					return err
+				}
+				var derivedProject string
+				if strings.HasPrefix(action.TargetKey, DefaultSyncTargetKey+":") {
+					derivedProject = strings.TrimPrefix(action.TargetKey, DefaultSyncTargetKey+":")
+				}
+				if derivedProject != "" {
+					if _, err := s.execHook(tx,
+						`UPDATE sync_mutations SET target_key = ? WHERE target_key = ? AND project = ?`,
+						SyncInboxTargetKey, DefaultSyncTargetKey, derivedProject); err != nil {
+						return err
+					}
+				}
+				if _, err := s.execHook(tx, `DELETE FROM sync_state WHERE target_key = ?`, action.TargetKey); err != nil {
+					return err
+				}
+				anyStateRemoved = true
+			}
+		}
+		report.Applied = anyDropped || anyStateRemoved
+		return nil
+	})
+	if err != nil {
+		return ForeignSyncTargetDropReport{}, fmt.Errorf("drop foreign sync target mutations: %w", err)
 	}
 	return report, nil
 }
