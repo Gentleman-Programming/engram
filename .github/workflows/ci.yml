@@ -41,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
 
       - name: Verify C compiler prerequisite
@@ -75,7 +75,7 @@ jobs:
           goos=$(go env GOOS)
           goarch=$(go env GOARCH)
           cgo=$(go env CGO_ENABLED)
-          [[ "$goversion" == go1.26.11 && "$cgo" == 1 && "$goos" == linux && "$goarch" == amd64 ]]
+          [[ "$goversion" == go1.26.12 && "$cgo" == 1 && "$goos" == linux && "$goarch" == amd64 ]]
           compiler=$(readlink -f "$(command -v "$CC")")
           [[ "$compiler" == /* && -x "$compiler" ]]
           compiler_sha=$(hash < "$compiler")
@@ -147,7 +147,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -166,7 +166,7 @@ jobs:
           go env GOOS GOARCH GOHOSTOS GOHOSTARCH CGO_ENABLED
           node --version
           test "$(uname -sm)" = "Darwin arm64"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64
           test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64
           test "$(node -p 'process.platform + "/" + process.arch')" = darwin/arm64
@@ -311,7 +311,7 @@ jobs:
           node --version
           npm --version
           test "$(uname -sm)" = "Darwin arm64"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64
           test "$(node -p 'process.platform + "/" + process.arch')" = darwin/arm64
@@ -419,7 +419,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $go = $go | ConvertFrom-Json
           $go | ConvertTo-Json
-          if ($go.GOVERSION -ne 'go1.26.11' -or "$($go.GOOS)/$($go.GOARCH)" -ne 'windows/amd64' -or "$($go.GOHOSTOS)/$($go.GOHOSTARCH)" -ne 'windows/amd64') { throw 'Native repository Go required' }
+          if ($go.GOVERSION -ne 'go1.26.12' -or "$($go.GOOS)/$($go.GOARCH)" -ne 'windows/amd64' -or "$($go.GOHOSTOS)/$($go.GOHOSTARCH)" -ne 'windows/amd64') { throw 'Native repository Go required' }
           foreach ($file in @('docs/contracts/agent-contract-v1.json', 'plugin/pi/test/support/real-server/main.go', 'plugin/opencode/test/support/real-server/main.go')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing mandatory fixture: $file" }
           }
@@ -501,7 +501,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
       - name: Install pinned scanner
         env:
@@ -527,7 +527,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
       - name: Install pinned validator
         env:
@@ -554,7 +554,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Verify pinned jq 1.6
         shell: bash
@@ -593,7 +593,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -754,7 +754,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Verify module metadata is tidy
         run: go mod tidy -diff
@@ -817,7 +817,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -862,7 +862,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
 
       - name: Set up unsupported Node.js
@@ -877,7 +877,7 @@ jobs:
           git rev-parse HEAD
           go version
           node --version
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(node -p 'process.versions.node.split(".")[0]')" = 22
           set +e
           go test -json -count=1 -timeout=10m ./tools/release-candidate -run '^TestArtifactCoreUnsupportedNode$' | tee "$RUNNER_TEMP/node22.json"
@@ -901,7 +901,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run e2e tests
         run: go test -tags e2e ./internal/server/...
@@ -931,7 +931,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -951,7 +951,7 @@ jobs:
           go version
           node --version
           if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Native Windows x64 required' }
-          if ((go env GOVERSION) -ne 'go1.26.11' -or (node --version) -notmatch '^v24\.') { throw 'Unexpected toolchain' }
+          if ((go env GOVERSION) -ne 'go1.26.12' -or (node --version) -notmatch '^v24\.') { throw 'Unexpected toolchain' }
           Get-Command powershell.exe
           powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           $gitDir = Split-Path (Get-Command git.exe).Source
@@ -1049,7 +1049,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run Windows-specific setup test
         run: go test ./internal/setup/ -run 'TestClaudeCodeEngramCommandPreservesWindowsAbsolutePath|TestResolveEngramCommandMiseInstall|TestCanonicalEngramCommand|TestEnsurePiMCPConfigRepairsDeadEngramCommand' -count=1
@@ -1066,7 +1066,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
       - run: go test ./tools/ -run '^TestCloudSync(Wrappers|PowerShellMissingEngram)$' -v
 
   obsidian-build:
@@ -1158,7 +1158,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Compare store benchmarks with the previous main revision
         shell: bash
