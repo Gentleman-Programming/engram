@@ -68,16 +68,21 @@ func TestDefaultCloudDaemonProbeReturnsUnreachableOnTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	release := make(chan struct{})
 	done := make(chan struct{})
+	defer func() {
+		_ = ln.Close() // Unblock Accept if the probe failed before connecting.
+		close(release)
+		<-done
+	}()
 	go func() {
 		defer close(done)
 		conn, aerr := ln.Accept()
 		if aerr != nil {
 			return
 		}
-		// Hold the connection until the listener closes; never write a response.
-		<-done
+		// Keep the accepted connection open until the probe returns.
+		<-release
 		_ = conn.Close()
 	}()
 
