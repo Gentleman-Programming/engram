@@ -8343,12 +8343,22 @@ func (s *Store) localMutationHasDeleteEvidenceTx(tx *sql.Tx, mutation SyncMutati
 // evidence: a project recreated under the same name journals fresh upserts
 // that must still reach the cloud.
 func (s *Store) projectTombstoneSupersedesMutationTx(tx *sql.Tx, mutation SyncMutation) (bool, error) {
-	// Hard project deletion intentionally retains sessions referenced by another
-	// project. Project-wide evidence cannot declare that live identity deleted.
-	if mutation.Entity == SyncEntitySession {
+	// Project-wide evidence cannot declare a live identity deleted. Hard project
+	// deletion retains sessions referenced by another project, and legacy case
+	// variants fold to one tombstone key while staying distinct projects, so
+	// only a mutation whose entity row is gone carries delete evidence.
+	var liveQuery string
+	switch mutation.Entity {
+	case SyncEntitySession:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`
+	case SyncEntityObservation:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM observations WHERE sync_id = ?)`
+	case SyncEntityPrompt:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM user_prompts WHERE sync_id = ?)`
+	}
+	if liveQuery != "" {
 		var live bool
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`, mutation.EntityKey).Scan(&live)
-		if err != nil || live {
+		if err := tx.QueryRow(liveQuery, mutation.EntityKey).Scan(&live); err != nil || live {
 			return false, err
 		}
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -145,6 +146,22 @@ func TestProjectTombstonePreservesNewSameIdentityMutation(t *testing.T) {
 	if len(generations) != 2 || generations[0].OccurredAt >= generations[1].OccurredAt {
 		t.Fatalf("fixture needs two ordered public mutation generations: %+v", generations)
 	}
+	// Absent fields keep the replica's value, whichever generation set it. Both
+	// generations must carry the same values so keeping gen0 cannot leak a field.
+	type absentKeptFields struct {
+		ReviewAfter string
+		Org         *string
+		LastSeenAt  *string
+	}
+	var kept [2]absentKeptFields
+	for i, generation := range generations {
+		var payload syncObservationPayload
+		check(json.Unmarshal([]byte(generation.Payload), &payload))
+		kept[i] = absentKeptFields{ReviewAfter: string(payload.ReviewAfter), Org: payload.Org, LastSeenAt: payload.LastSeenAt}
+	}
+	if !reflect.DeepEqual(kept[0], kept[1]) {
+		t.Fatalf("generations disagree on absent-kept fields: gen0=%+v gen1=%+v", kept[0], kept[1])
+	}
 	// Construct the historical fence deterministically; outcome assertions use
 	// the public repair and journal APIs, not direct storage inspection.
 	result, err := s.DB().Exec(`UPDATE sync_delete_tombstones SET deleted_at = ? WHERE entity = 'project' AND entity_key = 'alpha'`, generations[0].OccurredAt)
@@ -172,8 +189,11 @@ func TestProjectTombstonePreservesNewSameIdentityMutation(t *testing.T) {
 		oldPending = oldPending || (mutation.Seq == generations[0].Seq && mutation.Disposition == SyncMutationDispositionPending)
 		freshPending = freshPending || (mutation.Seq == generations[1].Seq && mutation.Disposition == SyncMutationDispositionPending)
 	}
-	if oldPending || !freshPending {
-		t.Errorf("time fence lost: old_pending=%t fresh_pending=%t", oldPending, freshPending)
+	// Project-wide delete evidence never retires a mutation whose entity row
+	// exists: upserts are not full-state (absent review_after/org/last_seen_at
+	// keep the replica's value) and the project delete itself is not journaled.
+	if !oldPending || !freshPending {
+		t.Errorf("live entity generation retired: old_pending=%t fresh_pending=%t", oldPending, freshPending)
 	}
 	current, err := s.GetObservation(restoredID)
 	check(err)
