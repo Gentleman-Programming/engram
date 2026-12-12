@@ -961,8 +961,13 @@ func (cs *CloudStore) loadDashboardNeutralReadModel(ctx context.Context) (dashbo
 }
 
 // A request owns only its wait. The shared build can still satisfy other readers
-// after the request that started it disconnects.
-const dashboardReadModelBuildTimeout = 30 * time.Second
+// after the request that started it disconnects or stops waiting, so a build
+// slower than one wait is joined, not restarted, by the next reader.
+const dashboardReadModelWaitTimeout = 30 * time.Second
+
+// dashboardReadModelBuildTimeout only stops a runaway build; it is far longer
+// than a reader's wait so a slow but progressing build can still publish.
+const dashboardReadModelBuildTimeout = 10 * time.Minute
 
 func (cs *CloudStore) runDashboardReadModelBuild(build *dashboardReadModelBuild, base dashboardReadModel, projects []string) {
 	ctx := build.ctx
@@ -993,6 +998,8 @@ type dashboardReadModelBuild struct {
 }
 
 func (build *dashboardReadModelBuild) wait(ctx context.Context) (dashboardReadModel, error) {
+	ctx, cancel := context.WithTimeout(ctx, dashboardReadModelWaitTimeout)
+	defer cancel()
 	select {
 	case <-ctx.Done():
 		return dashboardReadModel{}, ctx.Err()
