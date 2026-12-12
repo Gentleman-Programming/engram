@@ -1246,12 +1246,14 @@ const actionableRelationsPredicate = ` AND NOT coalesce((r.judgment_status = 'pe
  (SELECT coalesce(nullif(o.project,''), s.project, '') FROM observations o
   LEFT JOIN sessions s ON s.id = o.session_id WHERE o.sync_id = r.target_id)), 0)`
 
-// sqliteTimeBoundLayout matches the layout created_at is persisted with (see Now
-// and AddObservation). Filter bounds are compared as text, so they must use the
-// stored layout: an RFC3339 bound ("2006-01-02T15:04:05Z") sorted after the space
-// of every stored row, and `created_at >= bound` then dropped the whole UTC day
-// the bound fell in (#2501).
-const sqliteTimeBoundLayout = "2006-01-02 15:04:05.000000000"
+// sqliteTimeBoundLayout renders a created_at bound for a text comparison
+// against the stored column. Rows are persisted space-separated, with
+// nanoseconds (Now) or with none (the datetime('now') column default), so the
+// bound drops trailing fractional zeros: a whole-second bound must equal, not
+// sort after, a row stored without a fraction. An RFC3339 bound
+// ("2006-01-02T15:04:05Z") sorted after the space of every stored row, and
+// `created_at >= bound` then dropped the whole UTC day the bound fell in (#2501).
+const sqliteTimeBoundLayout = "2006-01-02 15:04:05.999999999"
 
 // formatSQLiteTimeBound renders a created_at lower bound in the persisted layout
 // so a text comparison keeps the ordering of the timestamps themselves.

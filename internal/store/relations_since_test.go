@@ -95,3 +95,33 @@ func TestListRelations_SinceTimeExcludesEarlierRelations(t *testing.T) {
 		t.Errorf("expected a future SinceTime to list nothing; got %d", len(items))
 	}
 }
+
+// TestListRelations_SinceTimeIncludesRowStoredWithoutFraction pins the bound
+// layout against the datetime('now') column default: a relation stored as a
+// whole second must satisfy `created_at >= bound` for that same second.
+func TestListRelations_SinceTimeIncludesRowStoredWithoutFraction(t *testing.T) {
+	s, alphaSync1, alphaSync2, _ := setupTwoProjectStore(t)
+	insertRelationWithStatus(t, s, alphaSync1, alphaSync2, "pending")
+	if _, err := s.db.Exec(`UPDATE memory_relations SET created_at = '2026-01-02 03:04:05'`); err != nil {
+		t.Fatalf("pin created_at: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+		want  int
+	}{
+		{name: "same second", since: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), want: 1},
+		{name: "next second", since: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC), want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, err := s.ListRelations(ListRelationsOptions{Project: "alpha", SinceTime: tc.since, Limit: 50})
+			if err != nil {
+				t.Fatalf("ListRelations: %v", err)
+			}
+			if len(items) != tc.want {
+				t.Fatalf("relations listed = %d, want %d", len(items), tc.want)
+			}
+		})
+	}
+}
