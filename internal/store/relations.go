@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	sqlite "modernc.org/sqlite"
 )
 
 // ─── Sentinel errors (Phase 4 / C.6) ─────────────────────────────────────────
@@ -1246,19 +1249,23 @@ const actionableRelationsPredicate = ` AND NOT coalesce((r.judgment_status = 'pe
  (SELECT coalesce(nullif(o.project,''), s.project, '') FROM observations o
   LEFT JOIN sessions s ON s.id = o.session_id WHERE o.sync_id = r.target_id)), 0)`
 
-// sqliteTimeBoundLayout renders a created_at bound for a text comparison
-// against the stored column. Rows are persisted space-separated, with
-// nanoseconds (Now) or with none (the datetime('now') column default), so the
-// bound drops trailing fractional zeros: a whole-second bound must equal, not
-// sort after, a row stored without a fraction. An RFC3339 bound
-// ("2006-01-02T15:04:05Z") sorted after the space of every stored row, and
-// `created_at >= bound` then dropped the whole UTC day the bound fell in (#2501).
-const sqliteTimeBoundLayout = "2006-01-02 15:04:05.999999999"
-
-// formatSQLiteTimeBound renders a created_at lower bound in the persisted layout
-// so a text comparison keeps the ordering of the timestamps themselves.
-func formatSQLiteTimeBound(t time.Time) string {
-	return t.UTC().Format(sqliteTimeBoundLayout)
+// Imports retain their original timestamp layout. Compare instants in SQL
+// before counting or paging. SQLite's datetime and julianday lose precision,
+// and a single UnixNano value cannot cover the full historical date range.
+func init() {
+	if err := sqlite.RegisterDeterministicScalarFunction("engram_created_since", 3,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			raw, _ := args[0].(string)
+			seconds, _ := args[1].(int64)
+			nanos, _ := args[2].(int64)
+			created, err := parseObservationTime(raw)
+			if err != nil || created.Before(time.Unix(seconds, nanos)) {
+				return int64(0), nil
+			}
+			return int64(1), nil
+		}); err != nil {
+		panic(err)
+	}
 }
 
 // buildRelationsQuery constructs the SQL for ListRelations and CountRelations.
@@ -1294,8 +1301,8 @@ func buildRelationsQuery(opts ListRelationsOptions, countOnly bool) (string, []a
 		args = append(args, opts.Status)
 	}
 	if !opts.SinceTime.IsZero() {
-		query += ` AND r.created_at >= ?`
-		args = append(args, formatSQLiteTimeBound(opts.SinceTime))
+		query += ` AND engram_created_since(r.created_at, ?, ?)`
+		args = append(args, opts.SinceTime.Unix(), opts.SinceTime.Nanosecond())
 	}
 	if opts.ExcludeNotConflict {
 		query += ` AND r.relation != 'not_conflict'`
@@ -1473,8 +1480,8 @@ func (s *Store) scanProject(opts ScanOptions, allProjects bool) (ScanResult, err
 		obsArgs = append(obsArgs, opts.Project)
 	}
 	if !opts.Since.IsZero() {
-		obsQuery += ` AND created_at >= ?`
-		obsArgs = append(obsArgs, formatSQLiteTimeBound(opts.Since))
+		obsQuery += ` AND engram_created_since(created_at, ?, ?)`
+		obsArgs = append(obsArgs, opts.Since.Unix(), opts.Since.Nanosecond())
 	}
 	obsQuery += ` AND id > ? ORDER BY id LIMIT ?`
 	obsArgs = append(obsArgs, opts.Cursor, limit+1)
