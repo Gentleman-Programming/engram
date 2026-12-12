@@ -55,8 +55,14 @@ func ProbeCompatibility(dir string) (Compatibility, error) {
 		return fail()
 	}
 	hasDB := false
+	// The credential vault's own directory, which can exist before the first
+	// memory is written, does not make a data directory invalid.
+	others := 0
 	for _, e := range entries {
 		name := e.Name()
+		if name != "vault" || !e.IsDir() {
+			others++
+		}
 		if strings.HasSuffix(name, "-wal") || strings.HasSuffix(name, "-shm") || strings.HasSuffix(name, "-journal") || (strings.HasSuffix(name, ".db") && name != "engram.db") {
 			return fail()
 		}
@@ -65,7 +71,7 @@ func ProbeCompatibility(dir string) (Compatibility, error) {
 		}
 	}
 	if !hasDB {
-		if len(entries) != 0 {
+		if others != 0 {
 			return fail()
 		}
 		r.Status = "fresh"
