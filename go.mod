@@ -1,6 +1,6 @@
 module github.com/Gentleman-Programming/engram/v3
 
-go 1.26.11
+go 1.26.12
 
 tool github.com/a-h/templ/cmd/templ
 
