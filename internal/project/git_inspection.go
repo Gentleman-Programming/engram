@@ -29,7 +29,7 @@ func inspectGitCheckoutRoot(parent context.Context, dir string) *gitInspection {
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
-	out, err := command.NewContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute",
+	out, err := command.NewContext(ctx, "git", "-C", dir, "rev-parse",
 		"--git-common-dir", "--show-toplevel", "--git-dir").Output()
 	if err != nil {
 		return nil
@@ -41,10 +41,11 @@ func inspectGitCheckoutRoot(parent context.Context, dir string) *gitInspection {
 		return nil
 	}
 	for i, path := range paths {
-		paths[i] = filepath.Clean(strings.TrimSpace(path))
-		if !filepath.IsAbs(paths[i]) {
+		path = strings.TrimSpace(path)
+		if path == "" {
 			return nil
 		}
+		paths[i] = absoluteGitPath(dir, path)
 	}
 	return &gitInspection{commonDir: paths[0], worktreeDir: paths[1], gitDir: paths[2]}
 }
