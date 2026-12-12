@@ -294,7 +294,9 @@ func TestDashboardReadModelCanceledReaderLeavesSharedBuildRunning(t *testing.T) 
 	}
 }
 
-func TestDashboardReadModelTimedOutBuildCanBeRetried(t *testing.T) {
+// A runaway build is aborted at the build deadline, its error is not cached,
+// and the next reader starts a fresh build.
+func TestDashboardReadModelRunawayBuildCanBeRetried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		model := dashboardPrincipalReadModel()
@@ -308,68 +310,100 @@ func TestDashboardReadModelTimedOutBuildCanBeRetried(t *testing.T) {
 
 		start := time.Now()
 		if _, err := cs.ListProjects(""); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("first read error = %v, want build deadline", err)
+			t.Fatalf("first read error = %v, want its wait deadline", err)
 		}
-		if elapsed := time.Since(start); elapsed != dashboardReadModelBuildTimeout {
-			t.Fatalf("shared build waited %s, want %s", elapsed, dashboardReadModelBuildTimeout)
+		if elapsed := time.Since(start); elapsed != dashboardReadModelWaitTimeout {
+			t.Fatalf("reader waited %s, want %s", elapsed, dashboardReadModelWaitTimeout)
 		}
+		time.Sleep(dashboardReadModelBuildTimeout - dashboardReadModelWaitTimeout)
 		synctest.Wait()
 		for range 2 {
 			rows, err := cs.ListProjects("")
 			characterizationEqual(t, rows, model.projects, err)
 		}
 		if got := calls.Load(); got != 2 {
-			t.Fatalf("loader ran %d times, want one failed load and one successful rebuild", got)
+			t.Fatalf("loader ran %d times, want one aborted load and one successful rebuild", got)
 		}
 	})
 }
 
-// A rebuild that crosses the build deadline must neither leave the dashboard
-// unavailable nor restart the full build on every request: readers are served
-// the last successfully published model until the next invalidation.
-func TestDashboardReadModelTimedOutRebuildServesRetainedModel(t *testing.T) {
+// A build slower than a reader's wait keeps running: the reader that gives up
+// gets its own deadline error, and a later reader joins the same build.
+func TestDashboardReadModelSlowBuildOutlivesReaderDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		model := dashboardPrincipalReadModel()
 		var calls atomic.Int32
-		var slow atomic.Bool
+		release := make(chan struct{})
+		model := dashboardPrincipalReadModel()
 		cs := &CloudStore{dashboardReadModelLoad: func(ctx context.Context) (dashboardReadModel, error) {
 			calls.Add(1)
-			if slow.Load() {
-				<-ctx.Done()
+			select {
+			case <-release:
+				return model, nil
+			case <-ctx.Done():
 				return dashboardReadModel{}, ctx.Err()
 			}
-			return model, nil
 		}}
+
+		if _, err := cs.ListProjects(""); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first read error = %v, want its wait deadline", err)
+		}
+		late := make(chan characterizationResult, 1)
+		go characterizationRead(cs, late)
+		synctest.Wait()
+		close(release)
+		result := <-late
+		characterizationEqual(t, result.rows, model.projects, result.err)
 
 		rows, err := cs.ListProjects("")
 		characterizationEqual(t, rows, model.projects, err)
-
-		slow.Store(true)
-		cs.invalidateDashboardReadModel()
-		if _, err := cs.ListProjects(""); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("timed-out rebuild error = %v, want build deadline", err)
-		}
-		synctest.Wait()
-
-		for range 2 {
-			rows, err := cs.ListProjects("")
-			characterizationEqual(t, rows, model.projects, err)
-		}
-		if got := calls.Load(); got != 2 {
-			t.Fatalf("loader ran %d times, want one warm build and one timed-out rebuild", got)
-		}
-
-		slow.Store(false)
-		cs.invalidateDashboardReadModel()
-		rows, err = cs.ListProjects("")
-		characterizationEqual(t, rows, model.projects, err)
-		if got := calls.Load(); got != 3 {
-			t.Fatalf("loader ran %d times, want a rebuild after the next change", got)
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("loader ran %d times, want one build shared across the reader deadline", got)
 		}
 	})
 }
 
-func TestDashboardReadModelLateSuccessAfterDeadlineIsNotCached(t *testing.T) {
+// A slow build that completes after an invalidation is never published, even
+// though it outlived the reader that started it.
+func TestDashboardReadModelInvalidationDuringSlowBuildIsNotPublished(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := dashboardPrincipalReadModel()
+		next := dashboardPrincipalReadModel()
+		next.projects[0].Chunks = 9
+		var calls atomic.Int32
+		var completed atomic.Bool
+		release := make(chan struct{})
+		cs := &CloudStore{dashboardReadModelLoad: func(ctx context.Context) (dashboardReadModel, error) {
+			if calls.Add(1) > 1 {
+				return next, nil
+			}
+			select {
+			case <-release:
+				completed.Store(true)
+				return old, nil
+			case <-ctx.Done():
+				return dashboardReadModel{}, ctx.Err()
+			}
+		}}
+
+		if _, err := cs.ListProjects(""); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first read error = %v, want its wait deadline", err)
+		}
+		cs.invalidateDashboardReadModel()
+		close(release)
+		synctest.Wait()
+		if !completed.Load() {
+			t.Fatal("slow build was canceled instead of running to completion")
+		}
+
+		rows, err := cs.ListProjects("")
+		characterizationEqual(t, rows, next.projects, err)
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("loader ran %d times, want a rebuild after the invalidation", got)
+		}
+	})
+}
+
+func TestDashboardReadModelLateSuccessAfterBuildDeadlineIsNotCached(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		release := make(chan struct{})
@@ -389,18 +423,19 @@ func TestDashboardReadModelLateSuccessAfterDeadlineIsNotCached(t *testing.T) {
 		select {
 		case err := <-read:
 			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("stalled read error = %v, want build deadline", err)
+				t.Errorf("stalled read error = %v, want its wait deadline", err)
 			}
-		case <-time.After(dashboardReadModelBuildTimeout + time.Second):
-			t.Error("deadline did not release reader while the loader was stalled")
+		case <-time.After(dashboardReadModelWaitTimeout + time.Second):
+			t.Error("wait deadline did not release reader while the loader was stalled")
 		}
+		time.Sleep(dashboardReadModelBuildTimeout)
 		close(release)
 		synctest.Wait()
 
 		rows, err := cs.ListProjects("")
 		characterizationEqual(t, rows, model.projects, err)
 		if got := calls.Load(); got != 2 {
-			t.Fatalf("loader ran %d times, want rebuild after a late success", got)
+			t.Fatalf("loader ran %d times, want rebuild after a success past the build deadline", got)
 		}
 	})
 }

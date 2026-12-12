@@ -33,9 +33,6 @@ type CloudStore struct {
 	// publishes its result when the generation it started under is current.
 	dashboardReadModelGen   uint64
 	dashboardReadModelBuild *dashboardReadModelBuild
-	// dashboardReadModelStale keeps the last published model servable while the
-	// current generation's rebuild cannot finish within the build deadline.
-	dashboardReadModelStale *dashboardReadModelStale
 }
 
 var ErrChunkNotFound = errors.New("cloudstore: chunk not found")

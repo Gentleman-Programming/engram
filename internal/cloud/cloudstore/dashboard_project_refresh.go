@@ -9,10 +9,7 @@ import (
 )
 
 // Invalidation retains only an immutable, permission-neutral baseline. Readers
-// still wait for fresh content, with one bounded exception: a rebuild that
-// crosses dashboardReadModelBuildTimeout serves the last published model rather
-// than leaving the dashboard unavailable, so content from before this
-// invalidation can be served stale until a rebuild succeeds.
+// still wait for fresh content; no deleted or replaced content is served stale.
 func (cs *CloudStore) invalidateDashboardProjects(projects ...string) {
 	if cs == nil {
 		return
