@@ -373,9 +373,66 @@ function summarize(events, raw, outcome = 'success') {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-function adapters(text) {
+test('native adapter matrix keeps independent macOS and Windows checks', () => {
+  const body = job(source, 'native-adapter-tests');
+  assert.ok(body, 'one native adapter matrix job');
+  assert.equal(job(source, 'macos-adapter-tests'), '');
+  assert.equal(job(source, 'windows-adapter-tests'), '');
+  assert.equal(body.slice(0, body.indexOf('    permissions:')), [
+    '  native-adapter-tests:',
+    '    name: ${{ matrix.name }}',
+    '    runs-on: ${{ matrix.runner }}',
+    '    timeout-minutes: ${{ matrix.timeout }}',
+    '    strategy:',
+    '      fail-fast: false',
+    '      matrix:',
+    '        include:',
+    '          - platform: macos',
+    '            name: Native macOS ARM64 Adapter Tests',
+    '            runner: macos-15',
+    '            timeout: 15',
+    '          - platform: windows',
+    '            name: Native Windows x64 Adapter Tests',
+    '            runner: windows-2022',
+    '            timeout: 20',
+    '',
+  ].join('\n'));
+});
+
+// Project only the fixed include rows and fixed per-platform guards in this job.
+// The existing runtime probes below still execute the real inline commands.
+function nativeAdapterBody(text, platform) {
+  const body = job(text, 'native-adapter-tests');
+  const row = body.match(new RegExp(`^          - platform: ${platform}\\n            name: (.+)\\n            runner: (.+)\\n            timeout: (\\d+)$`, 'm'));
+  assert.ok(row, `included ${platform} runner`);
+  const [, name, runner, timeout] = row;
+  const steps = body.match(/^      - name: .+\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/gm) ?? [];
+  const projected = steps.flatMap(step => {
+    const name = step.match(/^      - name: (.+)$/m)[1];
+    const guard = step.match(/^        if: (.+)\n/m)?.[1];
+    if (name === 'Checkout') {
+      assert.equal(guard, undefined, `${name} runs on both runners`);
+      return [step];
+    }
+    const summary = name === 'Summarize adapter execution';
+    const expected = lane => summary ? `\${{ !cancelled() && matrix.platform == '${lane}' }}` : `matrix.platform == '${lane}'`;
+    assert.ok(['macos', 'windows'].some(lane => guard === expected(lane)), `${name} must use the declared platform guard`);
+    if (guard !== expected(platform)) return [];
+    if (platform === 'windows' && /^        run:/m.test(step)) assert.match(step, /^        shell: pwsh$/m);
+    return [step.replace(/^        if: .+\n/m, summary ? '        if: ${{ !cancelled() }}\n' : '')
+      .replaceAll(`id: pi-${platform}\n`, 'id: pi\n').replaceAll(`id: opencode-${platform}\n`, 'id: opencode\n')
+      .replaceAll(`steps.pi-${platform}.outcome`, 'steps.pi.outcome').replaceAll(`steps.opencode-${platform}.outcome`, 'steps.opencode.outcome')];
+  });
+  assert.deepEqual(projected.map(step => step.match(/^      - name: (.+)$/m)[1]), [
+    'Checkout', 'Set up Go', 'Set up Node.js', platform === 'macos' ? 'Verify adapter prerequisites and isolate state' : 'Verify native prerequisites and isolate profile',
+    'Install locked Pi test dependency', 'Prepare repository Go dependencies', 'Build existing Pi fixture', 'Run Pi adapters', 'Run OpenCode adapters', 'Summarize adapter execution',
+  ]);
+  const settings = body.slice(body.indexOf('    permissions:'), body.indexOf('    steps:') + '    steps:\n'.length);
+  return `    name: ${name}\n    runs-on: ${runner}\n    timeout-minutes: ${timeout}\n${settings}${projected.join('')}`;
+}
+
+function adapters(body) {
   const piScript = JSON.parse(readFileSync(new URL('../../plugin/pi/package.json', import.meta.url), 'utf8')).scripts.test;
-  const body = job(text, 'macos-adapter-tests');
   assert.ok(body, 'independent native adapter job');
   for (const value of ['runs-on: macos-15', 'timeout-minutes: 15', 'GOTOOLCHAIN: local',
     'go-version-file: go.mod', 'node-version: "24"', 'ref: ${{ github.sha }}', 'persist-credentials: false',
@@ -405,9 +462,9 @@ function adapters(text) {
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
 
-test('native adapters retain source commands, native prerequisites, isolation and budgets', () => adapters(source));
+test('native adapters retain source commands, native prerequisites, isolation and budgets', () => adapters(nativeAdapterBody(source, 'macos')));
 test('native adapter contract rejects weakened placement, prerequisites and exits', () => {
-  const original = job(source, 'macos-adapter-tests');
+  const original = nativeAdapterBody(source, 'macos');
   for (const before of ['runs-on: macos-15', 'timeout-minutes: 15', 'timeout-minutes: 2', 'timeout-minutes: 5',
     'go-version-file: go.mod', 'node-version: "24"', 'persist-credentials: false', 'set -euo pipefail',
     'Darwin arm64', 'go1.26.12', 'darwin/arm64', 'state=$(cd "$state" && pwd -P)',
@@ -417,10 +474,10 @@ test('native adapter contract rejects weakened placement, prerequisites and exit
     'export ENGRAM_PI_TEST_PATH_BINARY="$RUNNER_TEMP/pi-test-path"',
     '--test-concurrency=1', 'plugin/opencode/engram.v2.real-server.test.mjs', 'if: ${{ !cancelled() }}']) {
     assert.ok(original.includes(before), before);
-    assert.throws(() => adapters(source.replace(original, () => original.replace(before, '__REMOVED__'))), undefined, before);
+    assert.throws(() => adapters(original.replace(before, '__REMOVED__')), undefined, before);
   }
   for (const inserted of ['continue-on-error: true', 'needs: plugin-tests', 'permissions:\n      contents: write']) {
-    assert.throws(() => adapters(source.replace(original, () => original.replace('    steps:', () => '    ' + inserted + '\n    steps:'))));
+    assert.throws(() => adapters(original.replace('    steps:', () => '    ' + inserted + '\n    steps:')));
   }
 });
 
@@ -429,7 +486,7 @@ for (const platform of ['macos', 'windows']) for (const suite of ['Pi', 'OpenCod
   test(`native ${platform} ${suite} reporter stays out of child fixtures and preserves failures`, {
     skip: platform === 'windows' && process.platform !== 'win32' && 'requires native Windows PowerShell',
   }, () => {
-    const script = job(source, `${platform}-adapter-tests`).match(new RegExp(
+    const script = nativeAdapterBody(source, platform).match(new RegExp(
       `      - name: Run ${suite} adapters\\n[\\s\\S]*?        run: \\|\\n([\\s\\S]*?)(?=      - name:)`))[1].replace(/^          /gm, '');
     const dir = mkdtempSync(join(tmpdir(), 'adapter-reporter-'));
     try {
@@ -463,8 +520,7 @@ for (const platform of ['macos', 'windows']) for (const suite of ['Pi', 'OpenCod
 }
 
 
-function windowsAdapters(text) {
-  const body = job(text, 'windows-adapter-tests');
+function windowsAdapters(body) {
   for (const value of ['name: Native Windows x64 Adapter Tests', 'runs-on: windows-2022',
     'timeout-minutes: 20', 'shell: pwsh', 'GOTOOLCHAIN: local', 'go-version-file: go.mod',
     'node-version: "24"', 'architecture: x64', 'ref: ${{ github.sha }}', 'persist-credentials: false',
@@ -487,9 +543,9 @@ function windowsAdapters(text) {
   assert.doesNotMatch(body, /continue-on-error|needs:|services:|: write|secrets\.|bash| -skip| -short|NODE_OPTIONS=|npm install/);
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
-test('Windows adapter lane preserves native tools, profile isolation, selection and ceilings', () => windowsAdapters(source));
+test('Windows adapter lane preserves native tools, profile isolation, selection and ceilings', () => windowsAdapters(nativeAdapterBody(source, 'windows')));
 test('Windows adapter lane rejects prerequisite, budget and failure masking regressions', () => {
-  const original = job(source, 'windows-adapter-tests');
+  const original = nativeAdapterBody(source, 'windows');
   for (const before of ['runs-on: windows-2022', 'timeout-minutes: 20', 'timeout-minutes: 2',
     'timeout-minutes: 5', 'shell: pwsh', 'windows/amd64', 'go1.26.12', 'X64',
     'go-version-file: go.mod', 'node-version: "24"', 'USERPROFILE', 'APPDATA', 'GOCACHE',
@@ -499,14 +555,14 @@ test('Windows adapter lane rejects prerequisite, budget and failure masking regr
     '$env:ENGRAM_PI_TEST_PATH_BINARY',
     'plugin/opencode/engram.v2.real-server.test.mjs', 'if: ${{ !cancelled() }}']) {
     assert.ok(original.includes(before), before);
-    assert.throws(() => windowsAdapters(source.replace(original, original.replaceAll(before, '__REMOVED__'))), undefined, before);
+    assert.throws(() => windowsAdapters(original.replaceAll(before, '__REMOVED__')), undefined, before);
   }
-  assert.throws(() => windowsAdapters(source.replace(original, original.replace('    steps:', '    continue-on-error: true\n    steps:'))));
+  assert.throws(() => windowsAdapters(original.replace('    steps:', '    continue-on-error: true\n    steps:')));
 });
 test('Windows profile isolation preserves caches and creates only private directories', {
   skip: process.platform !== 'win32' && 'requires native Windows PowerShell',
 }, () => {
-  const block = job(source, 'windows-adapter-tests').match(/name: Verify native prerequisites and isolate profile\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1];
+  const block = nativeAdapterBody(source, 'windows').match(/name: Verify native prerequisites and isolate profile\n        shell: pwsh\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1];
   const normalized = block.replace(/^          /gm, '');
   const script = normalized.slice(normalized.indexOf('$state ='));
   const dir = mkdtempSync(join(tmpdir(), 'adapter profile café '));
@@ -528,7 +584,7 @@ test('Windows profile isolation preserves caches and creates only private direct
 test('Windows preflight rejects cross-target Go before creating profile state', {
   skip: process.platform !== 'win32' && 'requires native Windows PowerShell',
 }, () => {
-  const block = job(source, 'windows-adapter-tests').match(/name: Verify native prerequisites and isolate profile\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1].replace(/^          /gm, '');
+  const block = nativeAdapterBody(source, 'windows').match(/name: Verify native prerequisites and isolate profile\n        shell: pwsh\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1].replace(/^          /gm, '');
   const dir = mkdtempSync(join(tmpdir(), 'adapter-preflight-'));
   try {
     for (const arch of ['amd64', 'arm64']) {
@@ -586,7 +642,7 @@ function tap(names, skipped = []) {
     + `1..${all.length}\n# tests ${all.length}\n# suites 0\n# pass ${names.length}\n# fail 0\n# cancelled 0\n# skipped ${skipped.length}\n# todo 0\n# duration_ms 1\n`;
 }
 function adapterSummary(pi = tap(piRequired, [[host, hostReason]]), oc = tap(ocRequired), outcome = 'success', platform = 'macos') {
-  assert.ok(job(source, `${platform}-adapter-tests`).includes(`node .github/scripts/adapter-ci-evidence.mjs ${platform}`));
+  assert.ok(nativeAdapterBody(source, platform).includes(`node .github/scripts/adapter-ci-evidence.mjs ${platform}`));
   const dir = mkdtempSync(join(tmpdir(), 'adapter-summary-'));
   try {
     if (pi !== null) writeFileSync(join(dir, 'pi.tap'), pi);
