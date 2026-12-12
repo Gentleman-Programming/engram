@@ -5,14 +5,41 @@ import (
 	"time"
 )
 
-// TestScanProject_SinceIncludesSameUTCDayObservations guards #2501: a --since
-// instant on the current UTC day must not exclude observations created after
-// that instant. The bound is compared as text against created_at, so it has to
-// use the stored layout ("2006-01-02 15:04:05"), not RFC3339 ("...T...Z").
-func TestScanProject_SinceIncludesSameUTCDayObservations(t *testing.T) {
-	s, _, _ := setupScanStore(t)
+// Keep both one-hour bounds on the fixture's UTC day even when tests run
+// around midnight. Crossing a date boundary would hide the bug in #2501.
+func setupSinceScan(t *testing.T) (*Store, time.Time) {
+	t.Helper()
+	s, first, second := setupScanStore(t)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	result, err := s.db.Exec(`UPDATE observations SET created_at = ? WHERE sync_id IN (?, ?)`, at.Format(time.DateTime), first, second)
+	if err != nil {
+		t.Fatalf("pin observation timestamps: %v", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 2 {
+		t.Fatalf("expected two pinned observations, got %d (err=%v)", n, err)
+	}
+	return s, at
+}
 
-	since := time.Now().UTC().Add(-1 * time.Hour)
+func setupSinceRelation(t *testing.T) (*Store, time.Time) {
+	t.Helper()
+	s, alphaSync1, alphaSync2, _ := setupTwoProjectStore(t)
+	relationSyncID := insertRelationWithStatus(t, s, alphaSync1, alphaSync2, "pending")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	result, err := s.db.Exec(`UPDATE memory_relations SET created_at = ? WHERE sync_id = ?`, at.Format(time.DateTime), relationSyncID)
+	if err != nil {
+		t.Fatalf("pin relation timestamp: %v", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("expected one pinned relation, got %d (err=%v)", n, err)
+	}
+	return s, at
+}
+
+func TestScanProject_SinceIncludesSameUTCDayObservations(t *testing.T) {
+	s, at := setupSinceScan(t)
+
+	since := at.Add(-time.Hour)
 	result, err := s.ScanProject(ScanOptions{
 		Project:   "scan-proj",
 		Since:     since,
@@ -31,11 +58,11 @@ func TestScanProject_SinceIncludesSameUTCDayObservations(t *testing.T) {
 // TestScanProject_SinceExcludesEarlierObservations guards the other side of
 // #2501: the same bound must still exclude rows created before it.
 func TestScanProject_SinceExcludesEarlierObservations(t *testing.T) {
-	s, _, _ := setupScanStore(t)
+	s, at := setupSinceScan(t)
 
 	result, err := s.ScanProject(ScanOptions{
 		Project:   "scan-proj",
-		Since:     time.Now().UTC().Add(1 * time.Hour),
+		Since:     at.Add(time.Hour),
 		Apply:     false,
 		MaxInsert: 100,
 	})
@@ -50,12 +77,12 @@ func TestScanProject_SinceExcludesEarlierObservations(t *testing.T) {
 // TestListRelations_SinceTimeIncludesSameUTCDayRelations covers the second
 // SinceTime comparison named in #2501 (buildRelationsQuery).
 func TestListRelations_SinceTimeIncludesSameUTCDayRelations(t *testing.T) {
-	s, alphaSync1, alphaSync2, _ := setupTwoProjectStore(t)
-	insertRelationWithStatus(t, s, alphaSync1, alphaSync2, "pending")
+	s, at := setupSinceRelation(t)
+	since := at.Add(-time.Hour)
 
 	items, err := s.ListRelations(ListRelationsOptions{
 		Project:   "alpha",
-		SinceTime: time.Now().UTC().Add(-1 * time.Hour),
+		SinceTime: since,
 		Limit:     50,
 	})
 	if err != nil {
@@ -67,7 +94,7 @@ func TestListRelations_SinceTimeIncludesSameUTCDayRelations(t *testing.T) {
 
 	total, err := s.CountRelations(ListRelationsOptions{
 		Project:   "alpha",
-		SinceTime: time.Now().UTC().Add(-1 * time.Hour),
+		SinceTime: since,
 	})
 	if err != nil {
 		t.Fatalf("CountRelations with same-UTC-day SinceTime: %v", err)
@@ -80,12 +107,11 @@ func TestListRelations_SinceTimeIncludesSameUTCDayRelations(t *testing.T) {
 // TestListRelations_SinceTimeExcludesEarlierRelations guards the exclusion side
 // for the relation listing bound.
 func TestListRelations_SinceTimeExcludesEarlierRelations(t *testing.T) {
-	s, alphaSync1, alphaSync2, _ := setupTwoProjectStore(t)
-	insertRelationWithStatus(t, s, alphaSync1, alphaSync2, "pending")
+	s, at := setupSinceRelation(t)
 
 	items, err := s.ListRelations(ListRelationsOptions{
 		Project:   "alpha",
-		SinceTime: time.Now().UTC().Add(1 * time.Hour),
+		SinceTime: at.Add(time.Hour),
 		Limit:     50,
 	})
 	if err != nil {
@@ -100,19 +126,16 @@ func TestListRelations_SinceTimeExcludesEarlierRelations(t *testing.T) {
 // layout against the datetime('now') column default: a relation stored as a
 // whole second must satisfy `created_at >= bound` for that same second.
 func TestListRelations_SinceTimeIncludesRowStoredWithoutFraction(t *testing.T) {
-	s, alphaSync1, alphaSync2, _ := setupTwoProjectStore(t)
-	insertRelationWithStatus(t, s, alphaSync1, alphaSync2, "pending")
-	if _, err := s.db.Exec(`UPDATE memory_relations SET created_at = '2026-01-02 03:04:05'`); err != nil {
-		t.Fatalf("pin created_at: %v", err)
-	}
+	s, at := setupSinceRelation(t)
 
 	for _, tc := range []struct {
 		name  string
 		since time.Time
 		want  int
 	}{
-		{name: "same second", since: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), want: 1},
-		{name: "next second", since: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC), want: 0},
+		{name: "same second", since: at, want: 1},
+		{name: "one nanosecond later", since: at.Add(time.Nanosecond), want: 0},
+		{name: "next second", since: at.Add(time.Second), want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items, err := s.ListRelations(ListRelationsOptions{Project: "alpha", SinceTime: tc.since, Limit: 50})
