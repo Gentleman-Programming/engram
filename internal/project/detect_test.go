@@ -288,6 +288,143 @@ func TestDetectProjectFull_GitRootNoRemote(t *testing.T) {
 	}
 }
 
+// TestDetectProjectFull_GitWithoutPathFormat proves detection does not depend
+// on rev-parse --path-format, which Git introduced in 2.31. Older Git either
+// rejects the option or echoes it with exit status 0; both must still resolve
+// the repository, including linked worktrees and symlinked repository paths.
+func TestDetectProjectFull_GitWithoutPathFormat(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell Git stub")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	bin := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"for arg do\n" +
+		"  shift\n" +
+		"  if [ \"$arg\" = \"--path-format=absolute\" ]; then\n" +
+		"    if [ \"$GIT_STUB_MODE\" = reject ]; then\n" +
+		"      printf '%s\\n' \"error: unknown option path-format=absolute\" >&2\n" +
+		"      exit 129\n" +
+		"    fi\n" +
+		"    printf '%s\\n' \"$arg\"\n" +
+		"    continue\n" +
+		"  fi\n" +
+		"  set -- \"$@\" \"$arg\"\n" +
+		"done\n" +
+		"exec \"$REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", realGit)
+
+	for _, mode := range []string{"reject", "echo"} {
+		t.Run(mode, func(t *testing.T) {
+			parent := t.TempDir()
+			repo := filepath.Join(parent, "canonical-repo")
+			worktree := filepath.Join(parent, "feature-worktree")
+			link := filepath.Join(parent, "linked-repo")
+			if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			initGit(t, repo)
+			commitEmptyGit(t, repo)
+			addGitWorktree(t, repo, worktree, "feature-"+mode)
+			if err := os.Symlink(repo, link); err != nil {
+				t.Skipf("symlink fixture unavailable: %v", err)
+			}
+
+			t.Setenv("GIT_STUB_MODE", mode)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			wantRoot := canonicalizePath(repo)
+			for _, dir := range []string{repo, filepath.Join(repo, "sub"), worktree, link, filepath.Join(link, "sub")} {
+				res := DetectProjectFull(dir)
+				if res.Error != nil || res.Source != SourceGitRoot || res.Project != "canonical-repo" || res.Path != wantRoot {
+					t.Fatalf("DetectProjectFull(%q) = %+v; want git_root canonical-repo at %q", dir, res, wantRoot)
+				}
+				if _, err := InspectLocalProject(context.Background(), dir); err != nil {
+					t.Fatalf("InspectLocalProject(%q) error = %v", dir, err)
+				}
+			}
+			if _, err := readRepositoryBinding(filepath.Join(wantRoot, ".git")); err != nil {
+				t.Fatalf("binding in the primary Git directory: %v", err)
+			}
+		})
+	}
+}
+
+// TestGitRevParsePathMatchesAbsolutePathFormat pins the resolved paths to the
+// shape rev-parse --path-format=absolute reports on Git that supports it, so
+// persisted bindings and history lookups keep the same keys.
+func TestGitRevParsePathMatchesAbsolutePathFormat(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	worktree := filepath.Join(parent, "worktree")
+	bare := filepath.Join(parent, "bare.git")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGit(t, repo)
+	commitEmptyGit(t, repo)
+	addGitWorktree(t, repo, worktree, "feature")
+	if err := os.MkdirAll(filepath.Join(worktree, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v\n%s", err, out)
+	}
+	dirs := []string{repo, filepath.Join(repo, "sub"), worktree, filepath.Join(worktree, "nested"), bare}
+	if runtime.GOOS != "windows" {
+		repoLink := filepath.Join(parent, "repo-link")
+		worktreeLink := filepath.Join(parent, "worktree-link")
+		if err := os.Symlink(repo, repoLink); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(worktree, worktreeLink); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, repoLink, filepath.Join(repoLink, "sub"), worktreeLink, filepath.Join(worktreeLink, "nested"))
+	}
+
+	absolute := func(dir, argument string) string {
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", argument).Output()
+		if err != nil {
+			return ""
+		}
+		path := strings.TrimSuffix(string(out), "\n")
+		if strings.Contains(path, "\n") || !filepath.IsAbs(filepath.FromSlash(path)) {
+			t.Skipf("git does not support --path-format=absolute: %q", out)
+		}
+		return filepath.Clean(path)
+	}
+	for _, dir := range dirs {
+		for _, argument := range []string{"--git-common-dir", "--show-toplevel", "--git-dir"} {
+			want := absolute(dir, argument)
+			if got := gitRevParsePath(context.Background(), dir, argument); got != want {
+				t.Errorf("gitRevParsePath(%q, %s) = %q; want %q", dir, argument, got, want)
+			}
+		}
+		if inspection := inspectGitCheckoutRoot(context.Background(), dir); inspection != nil {
+			want := gitInspection{
+				commonDir:   absolute(dir, "--git-common-dir"),
+				worktreeDir: absolute(dir, "--show-toplevel"),
+				gitDir:      absolute(dir, "--git-dir"),
+			}
+			if *inspection != want {
+				t.Errorf("inspectGitCheckoutRoot(%q) = %+v; want %+v", dir, *inspection, want)
+			}
+		}
+	}
+
+	t.Chdir(filepath.Join(repo, "sub"))
+	if got, want := gitRevParsePath(context.Background(), ".", "--git-common-dir"), absolute(".", "--git-common-dir"); got != want {
+		t.Errorf("gitRevParsePath(\".\", --git-common-dir) = %q; want %q", got, want)
+	}
+}
+
 func TestDetectProjectFull_NonGitDir(t *testing.T) {
 	dir := t.TempDir()
 	// Not a git repo — should fall back to basename of dir
