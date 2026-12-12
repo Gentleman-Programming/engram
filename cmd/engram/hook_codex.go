@@ -506,7 +506,17 @@ func codexNudgeAllowed(path string, now time.Time) bool {
 	}
 	return os.WriteFile(path, []byte(strconv.FormatInt(now.Unix(), 10)), 0o600) == nil
 }
+
+// A Codex UserPromptSubmit reply reaches the model only through
+// hookSpecificOutput.additionalContext - the field the Claude Code plugin has
+// used since #653. A top-level systemMessage renders to the terminal as a
+// user-facing warning and never reaches the model (issue #2526).
 func codexMessage(message string) []byte {
-	output, _ := json.Marshal(map[string]string{"systemMessage": message})
+	output, _ := json.Marshal(map[string]map[string]string{
+		"hookSpecificOutput": {
+			"hookEventName":     "UserPromptSubmit",
+			"additionalContext": message,
+		},
+	})
 	return output
 }

@@ -515,6 +515,24 @@ func TestPrintUsage(t *testing.T) {
 	}
 }
 
+func TestHelpDocumentsUpdateCheckOptOut(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() { printUsage() })
+	if stderr != "" {
+		t.Fatalf("unexpected stderr: %q", stderr)
+	}
+	environment := stdout[strings.Index(stdout, "Environment:"):]
+	for _, want := range []string{
+		"ENGRAM_NO_UPDATE_CHECK",
+		"Set to 1 to disable GitHub release update checks for every caller",
+		"including the TUI",
+		"true, yes, and on are also accepted",
+	} {
+		if !strings.Contains(environment, want) {
+			t.Errorf("help missing %q in the Environment block", want)
+		}
+	}
+}
+
 func TestPrintPostInstall(t *testing.T) {
 	const (
 		mcpConfiguredMessage = "Configuration written: the OpenCode plugin and Engram MCP registration."

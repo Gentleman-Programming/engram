@@ -307,6 +307,8 @@ The original #1293 audit found 23 open PRs needing migration; that is a historic
 
 **Every PR, including existing PRs, must comply before merge.** There is no date cutoff or silent grandfathering; automatic assignment is limited to the eligible event-driven convenience above, not backlog migration. Re-run native PR validation after issue approval/assignment changes before merging; an old green check is not current readiness evidence.
 
+When verifying merge-queue changes, record the merge-group SHA and its required check results on the linked issue. Green checks on the PR head alone do not verify the queue.
+
 > **Repo admin note:** The active `main` ruleset requires exactly these six contexts: `E2E Tests`, `Unit Tests`, `Plugin Tests`, `Check Issue Has status:approved`, `Check Issue Reference`, and `Check PR Has type:* Label`.
 
 The transient-artifact workflow subscribes to opening, edits, synchronization

@@ -212,6 +212,7 @@ function buildEngramFetchForTest({
 function buildScheduleEngramSelfHealForTest({ waitUnref, isEngramRunning, maxAttempts = 6, clearStartupRetryWindow = () => {} }) {
   const body = extractFunctionBody("scheduleEngramSelfHeal", "{\n  // Track every session");
   const forgetBody = extractFunctionBody("forgetSelfHealContext", "{\n  engramSelfHealContexts.delete");
+  const labelBody = extractFunctionBody("engramStatusLabel", "{\n  return `🧠");
   const factory = new Function(
     "waitUnref",
     "isEngramRunning",
@@ -222,7 +223,11 @@ function buildScheduleEngramSelfHealForTest({ waitUnref, isEngramRunning, maxAtt
     let engramSelfHealInFlight = false;
     const engramSelfHealContexts = new Map();
     const localEngramInstanceID = "00000000000000000000000000000000";
+    const project = "healed-project";
     const getSessionId = (ctx) => ctx.sessionManager?.getSessionId();
+    function engramStatusLabel(state) {
+      ${labelBody}
+    }
     function forgetSelfHealContext(sessionId) {
       ${forgetBody}
     }
@@ -1453,17 +1458,17 @@ test("a deterministic startup failure rechecks on a fixed 5s cadence that never 
 
 test("self-heal observing the expected identity clears the startup retry window", async () => {
   let clears = 0;
-  let statusCleared = false;
+  let statusText;
   const { scheduleEngramSelfHeal } = buildScheduleEngramSelfHealForTest({
     waitUnref: () => Promise.resolve(),
     isEngramRunning: async () => true,
     clearStartupRetryWindow: () => { clears += 1; },
   });
-  scheduleEngramSelfHeal({ ui: { setStatus: () => { statusCleared = true; } } });
+  scheduleEngramSelfHeal({ ui: { setStatus: (_key, text) => { statusText = text; } } });
   await flush();
 
   assert.equal(clears, 1, "a confirmed recovery reconnects the next tool call immediately");
-  assert.equal(statusCleared, true, "the stale status label is still cleared");
+  assert.equal(statusText, "🧠 healed-project · ready", "the stale status label is replaced by the ready label");
 });
 
 test("self-heal that never observes the server does not clear the startup retry window", async () => {
@@ -2334,7 +2339,7 @@ test("a mid-session local refusal restarts once and replays a safe read", async 
   }
 });
 
-test("self-heal clears the stale engram status once the server becomes reachable again", async () => {
+test("self-heal restores the ready engram status once the server becomes reachable again", async () => {
   const statusCalls = [];
   const ctx = { ui: { setStatus: (key, text) => statusCalls.push([key, text]) } };
   const { scheduleEngramSelfHeal, isInFlight } = buildScheduleEngramSelfHealForTest({
@@ -2344,7 +2349,7 @@ test("self-heal clears the stale engram status once the server becomes reachable
   scheduleEngramSelfHeal(ctx);
   assert.equal(isInFlight(), true);
   await flush();
-  assert.deepEqual(statusCalls, [["engram", undefined]]);
+  assert.deepEqual(statusCalls, [["engram", "🧠 healed-project · ready"]]);
   assert.equal(isInFlight(), false);
 });
 
@@ -2365,7 +2370,7 @@ test("self-heal does not start a second probe while one is already in flight", a
   assert.equal(isInFlight(), false);
 });
 
-test("self-heal clears the stale status on every session that observed the outage", async () => {
+test("self-heal restores the ready status on every session that observed the outage", async () => {
   const sessionA = [];
   const sessionB = [];
   const { scheduleEngramSelfHeal } = buildScheduleEngramSelfHealForTest({
@@ -2375,8 +2380,8 @@ test("self-heal clears the stale status on every session that observed the outag
   scheduleEngramSelfHeal({ ui: { setStatus: (key, text) => sessionA.push([key, text]) } });
   scheduleEngramSelfHeal({ ui: { setStatus: (key, text) => sessionB.push([key, text]) } });
   await flush();
-  assert.deepEqual(sessionA, [["engram", undefined]]);
-  assert.deepEqual(sessionB, [["engram", undefined]], "second session must not keep a stale error label");
+  assert.deepEqual(sessionA, [["engram", "🧠 healed-project · ready"]]);
+  assert.deepEqual(sessionB, [["engram", "🧠 healed-project · ready"]], "second session must not keep a stale error label");
 });
 
 test("a session that shuts down mid-outage is dropped instead of having its dead UI touched", async () => {
@@ -2390,7 +2395,7 @@ test("a session that shuts down mid-outage is dropped instead of having its dead
   scheduleEngramSelfHeal(sessionCtx("session-gone", shutDown));
   forgetSelfHealContext("session-gone");
   await flush();
-  assert.deepEqual(alive, [["engram", undefined]]);
+  assert.deepEqual(alive, [["engram", "🧠 healed-project · ready"]]);
   assert.deepEqual(shutDown, [], "a shut-down session must not have its status touched");
 });
 

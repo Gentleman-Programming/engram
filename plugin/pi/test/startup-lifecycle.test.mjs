@@ -737,6 +737,32 @@ test("an initially healthy Engram provider publishes ready status", async () => 
   });
 });
 
+test("a successful self-heal restores the ready status instead of clearing it", { timeout: 60_000, concurrency: false }, async () => {
+  await withFixture({ readyServer: true }, async ({ hooks, tools, ctx, statusCalls }) => {
+    await hooks.get("session_start")({}, ctx);
+    assert.deepEqual(statusCalls, [["engram", "🧠 fake-project · ready"]]);
+
+    // One tool call observes an unreachable transport while the server itself stays healthy,
+    // so the health probe self-heal waits for succeeds on its first attempt.
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (new URL(url).pathname === "/health") return new Response(JSON.stringify({ instance_id: "0".repeat(32) }), { status: 200 });
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    };
+    try {
+      const result = await tools.get("mem_search").execute("self-heal", { query: "status" }, undefined, undefined, ctx);
+      assert.equal(result.isError, true, JSON.stringify(result));
+    } finally { globalThis.fetch = originalFetch; }
+    assert.deepEqual(statusCalls.at(-1), ["engram", "🧠 fake-project · error"], "the failed call publishes the error label");
+
+    const ready = () => statusCalls.at(-1)?.[1] === "🧠 fake-project · ready";
+    const deadline = Date.now() + 20_000;
+    while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(statusCalls.at(-1), ["engram", "🧠 fake-project · ready"],
+      `self-heal must restore the ready label, got ${JSON.stringify(statusCalls)}`);
+  });
+});
+
 test("an initially unavailable Engram provider publishes offline status", async () => {
   await withFixture({ exitCode: 1 }, async ({ hooks, ctx, statusCalls, dir }) => {
     await hooks.get("session_start")({}, ctx);
