@@ -1078,7 +1078,7 @@ function scheduleEngramSelfHeal(ctx: MemoryToolContext): void {
         await waitUnref(ENGRAM_SELF_HEAL_INTERVAL_MS);
         if (await isEngramRunning(localEngramInstanceID)) {
           clearStartupRetryWindow();
-          for (const pending of engramSelfHealContexts.values()) pending.ui?.setStatus?.("engram", undefined);
+          for (const pending of engramSelfHealContexts.values()) pending.ui?.setStatus?.("engram", engramStatusLabel("ready"));
           return;
         }
       }
@@ -1105,6 +1105,12 @@ function truncate(str: string, max: number): string {
 function errorStatusLabel(message: string): string {
   if (/ambiguous project/i.test(message)) return "ambiguous project";
   return "error";
+}
+
+// One label for the provider's reachable states, shared by the session-start hook and the
+// self-heal probe so a recovery publishes the same text startup would have.
+function engramStatusLabel(state: "ready" | "offline"): string {
+  return `🧠 ${project} · ${state}`;
 }
 
 function stripPrivateTags(str: string): string {
@@ -3163,7 +3169,7 @@ export default function registerEngram(pi: ExtensionAPI) {
     }
     const ready = await initOnceForHook(ctx.cwd);
     try {
-      (ctx as MemoryToolContext).ui?.setStatus?.("engram", `🧠 ${project} · ${ready ? "ready" : "offline"}`);
+      (ctx as MemoryToolContext).ui?.setStatus?.("engram", engramStatusLabel(ready ? "ready" : "offline"));
     } catch {}
   });
 
