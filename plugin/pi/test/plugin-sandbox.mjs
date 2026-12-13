@@ -8,6 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Each test process starts with the default profile. Core fixtures opt in before import.
+delete process.env.ENGRAM_PROFILE;
+
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // Everything the extension entry point pulls in at runtime. `@earendil-works/pi-coding-agent`

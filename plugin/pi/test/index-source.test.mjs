@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
+import "./plugin-sandbox.mjs";
 import { runtimeContractIdentity, runtimeContractID, RuntimeContractMismatchError } from "../runtime-contract.js";
 import { fixtureContract } from "./support/runtime-contract-fixture.mjs";
 import { EventEmitter } from "node:events";

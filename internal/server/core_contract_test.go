@@ -61,7 +61,7 @@ func TestCoreRuntimeContract(t *testing.T) {
 		t.Fatal("metadata changed store")
 	}
 	// Use the published methods and paths to perform the full workflow.
-	call := func(route RuntimeRouteDescriptor, id int64, query, body string, status int) map[string]any {
+	call := func(route RuntimeRouteDescriptor, id any, query, body string, status int) map[string]any {
 		t.Helper()
 		url := strings.ReplaceAll(route.Path, "{id}", fmt.Sprint(id)) + query
 		var result map[string]any
@@ -112,7 +112,11 @@ func TestCoreRuntimeContract(t *testing.T) {
 	if !strings.Contains(context["context"].(string), "changed") {
 		t.Fatal(context)
 	}
-	call(c.SupportingRoutes["session-end"], 0, "", "{}", 200)
+	call(c.SupportingRoutes["session-end"], "session", "", "{}", 200)
+	session, err := st.GetSession("session")
+	if err != nil || session == nil || session.EndedAt == nil {
+		t.Fatalf("session was not closed: %+v, %v", session, err)
+	}
 	srv.SetSessionOwnedToken("test-core-token")
 	send("GET", path, "", 401)
 }

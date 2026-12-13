@@ -28,7 +28,11 @@ func TestCoreProfileMatchesHTTP(t *testing.T) {
 			}
 		}
 	}
-	check(buildServerInstructions(names))
+	instructions := buildServerInstructions(names)
+	check(instructions)
+	if !strings.Contains(instructions, "If memory work fails or needs follow-up, still send the answer.") {
+		t.Fatal("core instructions omit delivery fallback")
+	}
 	for name := range contract.Operations {
 		tool := srv.GetTool(name)
 		if !names[name] || tool == nil {
@@ -46,11 +50,17 @@ func TestCoreProfileMatchesHTTP(t *testing.T) {
 }
 
 func TestCoreKeepsPendingJudgmentsAndSummaries(t *testing.T) {
+	for _, filter := range []string{"core", "core,mem_stats"} {
+		t.Run(filter, func(t *testing.T) { checkPendingJudgmentsAndSummaries(t, filter) })
+	}
+}
+
+func checkPendingJudgmentsAndSummaries(t *testing.T, filter string) {
 	st := newMCPTestStore(t)
 	if err := st.CreateSession("host", "alpha", ""); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServerWithTools(st, ResolveTools("core"))
+	srv := NewServerWithTools(st, ResolveTools(filter))
 	save := func(title, content, kind string) map[string]any {
 		t.Helper()
 		args := map[string]any{"title": title, "content": content, "type": kind, "project": "alpha", "session_id": "host"}

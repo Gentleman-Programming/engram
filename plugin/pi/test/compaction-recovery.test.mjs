@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import "./plugin-sandbox.mjs";
 import { ArchiveOutcome, buildRecoveryNotice, extractCompactedSummary, recoveryInstruction } from "../compaction-recovery.js";
 
 test("extractCompactedSummary returns undefined for unsupported event shapes", () => {

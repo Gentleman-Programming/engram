@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { runtimeContractID, runtimeContractIdentity } from '../runtime-contract.js';
 import { importPluginFromSandbox, withPluginSandbox } from './plugin-sandbox.mjs';
+import { runtimeContractID, runtimeContractIdentity } from '../runtime-contract.js';
 import { fixtureContract } from './support/runtime-contract-fixture.mjs';
 
 // Go's current checked-in projection is the only expected inventory.

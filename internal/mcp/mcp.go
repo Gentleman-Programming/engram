@@ -47,7 +47,7 @@ const (
 
 // MCPConfig holds configuration for the MCP server.
 type MCPConfig struct {
-	coreOnly bool
+	judgmentUnavailable bool
 
 	// Version is the binary version reported during the MCP handshake.
 	// An empty value defaults to "dev" for callers without build metadata.
@@ -388,7 +388,7 @@ func buildServerInstructions(allowlist map[string]bool) string {
 	b.WriteString("Engram provides persistent memory that survives across sessions and compactions.\n\n")
 
 	if maps.Equal(allowlist, ProfileCore) {
-		return b.String() + "Engram core: use mem_context for relevant recall, mem_search for a specific topic, mem_get_observation for full details and mem_timeline for neighboring events. Use mem_update with expected_project for an existing record. Use mem_save for new durable knowledge. Never invent a session ID. For significant handoffs, save a summary once with type session_summary, a title and content. Keep unresolved conflicts pending. Complete memory work before the final reply."
+		return b.String() + "Engram core: use mem_context for relevant recall, mem_search for a specific topic, mem_get_observation for full details and mem_timeline for neighboring events. Use mem_update with expected_project for an existing record. Use mem_save for new durable knowledge. Never invent a session ID. For significant handoffs, save a summary once with type session_summary, a title and content. Keep unresolved conflicts pending. Complete memory work before the final reply. If memory work fails or needs follow-up, still send the answer."
 	}
 	var activeCore []string
 	for _, ct := range coreTools {
@@ -492,7 +492,7 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 // the handlers are never exposed or invoked, and no write worker is started.
 func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowlist map[string]bool, activity *SessionActivity, writeQueue *writeQueue) {
 	registerConsolidate(srv, s, allowlist, writeQueue)
-	cfg.coreOnly = maps.Equal(allowlist, ProfileCore)
+	cfg.judgmentUnavailable = !shouldRegister("mem_judge", allowlist)
 	sessionDescription := sessionIDPropertyDescription
 	if !shouldRegister("mem_session_start", allowlist) {
 		sessionDescription = "Optional session ID confirmed by the runtime. Never invent one. Omit by default."
@@ -1832,7 +1832,7 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 			}
 			extra["candidates"] = candList
 
-			if cfg.coreOnly {
+			if cfg.judgmentUnavailable {
 				msg += fmt.Sprintf("\nCONFLICT REVIEW PENDING — %d candidate(s). Leave pending for review with the agent profile.", len(candidates))
 			} else {
 				msg += fmt.Sprintf("\nCONFLICT REVIEW PENDING — %d candidate(s); use mem_judge to record verdicts.", len(candidates))
