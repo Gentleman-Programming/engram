@@ -201,8 +201,16 @@ func TestRetainedMCPRejectsUnknownTool(t *testing.T) {
 			}
 		})
 	}
-	if message, err := retainedMCP("engram", "engram", []string{"mcp"}); err != nil || !strings.Contains(message, "standalone defaults") {
-		t.Fatalf("retained implicit defaults: message=%q err=%v", message, err)
+	for name, args := range map[string][]string{
+		"omitted":        {"mcp"},
+		"explicit empty": {"mcp", "--tools="},
+		"whitespace":     {"mcp", "--tools= "},
+	} {
+		t.Run("defaults/"+name, func(t *testing.T) {
+			if message, err := retainedMCP("engram", "engram", args); err != nil || !strings.Contains(message, "standalone defaults") {
+				t.Fatalf("retained defaults: message=%q err=%v", message, err)
+			}
+		})
 	}
 }
 

@@ -61,11 +61,11 @@ func retainedMCP(command, expected string, args []string) (string, error) {
 			return "", fmt.Errorf("missing value for --project")
 		}
 	}
+	selection = strings.TrimSpace(selection)
 	if selection != "" {
 		if err := validateMCPToolSelection(selection); err != nil {
 			return "", err
 		}
-		selection = strings.TrimSpace(selection)
 	} else {
 		selection = "standalone defaults"
 	}
