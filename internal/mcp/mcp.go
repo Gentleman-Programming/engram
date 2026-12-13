@@ -1405,7 +1405,7 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		sessionID := defaultSessionID(project)
 		activity.RecordToolCall(sessionID)
 
-		results, err := s.SearchPreviewsContext(ctx, query, store.SearchOptions{
+		results, relationsMap, err := agentops.SearchPreviews(ctx, s, query, store.SearchOptions{
 			Type:      typ,
 			Project:   searchProject,
 			Scope:     scope,
@@ -1420,12 +1420,6 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		if len(results) == 0 {
 			// JW4: use respondWithProject even for empty results.
 			return respondWithProject(detRes, fmt.Sprintf("No memories found for: %q", query), nil), nil
-		}
-
-		// Batch-load optional annotations; cancellation must not become success.
-		relationsMap, relErr := s.SearchPreviewRelationsContext(ctx, results)
-		if relErr != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("Search error: %s. Try simpler keywords.", relErr)), nil
 		}
 
 		if compact {
@@ -1711,11 +1705,19 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 
 		truncation := s.ContentTruncation(content)
 
-		var saveStarted time.Time
-		if timing != nil {
-			saveStarted = time.Now()
+		review := store.CandidateOptions{BM25Floor: cfg.BM25Floor}
+		if cfg.Limit != nil {
+			review.Limit = *cfg.Limit
 		}
-		savedID, err := s.AddObservation(store.AddObservationParams{
+		opts := agentops.SaveOptions{CapturePrompt: capturePrompt, Capture: capturePromptForSave, Review: &review}
+		if activity != nil {
+			opts.CurrentPrompt, _ = activity.CurrentPrompt(sessionID, project)
+		}
+		if timing != nil {
+			opts.WriteDuration = &timing.save
+			review.Timings = &timing.candidates
+		}
+		saved, err := agentops.SaveObservation(s, store.AddObservationParams{
 			ProjectProvenance: provenance,
 			SessionID:         sessionID,
 			Type:              typ,
@@ -1725,29 +1727,17 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 			Scope:             scope,
 			TopicKey:          topicKey,
 			Org:               org,
-		})
+		}, opts)
 		if timing != nil {
-			timing.save = time.Since(saveStarted)
 			timing.saved = err == nil
 		}
 		if err != nil {
 			return mcp.NewToolResultError("Failed to save: " + err.Error()), nil
 		}
-		savedObservation, savedObservationErr := s.GetObservation(savedID)
-
-		var currentPrompt string
-		if activity != nil {
-			currentPrompt, _ = activity.CurrentPrompt(sessionID, project)
+		if saved.PromptError != nil {
+			fmt.Fprintf(os.Stderr, "engram: auto prompt capture error (non-fatal): %v\n", saved.PromptError)
 		}
-		if promptErr := capturePromptForSave(s, capturePrompt, store.AddPromptParams{
-			ProjectProvenance: provenance,
-			SessionID:         sessionID,
-			Content:           currentPrompt,
-			Project:           project,
-		}); promptErr != nil {
-			fmt.Fprintf(os.Stderr, "engram: auto prompt capture error (non-fatal): %v\n", promptErr)
-		}
-
+		savedObservation := saved.Observation
 		if activity != nil {
 			activity.RecordSaveForProject(sessionID, project)
 		}
@@ -1757,7 +1747,7 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 			msg += fmt.Sprintf("\nSuggested topic_key: %s", suggestedTopicKey)
 		}
 		msg += truncationWarning(truncation)
-		if savedObservationErr == nil {
+		if savedObservation != nil {
 			msg += absolutePathWarning(savedObservation.Content)
 		}
 		if normWarning != "" {
@@ -1770,21 +1760,7 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 		// Post-transaction conflict candidate detection (REQ-001).
 		// Detection failure does not fail the committed save, but must remain visible.
 		extra := map[string]any{"truncation": truncation}
-		// Build CandidateOptions, forwarding any MCPConfig overrides.
-		// nil fields mean "use store defaults"; explicit pointer values override.
-		candOpts := store.CandidateOptions{
-			Project:              project,
-			Scope:                scope,
-			BM25Floor:            cfg.BM25Floor, // nil retains ordinary negative ranks.
-			RequireSaveRelevance: true,
-		}
-		if cfg.Limit != nil {
-			candOpts.Limit = *cfg.Limit
-		}
-		if timing != nil {
-			candOpts.Timings = &timing.candidates
-		}
-		candidates, candErr := s.FindCandidates(savedID, candOpts)
+		candidates, candErr := saved.Candidates, saved.CandidateError
 		if candErr != nil {
 			fmt.Fprintf(os.Stderr, "engram: FindCandidates error (non-fatal): %v\n", candErr)
 			extra["candidate_detection_status"] = "incomplete"
@@ -1793,9 +1769,9 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 
 		// Fetch the saved observation's sync_id for the envelope (REQ-001).
 		var savedSyncID string
-		if savedObservationErr == nil {
+		if savedObservation != nil {
 			savedSyncID = savedObservation.SyncID
-			extra["id"] = savedID
+			extra["id"] = saved.ID
 			extra["sync_id"] = savedSyncID
 			extra["state"] = savedObservation.State()
 			if savedObservation.ReviewAfter != nil {
@@ -1891,17 +1867,16 @@ func handleUpdate(s *store.Store, _ MCPConfig) server.ToolHandlerFunc {
 			update.TopicKey = &v
 		}
 
-		if update.Title == nil && update.Content == nil && update.Find == nil && update.Replace == nil && update.Type == nil && update.Project == nil && update.Scope == nil && update.TopicKey == nil {
-			return mcp.NewToolResultError("provide at least one field to update"), nil
-		}
-
 		var truncation *store.TruncationMetadata
 		if update.Content != nil {
 			metadata := s.ContentTruncation(*update.Content)
 			truncation = &metadata
 		}
 
-		obs, err := s.UpdateObservationForProject(id, expected, update)
+		obs, err := agentops.UpdateObservation(s, id, expected, update)
+		if errors.Is(err, agentops.ErrEmptyUpdate) {
+			return mcp.NewToolResultError("provide at least one field to update"), nil
+		}
 		if err != nil {
 			return mcp.NewToolResultError("Failed to update memory: " + err.Error()), nil
 		}
@@ -2159,7 +2134,7 @@ const (
 
 	// memContextMaxBytesCeiling mirrors the HTTP server's contextMaxBytes
 	// ceiling for GET /context, keeping both transports' budgets aligned.
-	memContextMaxBytesCeiling = 64 * 1024
+	memContextMaxBytesCeiling = agentops.MaxContextBytes
 )
 
 // memContextMaxBytes resolves the optional max_bytes tool argument (MCP
@@ -2237,9 +2212,7 @@ func truncateMemContextUTF8(s string, maxBytes int) string {
 	return s[:maxBytes]
 }
 
-var contextHistoryFormatter = func(s *store.Store, project, scope string, opts store.ContextOptions) (string, error) {
-	return s.FormatContextWithOptions(project, scope, opts)
-}
+var contextHistoryFormatter = agentops.FormatContext
 
 func handleContext(s *store.Store, cfg MCPConfig, activity *SessionActivity) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -2291,7 +2264,7 @@ func handleContext(s *store.Store, cfg MCPConfig, activity *SessionActivity) ser
 		if contextBudget < 1 {
 			contextBudget = 1
 		}
-		contextResult, err := contextHistoryFormatter(s, contextProject, scope, store.ContextOptions{
+		contextResult, err := contextHistoryFormatter(ctx, s, contextProject, scope, store.ContextOptions{
 			MaxBytes:     contextBudget,
 			Pinned:       memContextMaxPinned,
 			Compact:      compact,
@@ -2415,15 +2388,7 @@ func handleTimeline(s *store.Store, cfg MCPConfig, activities ...*SessionActivit
 		if err != nil {
 			return readProjectErrorResult(activity, detRes, err), nil
 		}
-		focus, err := s.GetObservation(observationID)
-		if err != nil {
-			return mcp.NewToolResultError("Timeline error: observation not found"), nil
-		}
-		if focus.Project == nil || !strings.EqualFold(strings.TrimSpace(*focus.Project), detRes.Project) {
-			return mcp.NewToolResultError("Timeline error: observation not found in resolved project"), nil
-		}
-
-		result, err := s.Timeline(observationID, before, after)
+		result, err := s.TimelineForProject(observationID, &detRes.Project, before, after)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Timeline error: %s", err)), nil
 		}
@@ -2525,20 +2490,19 @@ func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionA
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			page, err := s.GetObservationVersionPage(id, store.DefaultObservationVersionPageSize, cursor)
+			page, err := agentops.ReadHistory(s, id, cursor)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("Failed to read observation history: %v", err)), nil
 			}
-			versions := page.Versions
-			extra["version_count"] = page.Total
-			history := make([]map[string]any, 0, len(versions))
+			versions := page.History
+			extra["version_count"] = page.VersionCount
 			if len(versions) > 0 {
 				var b strings.Builder
-				if page.HasMore {
+				if page.HistoryTruncated {
 					b.WriteString("\n\nHistory (")
 					b.WriteString(strconv.Itoa(len(versions)))
 					b.WriteString(" of ")
-					b.WriteString(strconv.Itoa(page.Total))
+					b.WriteString(strconv.Itoa(page.VersionCount))
 					b.WriteString(" previous versions — older versions omitted):")
 				} else {
 					b.WriteString("\n\nHistory (")
@@ -2556,24 +2520,14 @@ func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionA
 						v.Title,
 						v.Content,
 					)
-					history = append(history, map[string]any{
-						"version":    v.Version,
-						"title":      v.Title,
-						"content":    v.Content,
-						"created_at": v.CreatedAt,
-					})
 				}
 				result += b.String()
 			}
-			extra["history"] = history
-			if page.HasMore {
-				// versions is ascending (oldest first): the oldest shown version
-				// is the first entry, and the next page continues strictly before
-				// it via the same value the store exposes as NextCursor.
-				oldest := versions[0].Version
+			extra["history"] = versions
+			if page.HistoryTruncated {
 				extra["history_truncated"] = true
-				extra["history_from_version"] = oldest
-				extra["history_cursor"] = page.NextCursor
+				extra["history_from_version"] = page.HistoryFromVersion
+				extra["history_cursor"] = page.HistoryCursor
 			}
 		}
 
@@ -4052,11 +4006,7 @@ func historyCursorArg(req mcp.CallToolRequest) (int64, error) {
 	if !ok {
 		return 0, nil
 	}
-	f, ok := raw.(float64)
-	if !ok || f < 0 || math.Trunc(f) != f || f >= 0x1p63 {
-		return 0, fmt.Errorf("history_cursor must be a non-negative integer")
-	}
-	return int64(f), nil
+	return agentops.HistoryCursor(raw)
 }
 
 // int64Arg reads a numeric observation ID (or relation ID) argument,

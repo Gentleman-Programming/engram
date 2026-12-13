@@ -6082,17 +6082,35 @@ func (s *Store) deleteObservation(id int64, hardDelete bool, expected *string) e
 // the chronological neighborhood of a result.
 
 func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResult, error) {
+	// 1. Get the focus observation
+	focus, err := s.GetObservation(observationID)
+	if err != nil {
+		return nil, fmt.Errorf("timeline: observation #%d not found: %w", observationID, err)
+	}
+
+	return s.timelineFromFocus(focus, before, after)
+}
+
+// TimelineForProject checks the focus before reading its session. A nil project
+// selects all projects. Reuse the checked row for the returned timeline.
+func (s *Store) TimelineForProject(id int64, project *string, before, after int) (*TimelineResult, error) {
+	focus, err := s.GetObservation(id)
+	if err != nil {
+		return nil, errors.New("observation not found")
+	}
+	if project != nil && (focus.Project == nil || !strings.EqualFold(strings.TrimSpace(*focus.Project), *project)) {
+		return nil, errors.New("observation not found in resolved project")
+	}
+	return s.timelineFromFocus(focus, before, after)
+}
+
+func (s *Store) timelineFromFocus(focus *Observation, before, after int) (*TimelineResult, error) {
+	observationID := focus.ID
 	if before <= 0 {
 		before = 5
 	}
 	if after <= 0 {
 		after = 5
-	}
-
-	// 1. Get the focus observation
-	focus, err := s.GetObservation(observationID)
-	if err != nil {
-		return nil, fmt.Errorf("timeline: observation #%d not found: %w", observationID, err)
 	}
 
 	// 2. Get session info
