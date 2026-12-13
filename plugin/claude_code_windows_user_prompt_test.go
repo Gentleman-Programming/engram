@@ -172,18 +172,14 @@ func TestClaudeCodeWindowsPromptBootstrapOutput(t *testing.T) {
 
 func claudeCodeWindowsPromptServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen on IPv4 loopback: %v", err)
-	}
-	server := httptest.NewUnstartedServer(handler)
-	server.Listener = listener
-	server.Start()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-
-	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	tcpAddr, ok := server.Listener.Addr().(*net.TCPAddr)
 	if !ok {
-		t.Fatalf("listener address = %T, want *net.TCPAddr", listener.Addr())
+		t.Fatalf("listener address = %T, want *net.TCPAddr", server.Listener.Addr())
+	}
+	if !tcpAddr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatal("the prompt hook requires an IPv4 loopback server")
 	}
 	return strconv.Itoa(tcpAddr.Port)
 }
