@@ -57,7 +57,10 @@ export function extractCompactedSummary(event) {
   return undefined;
 }
 
+const coreProfile = process.env.ENGRAM_PROFILE === "core";
+
 export function recoveryInstruction(project) {
+  if (coreProfile) return "After confirming the session and project, save this compacted summary once via mem_save with type session_summary, title and content.";
   return (
     `CRITICAL INSTRUCTION FOR COMPACTED SUMMARY:\n` +
     `The agent has access to Engram persistent memory via MCP tools when gentle-engram and the Engram MCP tools are installed and active.\n` +
@@ -68,6 +71,7 @@ export function recoveryInstruction(project) {
 }
 
 function persistedAcknowledgement(project) {
+  if (coreProfile) return "Pi already saved the compacted summary. Do not save it again.";
   return (
     `Compaction recovery summary was already saved to Engram (${project}) by gentle-engram. ` +
     `No manual mem_session_summary call is needed for this compaction. ` +
@@ -76,6 +80,7 @@ function persistedAcknowledgement(project) {
 }
 
 function unknownArchiveInstruction(project) {
+  if (coreProfile) return "Summary save outcome unknown. Do not retry. Verify with mem_search before taking further action.";
   return (
     `Compaction recovery could not confirm whether the summary was saved to Engram (${project}). ` +
     `Do NOT retry or call mem_session_summary yet, because that could duplicate the summary. ` +
@@ -84,6 +89,7 @@ function unknownArchiveInstruction(project) {
 }
 
 function unavailableRecoveryInstruction() {
+  if (coreProfile) return "No summary was archived. Wait for the host to confirm the session and project before saving.";
   return (
     "CRITICAL INSTRUCTION FOR COMPACTED SUMMARY:\n" +
     "gentle-engram could not safely confirm the runtime session and project, so it did not archive the summary. " +

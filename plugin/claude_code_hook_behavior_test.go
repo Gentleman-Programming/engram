@@ -1228,3 +1228,13 @@ func TestPostCompactionRegistersResumableClaudeSession(t *testing.T) {
 		})
 	}
 }
+
+func TestCoreClaudeBootstrap(t *testing.T) {
+	requireHookBinaries(t)
+	input := fmt.Sprintf(`{"session_id":%q,"cwd":%q}`, newSessionID(t), t.TempDir())
+	out := decodeHookPayload(t, runHook(t, "user-prompt-submit.sh", input, map[string]string{"ENGRAM_PROFILE": "core", "ENGRAM_PORT": serverPort(t, deadServer(t))}))
+	message := out.HookSpecificOutput.AdditionalContext
+	if !strings.Contains(message, "mem_context") || strings.Contains(message, "ToolSearch") || strings.Contains(message, "mem_session_") {
+		t.Fatal(message)
+	}
+}

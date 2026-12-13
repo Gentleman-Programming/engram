@@ -26,6 +26,7 @@ const codexUserPromptDeadline = 1500 * time.Millisecond
 // (up to 3s), and process startup and output.
 const codexCompactionResolveDeadline = 3 * time.Second
 
+const corePromptBootstrap = "Engram core is active. Use mem_context only when prior context is missing or insufficient. Discover individual tools as needed."
 const codexToolSearchMessage = "CRITICAL FIRST ACTION — Execute this ToolSearch NOW before responding to the user:\nselect:mcp__engram__mem_save,mcp__engram__mem_search,mcp__engram__mem_context,mcp__engram__mem_session_summary,mcp__engram__mem_session_start,mcp__engram__mem_session_end,mcp__engram__mem_get_observation,mcp__engram__mem_suggest_topic_key,mcp__engram__mem_capture_passive,mcp__engram__mem_save_prompt,mcp__engram__mem_update,mcp__engram__mem_current_project,mcp__engram__mem_judge\n\nAfter loading tools, call mem_context to check for prior session history before responding."
 
 type codexPromptInput struct {
@@ -68,7 +69,11 @@ func runCodexUserPromptSubmit(input []byte, baseURL, stateDir string, now func()
 	first := codexFirstPrompt(loaded)
 	fallback := []byte("{}")
 	if first {
-		fallback = codexMessage(codexToolSearchMessage)
+		if os.Getenv("ENGRAM_PROFILE") == "core" {
+			fallback = codexMessage(corePromptBootstrap)
+		} else {
+			fallback = codexMessage(codexToolSearchMessage)
+		}
 	}
 	if !valid || strings.TrimSpace(in.CWD) == "" || baseURL == "" {
 		return fallback

@@ -373,8 +373,14 @@ are omitted. Malformed JSON and unreadable or invalid responses have separate
 diagnostics. Every mismatch still blocks memory dispatch; this diagnostic does
 not upgrade the server or repair a launcher's bundled core/companion versions.
 
+Launch Pi with `ENGRAM_PROFILE=core` to register only `mem_context`, `mem_search`,
+`mem_get_observation`, `mem_timeline`, `mem_save` and `mem_update`. The extension
+checks `GET /runtime-contract?profile=core` against the bundled `core-http-v1.json`.
+Use a matching server. Restart Pi without this setting to restore the default.
+Session binding and automatic compaction recovery remain active in both modes.
+
 The package includes `runtime-contract.js` and the adjacent Go-generated
-`runtime-contract.json`. The standalone comparison helper accepts only the complete
+`runtime-contract.json` for the default profile. The standalone comparison helper accepts only the complete
 expected projection and returns its dynamic server instance identity; it does not
 compute a digest or infer runtime compatibility from versions. Before readiness
 and every memory request (including retries and observation recovery), the adapter

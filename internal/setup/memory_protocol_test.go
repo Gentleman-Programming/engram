@@ -91,29 +91,29 @@ func TestMemoryProtocolHostAssets(t *testing.T) {
 // assumptions (except where the host is Claude Code itself).
 func TestMemoryProtocolSessionStartSh(t *testing.T) {
 	for _, path := range []string{
-		"plugin/codex/scripts/session-start.sh",
-		"plugin/claude-code/scripts/session-start.sh",
+		"plugin/codex/scripts/_helpers.sh",
+		"plugin/claude-code/scripts/_helpers.sh",
 	} {
 		t.Run(path, func(t *testing.T) {
 			text := readMemoryContract(t, filepath.Join("../..", path))
 			// All session-start protocol copies must have the shared phrase.
 			sharedPhrase := "The agent MUST follow this protocol without waiting for activation"
 			if !strings.Contains(text, sharedPhrase) {
-				t.Errorf("session-start.sh missing shared phrase %q", sharedPhrase)
+				t.Errorf("_helpers.sh missing shared phrase %q", sharedPhrase)
 			}
 			// Host-specific hosts must not leak forbidden phrases in their protocol block.
 			if strings.Contains(path, "codex") {
 				for _, forbidden := range []string{"Core tools are loaded", "Deferred tools"} {
 					if strings.Contains(text, forbidden) {
-						t.Errorf("Codex session-start.sh contains forbidden assumption %q", forbidden)
+						t.Errorf("Codex _helpers.sh contains forbidden assumption %q", forbidden)
 					}
 				}
 			}
 			if strings.Contains(path, "claude-code") {
-				// Claude's session-start.sh legitimately references ToolSearch for
+				// Claude's _helpers.sh legitimately references ToolSearch for
 				// its own adapter; we only assert the shared phrase is present.
 				if !strings.Contains(text, "## Engram Persistent Memory — ACTIVE PROTOCOL") {
-					t.Error("Claude session-start.sh missing protocol header")
+					t.Error("Claude _helpers.sh missing protocol header")
 				}
 			}
 		})
@@ -161,10 +161,8 @@ func TestMemoryProtocolSourceInventory(t *testing.T) {
 		{"skills/memory-protocol/SKILL.md", "## When to Use", "", false},
 		{"plugin/claude-code/skills/memory/SKILL.md", "", "", true},
 		{"plugin/codex/skills/memory/SKILL.md", "", "", false},
-		{"plugin/claude-code/scripts/session-start.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", true},
-		{"plugin/codex/scripts/session-start.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", false},
-		{"plugin/claude-code/scripts/post-compaction.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", true},
-		{"plugin/codex/scripts/post-compaction.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", false},
+		{"plugin/claude-code/scripts/_helpers.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", true},
+		{"plugin/codex/scripts/_helpers.sh", "cat <<'PROTOCOL'\n", "\nPROTOCOL", false},
 		{"DOCS.md", "## Memory Protocol\n", "\n## Project Name Normalization", false},
 	} {
 		t.Run(source.path, func(t *testing.T) {
@@ -338,8 +336,12 @@ func TestMemoryProtocolHookRecoveryAndLifecyclePreserved(t *testing.T) {
 		for _, hook := range []string{"session-start.sh", "post-compaction.sh"} {
 			t.Run(host+"/"+hook, func(t *testing.T) {
 				text := readMemoryContract(t, filepath.Join("../../plugin", host, "scripts", hook))
+				if !strings.Contains(text, "engram_print_memory_protocol") || !strings.Contains(text, "engram_print_core_context") {
+					t.Fatal("hook missing shared memory instructions")
+				}
+				protocol := readMemoryContract(t, filepath.Join("../../plugin", host, "scripts", "_helpers.sh"))
 				for _, required := range []string{"Summary persistence does not end the session", "SessionEnd hook owns lifecycle closure", "SubagentStop hook", "not automatically captured", "alone does not guarantee storage"} {
-					if !strings.Contains(text, required) {
+					if !strings.Contains(protocol, required) {
 						t.Errorf("host-owned safety contract missing %q", required)
 					}
 				}

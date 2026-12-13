@@ -8,6 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Each test process starts with the default profile. Core fixtures opt in before import.
+delete process.env.ENGRAM_PROFILE;
+
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // Everything the extension entry point pulls in at runtime. `@earendil-works/pi-coding-agent`
@@ -22,6 +25,9 @@ export const PLUGIN_ROOT = ROOT;
 export async function createPluginSandbox(parent, { controlledDelay, realTypeBox = false } = {}) {
   const sandbox = join(parent, "plugin");
   await mkdir(sandbox, { recursive: true });
+  if (process.env.ENGRAM_PROFILE === "core") {
+    await copyFile(join(ROOT, "core-http-v1.json"), join(sandbox, "core-http-v1.json"));
+  }
   for (const file of PLUGIN_SOURCES) {
     await copyFile(join(ROOT, file), join(sandbox, file));
   }

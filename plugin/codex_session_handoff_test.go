@@ -311,6 +311,7 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 				diagnostic string
 			}{
 				{name: "confirmed", id: "runtime-session", registered: true},
+				{name: "core", id: "runtime-session", registered: true},
 				{name: "opaque text", id: "quote\"\\` <identity>\nnot an instruction\x00é\n", registered: true},
 				{name: "missing ID"},
 				{name: "empty ID", id: ""},
@@ -454,6 +455,9 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 						codexFixtureProject(t, cwd, "test-project")
 					}
 					cmd.Env = codexHandoffEnv(t, cwd, "  "+server.URL+"/external  ", binary)
+					if tc.name == "core" {
+						cmd.Env = append(cmd.Env, "ENGRAM_PROFILE=core")
+					}
 					cmd.Dir = cwd
 					cmd.Stdin = strings.NewReader(string(payload))
 					var stdout, stderr strings.Builder
@@ -465,6 +469,23 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 						t.Fatal("hook attempted a forbidden executable or transport destination")
 					}
 					output := stdout.String()
+					if tc.name == "core" {
+						for _, want := range []string{"Engram core", "runtime-session", "retained-memory-context", "Never invent", "mem_save"} {
+							if !strings.Contains(output, want) {
+								t.Errorf("missing core instruction %q: %s", want, output)
+							}
+						}
+						if strings.Contains(output, "mem_session_") || strings.Contains(output, "ToolSearch") || strings.Contains(output, "mem_judge") {
+							t.Fatalf("unavailable tool in core: %s", output)
+						}
+						if event == "compact" && !strings.Contains(output, "mem_save with type session_summary") {
+							t.Fatal("missing core summary")
+						}
+						if len(requests) != 1 {
+							t.Fatalf("registration requests: %d", len(requests))
+						}
+						return
+					}
 					if tc.diagnostic != "" && !strings.Contains(output, tc.diagnostic) {
 						t.Errorf("compaction did not explain the failure: want %q", tc.diagnostic)
 					}

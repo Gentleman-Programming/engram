@@ -4,6 +4,42 @@
 
 Engram works with **any MCP-compatible agent**. Pick your agent below.
 
+## Six-tool core profile
+
+Launch Codex, Claude Code, OpenCode or Pi with `ENGRAM_PROFILE=core` in the
+host environment. Use the matching Engram binary and updated integration.
+Restart the host so its plugin, hooks and Engram subprocess inherit the same
+setting. For example, in PowerShell:
+
+```powershell
+$env:ENGRAM_PROFILE = 'core'
+codex
+```
+
+To restore the previous profile, run `Remove-Item Env:ENGRAM_PROFILE` in that
+shell and restart the host. No database migration or setup rewrite is needed.
+Use a process-local setting so unrelated clients keep their existing protocols.
+
+Core exposes `mem_context`, `mem_search`, `mem_get_observation`, `mem_timeline`,
+`mem_save` and `mem_update`. The host retains session registration, closure,
+prompt capture and compaction hooks. Save a requested handoff once with
+`mem_save`, type `session_summary`, a title and the summary content. Follow
+the host's recovery notice if it already saved the summary or the outcome is
+uncertain. MCP conflict candidates remain pending until explicit review through
+the extended agent profile. Pi keeps its native HTTP save behavior.
+
+For a standalone MCP client, select `engram mcp --tools=core`. That flag alone
+does not change a separate plugin process. The host setting selects core when
+the MCP command omits a filter or uses the standard `--tools=agent` installed
+by setup. Other explicit filters, including `all`, `admin` and individual
+tool lists, keep their original selection. Profiles control tool discovery.
+They do not grant access to projects or change write authorization.
+
+Pi verifies the [core HTTP contract](RUNTIME-CONTRACT.md) before dispatch.
+An older server returning the Pi default contract blocks core operations until
+the matching server is running. The default Pi profile continues to use its
+existing contract.
+
 > Cloud bootstrap automation in agent scripts/plugins is intentionally deferred in this rollout. Use `engram cloud ...` manually for now.
 >
 > Deferred validation scope for this rollout:

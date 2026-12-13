@@ -10,11 +10,9 @@ import (
 func TestMemoryProtocolDeliveryGuarantee(t *testing.T) {
 	targets := []string{
 		"plugin/pi/index.ts",
-		"plugin/claude-code/scripts/session-start.sh",
-		"plugin/claude-code/scripts/post-compaction.sh",
+		"plugin/claude-code/scripts/_helpers.sh",
 		"plugin/claude-code/skills/memory/SKILL.md",
-		"plugin/codex/scripts/session-start.sh",
-		"plugin/codex/scripts/post-compaction.sh",
+		"plugin/codex/scripts/_helpers.sh",
 		"plugin/codex/skills/memory/SKILL.md",
 		"skills/memory-protocol/SKILL.md",
 		"DOCS.md",

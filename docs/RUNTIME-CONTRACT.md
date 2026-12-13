@@ -1,21 +1,59 @@
-# Pi HTTP runtime contract — Go endpoint and generation
+# HTTP runtime contracts
 
-`GET /runtime-contract` exposes a read-only Go-owned **server handler
-projection** for the default Pi HTTP adapter. The generator produces the stable
-projection consumed by Pi's exact-only runtime comparison.
+Use `GET /runtime-contract?profile=core` to discover the six memory operations
+available to any HTTP adapter. The [generated core contract](../plugin/pi/core-http-v1.json)
+contains the stable part of that response. Its identifier is
+`engram.core-http/v1`, revision 1. Check the identifier before using the
+bindings. Older servers may ignore the profile and return the Pi contract.
+
+Omitting the profile or selecting `?profile=pi` returns the original Pi contract.
+Pi compares the complete response against its packaged projection after removing
+the instance ID. Empty, unknown, repeated or malformed profile values return
+HTTP 400. Selecting a profile changes only the metadata returned by this request.
+The server retains its existing handlers, authorization rules and MCP profiles.
+
+## Core operations
+
+Each binding declares its HTTP method, path and handler version. Replace path
+variables such as `{id}` with the record ID. The `request` object lists query keys,
+JSON body keys and required fields. An update must include at least one body
+field. These lists describe field placement. The handlers still enforce types,
+ownership, value ranges and combinations such as paired `find` and `replace`.
+
+| Operation | Request | Successful response |
+| --- | --- | --- |
+| `mem_search` | `GET /search?q=aurora&project=alpha&response_format=compact` | 200 with `result` and `results`. Omit `response_format` for the full array. |
+| `mem_get_observation` | `GET /observations/{id}?include_history=true` | 200 with the record and history. Pass the returned `history_cursor` to request older versions. |
+| `mem_save` | `POST /observations` with `session_id`, `title` and `content` | 201 with `id` and status `saved`. Use a registered session and its project. |
+| `mem_update` | `PATCH /observations/{id}?expected_project=alpha` with changed fields | 200 with the updated record. Missing expected project returns 400. A project mismatch returns 409. The owner is immutable. |
+| `mem_context` | `GET /context?project=alpha&max_bytes=16384` | 200 with `context`. Explicit budgets are capped at 64 KiB. |
+| `mem_timeline` | `GET /timeline?observation_id=1&project=alpha` | 200 with the focus and surrounding session entries. A focus outside the resolved project returns 404. |
+
+The second save binding, `GET /observations/save-result?operation_id=...`,
+checks a write submitted with an operation ID. A committed receipt returns 200
+with the original `id` and status `committed`. An unknown ID returns 404 with
+code `observation_save_result_not_found`. A conflicting replay returns 409 and
+an expired operation returns 410. Preserve the original payload and operation
+ID when recovering an uncertain write. HTTP saves return a receipt. MCP adds
+conflict review and its own display messages.
+
+The nine supporting routes cover session creation and closure, runtime session
+resolution and closure, prompt capture decisions, compaction context, project
+resolution, prompt storage and passive capture. Keep
+them available to the adapter independently of the model's tool list.
 
 ## Authority and response
 
-`internal/server/runtime_contract.go` uses one typed registry for the 31
+`internal/server/runtime_contract.go` uses one typed registry for the 32
 selected existing HTTP handler bindings and their configured-token wrappers.
-No Store algorithm, existing route path, request limit or error policy changes.
+Both profiles reference the same handlers and preserve their request limits.
 
 The response contains `contract_id`, `revision`, `status`, `digest`,
-`operations`, `supporting_routes`, and dynamic `instance_id`. The initial
+`operations`, `supporting_routes`, and dynamic `instance_id`. The default Pi
 identifier is `engram.pi-http-runtime/v1`, revision `1`, status
 `pi-http-server-contract`.
 
-The 22 operation names describe the current default Pi surface.
+The 23 Pi operation names describe the current default Pi surface.
 `mem_suggest_topic_key` binds to Go's `POST /topic-keys/suggest`; consolidation,
 batch judgments and session finalization declare their actual HTTP routes.
 The three compound mutation bindings retain configured-token authentication.
@@ -51,20 +89,22 @@ From the repository root, using a POSIX shell (including Git Bash on Windows):
 ```sh
 go run ./tools/runtime-contract > plugin/pi/runtime-contract.json
 go run ./tools/runtime-contract -check
+go run ./tools/runtime-contract -profile core > plugin/pi/core-http-v1.json
+go run ./tools/runtime-contract -profile core -check
 go run ./tools/runtime-contract -help
 ```
 
 Default mode prints indented UTF-8 JSON with a final LF to stdout; only the
 shell redirection writes the artifact. The generator calls
-`server.RuntimeContractProjection()` without opening a store or starting a
-server. It does not duplicate operation lists or independently compute a digest.
+`server.RuntimeContractProjection()` for Pi or `server.CoreRuntimeContractProjection()`
+for core without opening a store or starting a server. It does not duplicate operation lists or independently compute a digest.
 The artifact excludes the HTTP-only `instance_id` and release version.
 
 `-check` compares the artifact's exact bytes without writing it. It exits 0 and
-prints `Pi HTTP runtime projection is current` on a match. A missing or stale
+prints `Pi HTTP runtime projection is current` or `Core HTTP runtime projection is current` on a match. A missing or stale
 artifact exits 1 with a diagnostic on stderr. Invalid options or positional
-arguments exit 2; `-help` exits 0 and prints usage on stderr. The artifact alone
-is pinned to LF in `.gitattributes` so checkout conversion cannot change it.
+arguments exit 2; `-help` exits 0 and prints usage on stderr. All generated artifacts
+are pinned to LF in `.gitattributes` so checkout conversion cannot change it.
 Do not edit generated JSON by hand or treat this output as Pi negotiation.
 
 ## Boundaries and follow-up
@@ -97,7 +137,7 @@ semantic parity, hosted CI acceptance or publication readiness.
 `plugin/pi/test/real-agent-workflows.test.mjs` includes an actual-handler metadata
 case alongside its workflow cases. `ENGRAM_PI_TEST_SERVER_BINARY` selects the
 prebuilt production-handler helper, avoiding the checkout suite's build path.
-The package-only availability tests require nine explicit skips without a Go
+The package-only availability tests require ten explicit skips without a Go
 checkout or override; an invalid supplied binary fails rather than skips.
 
 The separate `public PATH runtime negotiation` cases require the test-only
