@@ -158,7 +158,11 @@ const windowsHookCommandMarkerPrefix = "# engram-windows-hook-command-v1: "
 // Engram command. installCodex resolves the command before it writes any setup
 // state so Windows cannot persist a PATH-dependent fallback.
 func codexEngramBlockStr(command string) string {
-	return "[mcp_servers.engram]\ncommand = " + fmt.Sprintf("%q", command) + "\nargs = [\"mcp\", \"--tools=agent\"]"
+	return formatCodexEngramBlock(command, "--tools=agent")
+}
+
+func formatCodexEngramBlock(command, toolFlag string) string {
+	return fmt.Sprintf("[mcp_servers.engram]\ncommand = %q\nargs = [\"mcp\", %q]", command, toolFlag)
 }
 
 const memoryProtocolMarkdown = `## Engram Persistent Memory — Protocol
@@ -1174,7 +1178,7 @@ func inspectClaudeCodeUserMCP(command string) (claudeCodeMCPState, error) {
 	return claudeCodeMCPConflict, nil
 }
 
-func claudeCodeExpectedEngramCommand() (string, error) {
+func resolveAbsoluteEngramCommand() (string, error) {
 	exe, err := osExecutable()
 	if err != nil {
 		return "", fmt.Errorf("resolve binary path: %w", err)
@@ -1182,15 +1186,8 @@ func claudeCodeExpectedEngramCommand() (string, error) {
 	return claudeCodeEngramCommand(exe)
 }
 
-// EnsureClaudeCodeUserMCP registers an absent user-scope server through Claude
-// CLI, verifies it by re-reading Claude's config, and never overwrites a
-// pre-existing registration.
-func EnsureClaudeCodeUserMCP() error {
-	return ensureClaudeCodeUserMCP(runCommand)
-}
-
 func ensureClaudeCodeUserMCP(run claudeSetupRunner) error {
-	command, err := claudeCodeExpectedEngramCommand()
+	command, err := resolveAbsoluteEngramCommand()
 	if err != nil {
 		return err
 	}

@@ -11,6 +11,7 @@ import (
 // Non-object values have a nil members map.
 type jsoncObject struct {
 	open        int
+	isTrue      bool
 	members     map[string]*jsoncObject
 	values      []*jsoncObject
 	stringStart int
@@ -118,7 +119,7 @@ func readJSONCValue(decoder *json.Decoder, normalized []byte, depth int) (*jsonc
 	if err != nil {
 		return nil, err
 	}
-	node := &jsoncObject{stringStart: -1}
+	node := &jsoncObject{stringStart: -1, isTrue: token == true}
 	delimiter, ok := token.(json.Delim)
 	if !ok {
 		if _, ok := token.(string); ok {
