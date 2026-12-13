@@ -138,7 +138,7 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 
 	requests := make(chan string, 1)
 	directories := make(chan string, 1)
-	// Observe the first case from the server, leaving the timed adapter untouched.
+	// Correlate the first case's script trace with the loopback server's observations.
 	var projectAt, endAt atomic.Pointer[time.Time]
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -178,7 +178,10 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 			}
 			t.Logf("SessionEnd HTTP arrivals UTC: project=%s end=%s", arrival(projectAt.Load()), arrival(endAt.Load()))
 		})
-		stdout, stderr, code := runCodexWindowsSessionEnd(t, adapterPath, `{"session_id":"session id/with?characters"}`, &port)
+		// Only this invocation uses a traced copy. The UTF-8, manifest and
+		// failure cases still run the literal adapter through a path with spaces.
+		traced := tracedSessionEndAdapter(t, source)
+		stdout, stderr, code := runCodexWindowsSessionEnd(t, traced, `{"session_id":"session id/with?characters"}`, &port)
 		if code != 0 || stdout != "" || stderr != "" {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want silent exit 0", code, stdout, stderr)
 		}
@@ -277,6 +280,58 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want silent exit 0", code, stdout, stderr)
 		}
 	})
+}
+
+// The CLI markers bracket the original pipeline, not the child process lifetime.
+// Use only .NET calls so tracing does not load PowerShell modules or read stdin.
+func tracedSessionEndAdapter(t *testing.T, source []byte) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "plugin root with spaces", "scripts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := func(stage string) string {
+		return "try { [IO.File]::AppendAllText(($PSScriptRoot + '\\session-end.trace'), " +
+			"[DateTime]::UtcNow.ToString('o') + ' " + stage + "' + [Environment]::NewLine) } catch {}"
+	}
+	text := marker("entry") + "\n" + string(source)
+	for _, point := range []struct{ anchor, before, after string }{
+		{"$rawInput = [Console]::In.ReadToEnd()", "stdin-read", "stdin-consumed"},
+		{"$rawInput | & engram hook codex-session-end *> $null", "cli-call", "cli-return"},
+	} {
+		if strings.Count(text, point.anchor) != 1 {
+			t.Fatalf("SessionEnd trace anchor %q must occur exactly once", point.anchor)
+		}
+		text = strings.Replace(text, point.anchor, marker(point.before)+"\n"+point.anchor+"\n"+marker(point.after), 1)
+	}
+	path := filepath.Join(dir, "session-end.ps1")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// A deadline can stop the script mid-write. Retain the valid prefix
+		// after Fatal and never print arbitrary file contents.
+		trace, err := os.ReadFile(filepath.Join(dir, "session-end.trace"))
+		if err != nil {
+			t.Log("SessionEnd trace unavailable (entry or write not observed)")
+		}
+		stages := []string{"entry", "stdin-read", "stdin-consumed", "cli-call", "cli-return"}
+		seen := 0
+		for line := range strings.Lines(string(trace)) {
+			stamp, stage, _ := strings.Cut(strings.TrimSpace(line), " ")
+			at, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil || seen >= len(stages) || stage != stages[seen] {
+				t.Error("invalid or out-of-order SessionEnd trace")
+				return
+			}
+			t.Logf("SessionEnd stage %s UTC: %s", stage, at.UTC().Format(time.RFC3339Nano))
+			seen++
+		}
+		if !t.Failed() && seen != len(stages) {
+			t.Errorf("incomplete SessionEnd trace: got %d stages, want %d", seen, len(stages))
+		}
+	})
+	return path
 }
 
 func codexWindowsEndEnv(t *testing.T, port string) []string {
