@@ -53,6 +53,7 @@
     "private-redaction.js",
     "runtime-contract.js",
     "runtime-contract.json",
+    "core-http-v1.json",
     "test/",
     "README.md",
     "package.json"

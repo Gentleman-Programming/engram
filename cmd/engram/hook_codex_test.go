@@ -989,3 +989,16 @@ func TestCodexJSONToleratesResponseCloseError(t *testing.T) {
 		t.Fatalf("decoded=%q requests=%d closes=%d, want one successful request and close", decoded["project"], requests, closes)
 	}
 }
+
+func TestCoreHostPromptBootstrap(t *testing.T) {
+	t.Setenv("ENGRAM_PROFILE", "core")
+	codex := runCodexUserPromptSubmit([]byte(`{"session_id":"profile"}`), "", t.TempDir(), time.Now)
+	if !json.Valid(codex) {
+		t.Fatal("invalid Codex hook JSON")
+	}
+	for _, message := range []string{string(codex), claudeWindowsPromptBootstrap()} {
+		if !strings.Contains(message, "mem_context") || strings.Contains(message, "ToolSearch") || strings.Contains(message, "mem_session_") {
+			t.Fatal(message)
+		}
+	}
+}

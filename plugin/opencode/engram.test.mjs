@@ -2042,3 +2042,27 @@ for (const projectID of [PROJECT_ID, 'global', 'foreign']) {
     }
   })
 }
+
+test("core uses only advertised memory tools for recall and compaction", async t => {
+  const previous = process.env.ENGRAM_PROFILE
+  process.env.ENGRAM_PROFILE = "core"
+  t.after(() => {
+    if (previous === undefined) delete process.env.ENGRAM_PROFILE
+    else process.env.ENGRAM_PROFILE = previous
+  })
+  let confirmed = true
+  const runtime = await createRuntime(t, { registrationResponse: () => confirmed
+    ? httpResponse({id:"runtime",status:"created"}) : httpResponse({}, false) })
+  const prompt = { system: [] }
+  await runtime.transform({ sessionID: "runtime" }, prompt)
+  assert.match(prompt.system[0], /Engram core/)
+  const output = { context: [] }
+  await runtime.compact({ sessionID: "runtime" }, output)
+  assert.match(output.context.at(-1), /engram_mem_save with type session_summary/)
+  assert.doesNotMatch([...prompt.system, ...output.context].join(" "), /mem_session_|mem_judge|mem_doctor|mem_save_prompt/)
+  confirmed = false
+  const unavailable = {context: []}
+  await runtime.compact({ sessionID: "runtime" }, unavailable)
+  assert.match(unavailable.context.at(-1), /Wait for the host/)
+  assert.doesNotMatch(unavailable.context.join(" "), /mem_save/)
+})

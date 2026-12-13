@@ -6,15 +6,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 // RuntimeRouteDescriptor describes a server handler contract, not a Pi input schema.
 type RuntimeRouteDescriptor struct {
-	Method         string `json:"method"`
-	Path           string `json:"path"`
-	ServerContract string `json:"server_contract"`
-	ConfiguredAuth bool   `json:"configured_auth,omitempty"`
+	Method         string          `json:"method"`
+	Path           string          `json:"path"`
+	ServerContract string          `json:"server_contract"`
+	ConfiguredAuth bool            `json:"configured_auth,omitempty"`
+	Request        *RuntimeRequest `json:"request,omitempty"`
 }
 
 // RuntimeOperationDescriptor keeps adapter-local behavior separate from Go handlers.
@@ -23,7 +25,7 @@ type RuntimeOperationDescriptor struct {
 	Bindings []RuntimeRouteDescriptor `json:"bindings,omitempty"`
 }
 
-// RuntimeContract is the stable projection generated for the Pi HTTP adapter.
+// RuntimeContract describes the HTTP bindings exposed by one client profile.
 // It does not certify TypeBox/MCP schema equivalence or general adapter parity.
 type RuntimeContract struct {
 	ContractID       string                                `json:"contract_id"`
@@ -94,6 +96,19 @@ func (s *Server) registerRuntimeRoutes() {
 // RuntimeContractProjection derives stable metadata without opening a store,
 // starting a server, or including the dynamic database/server instance identity.
 func RuntimeContractProjection() (RuntimeContract, error) {
+	return runtimeProjection(false)
+}
+
+// CoreRuntimeContractProjection exposes the agent-independent memory operations.
+func CoreRuntimeContractProjection() (RuntimeContract, error) {
+	return runtimeProjection(true)
+}
+
+func runtimeProjection(core bool) (RuntimeContract, error) {
+	var requests map[string]RuntimeRequest
+	if core {
+		requests = coreRequests()
+	}
 	routes := make(map[string]RuntimeRouteDescriptor)
 	for _, route := range (&Server{}).runtimeRoutes() {
 		method, path, ok := strings.Cut(route.pattern, " ")
@@ -103,48 +118,71 @@ func RuntimeContractProjection() (RuntimeContract, error) {
 		if _, exists := routes[route.id]; exists {
 			return RuntimeContract{}, fmt.Errorf("duplicate runtime route %q", route.id)
 		}
-		routes[route.id] = RuntimeRouteDescriptor{method, path, route.id + "/v1", route.auth}
+		desc := RuntimeRouteDescriptor{Method: method, Path: path, ServerContract: route.id + "/v1", ConfiguredAuth: route.auth}
+		if req, ok := requests[route.id]; ok {
+			desc.Request = &req
+		}
+		routes[route.id] = desc
 	}
 	// Aliases and composite tools name their real server bindings. Their client
 	// formatting/fallback algorithms are deliberately not certified by this map.
 	bindings := map[string][]string{
-		"mem_search": {"search"}, "mem_context": {"context"},
-		"mem_search_prompts":    {"prompt-search"},
-		"mem_get_observation":   {"observation-get"},
-		"mem_save":              {"observation-add", "observation-save-result"},
-		"mem_session_summary":   {"observation-add"},
-		"mem_update":            {"observation-update"},
-		"mem_suggest_topic_key": {"topic-key-suggest"},
-		"mem_consolidate":       {"observation-consolidate"},
-		"mem_judge_many":        {"conflict-judge-many"},
-		"mem_session_finalize":  {"session-finalize"},
-		"mem_save_prompt":       {"prompt-add"}, "mem_session_start": {"session-create"},
-		"mem_session_end": {"session-end"}, "mem_current_project": {"current-project"},
-		"mem_doctor":          {"doctor", "caller-binding"},
-		"mem_capture_passive": {"observation-passive"},
-		"mem_review":          {"review-list", "review-mark"},
-		"mem_judge":           {"conflict-judge"}, "mem_compare": {"conflict-compare"},
-		"mem_list_projects": {"projects"}, "mem_pin": {"observation-pin"},
-		"mem_unpin": {"observation-unpin"},
+		"mem_search":          {"search"},
+		"mem_get_observation": {"observation-get"},
+		"mem_context":         {"context"},
+		"mem_update":          {"observation-update"},
+		"mem_save":            {"observation-add", "observation-save-result"},
 	}
+	supporting := []string{"runtime-session-resolve", "runtime-session-end", "prompt-capture-decision", "compaction-context"}
 	contract := RuntimeContract{
-		ContractID: "engram.pi-http-runtime/v1", Revision: 1, Status: "pi-http-server-contract",
+		Revision:         1,
 		Operations:       make(map[string]RuntimeOperationDescriptor),
 		SupportingRoutes: make(map[string]RuntimeRouteDescriptor),
+	}
+	if core {
+		contract.ContractID = "engram.core-http/v1"
+		contract.Status = "core-http-server-contract"
+		bindings["mem_timeline"] = []string{"timeline"}
+		supporting = append(supporting, "session-create", "session-end", "current-project", "prompt-add", "observation-passive")
+	} else {
+		contract.ContractID = "engram.pi-http-runtime/v1"
+		contract.Status = "pi-http-server-contract"
+		for name, ids := range map[string][]string{
+			"mem_search_prompts":    {"prompt-search"},
+			"mem_session_summary":   {"observation-add"},
+			"mem_suggest_topic_key": {"topic-key-suggest"},
+			"mem_consolidate":       {"observation-consolidate"},
+			"mem_judge_many":        {"conflict-judge-many"},
+			"mem_session_finalize":  {"session-finalize"},
+			"mem_save_prompt":       {"prompt-add"}, "mem_session_start": {"session-create"},
+			"mem_session_end": {"session-end"}, "mem_current_project": {"current-project"},
+			"mem_doctor":          {"doctor", "caller-binding"},
+			"mem_capture_passive": {"observation-passive"},
+			"mem_review":          {"review-list", "review-mark"},
+			"mem_judge":           {"conflict-judge"}, "mem_compare": {"conflict-compare"},
+			"mem_list_projects": {"projects"}, "mem_pin": {"observation-pin"},
+			"mem_unpin": {"observation-unpin"},
+		} {
+			bindings[name] = ids
+		}
 	}
 	for name, ids := range bindings {
 		op := RuntimeOperationDescriptor{Kind: "http"}
 		for _, id := range ids {
 			route, ok := routes[id]
-			if !ok {
+			if !ok || (core && route.Request == nil) {
 				return RuntimeContract{}, fmt.Errorf("operation %q references missing route %q", name, id)
 			}
 			op.Bindings = append(op.Bindings, route)
 		}
 		contract.Operations[name] = op
 	}
-	for _, id := range []string{"runtime-session-resolve", "runtime-session-end", "prompt-capture-decision", "compaction-context"} {
-		contract.SupportingRoutes[id] = routes[id]
+	for _, id := range supporting {
+		route, ok := routes[id]
+		if !ok {
+			return RuntimeContract{}, fmt.Errorf("missing supporting route %q", id)
+		}
+		contract.SupportingRoutes[id] = route
 	}
 	unsigned, err := json.Marshal(contract)
 	if err != nil {
@@ -156,7 +194,22 @@ func RuntimeContractProjection() (RuntimeContract, error) {
 }
 
 func (s *Server) handleRuntimeContract(w http.ResponseWriter, r *http.Request) {
-	contract, err := RuntimeContractProjection()
+	projection := RuntimeContractProjection
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "invalid runtime contract query")
+		return
+	}
+	if profiles, present := query["profile"]; present {
+		if len(profiles) != 1 || (profiles[0] != "core" && profiles[0] != "pi") {
+			jsonError(w, http.StatusBadRequest, "profile must be specified once and equal pi or core")
+			return
+		}
+		if profiles[0] == "core" {
+			projection = CoreRuntimeContractProjection
+		}
+	}
+	contract, err := projection()
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "runtime contract unavailable")
 		return

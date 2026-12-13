@@ -784,12 +784,14 @@ func (s *Server) handleGetObservationSaveResult(w http.ResponseWriter, r *http.R
 
 var capturePromptForSave = (*store.Store).CapturePromptForSave
 
+type addObservationRequest struct {
+	store.AddObservationParams
+	CapturePrompt *bool  `json:"capture_prompt,omitempty"`
+	CurrentPrompt string `json:"current_prompt,omitempty"`
+}
+
 func (s *Server) handleAddObservation(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		store.AddObservationParams
-		CapturePrompt *bool  `json:"capture_prompt,omitempty"`
-		CurrentPrompt string `json:"current_prompt,omitempty"`
-	}
+	var body addObservationRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return

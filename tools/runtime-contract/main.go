@@ -1,4 +1,4 @@
-// Command runtime-contract prints the Go-owned Pi HTTP runtime projection.
+// Command runtime-contract prints the Go-owned HTTP runtime projections.
 package main
 
 import (
@@ -15,7 +15,8 @@ import (
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("runtime-contract", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	check := flags.Bool("check", false, "check plugin/pi/runtime-contract.json without writing files")
+	profile := flags.String("profile", "pi", "HTTP contract profile (pi or core)")
+	check := flags.Bool("check", false, "check the selected projection without writing files")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -26,7 +27,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "runtime-contract: unexpected arguments; use -help")
 		return 2
 	}
-	projection, err := server.RuntimeContractProjection()
+	file, label, suffix := "plugin/pi/runtime-contract.json", "Pi", ""
+	project := server.RuntimeContractProjection
+	switch *profile {
+	case "pi":
+	case "core":
+		file, label, suffix = "plugin/pi/core-http-v1.json", "Core", " -profile core"
+		project = server.CoreRuntimeContractProjection
+	default:
+		fmt.Fprintln(stderr, "runtime-contract: profile must be pi or core")
+		return 2
+	}
+	projection, err := project()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "runtime-contract: %v\n", err)
 		return 1
@@ -38,16 +50,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	data = append(data, '\n')
 	if *check {
-		existing, err := os.ReadFile("plugin/pi/runtime-contract.json")
+		existing, err := os.ReadFile(file)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "runtime-contract: read expected projection: %v\n", err)
 			return 1
 		}
 		if !bytes.Equal(existing, data) {
-			_, _ = fmt.Fprintln(stderr, "runtime-contract: expected projection is stale; regenerate with go run ./tools/runtime-contract")
+			_, _ = fmt.Fprintln(stderr, "runtime-contract: expected projection is stale; regenerate with go run ./tools/runtime-contract"+suffix)
 			return 1
 		}
-		_, _ = fmt.Fprintln(stdout, "Pi HTTP runtime projection is current")
+		_, _ = fmt.Fprintln(stdout, label+" HTTP runtime projection is current")
 		return 0
 	}
 	if _, err := stdout.Write(data); err != nil {

@@ -16,7 +16,7 @@ import { Type } from "typebox";
 import { ArchiveOutcome, buildRecoveryNotice, extractCompactedSummary } from "./compaction-recovery.js";
 import { compactResultStatus, humanToolName, renderCallText, renderResultText } from "./memory-tool-chrome.js";
 import { redactPrivateTags, redactUrlPath, redactValue } from "./private-redaction.js";
-import { runtimeContractIdentity, runtimeContractID, RuntimeContractMismatchError } from "./runtime-contract.js";
+import { coreProfile, runtimeTools, runtimeContractIdentity, runtimeContractID, RuntimeContractMismatchError } from "./runtime-contract.js";
 
 function optionalEnvironmentValue(value: string | undefined): string | undefined {
   return value?.trim() ? value : undefined;
@@ -86,33 +86,8 @@ const ENGRAM_STARTUP_RETRY_MAX_MS = 60000;
 const ENGRAM_VERSION_PROBE_TIMEOUT_MS = 2000;
 const ENGRAM_DETERMINISTIC_RETRY_MS = 5000;
 
-const ENGRAM_TOOLS = [
-  "mem_search",
-  "mem_search_prompts",
-  "mem_save",
-  "mem_update",
-  "mem_consolidate",
-  "mem_suggest_topic_key",
-  "mem_save_prompt",
-  "mem_session_summary",
-  "mem_session_finalize",
-  "mem_context",
-  "mem_get_observation",
-  "mem_session_start",
-  "mem_session_end",
-  "mem_current_project",
-  "mem_doctor",
-  "mem_capture_passive",
-  "mem_review",
-  "mem_judge",
-  "mem_judge_many",
-  "mem_compare",
-  "mem_list_projects",
-  "mem_pin",
-  "mem_unpin",
-] as const;
-
-const ENGRAM_TOOL_NAMES = new Set<string>(ENGRAM_TOOLS);
+const ENGRAM_TOOL_NAMES = new Set<string>(runtimeTools);
+const diagnosticTool = coreProfile ? "the Engram CLI diagnostics" : "mem_doctor";
 
 // Tools no injected protocol names leave the per-turn declarations while codemode or tool_search
 // can reach them; otherwise they are re-registered direct (#2347). mem_doctor stays direct:
@@ -226,6 +201,10 @@ When outcome-specific compaction recovery guidance is present, follow it. If a
 compacted summary appears without that guidance, save it immediately with
 \`mem_session_summary\`, then call \`mem_context\` before continuing.
 `;
+
+const activeInstructions = coreProfile
+  ? "Engram core: use mem_context for relevant recall, mem_search for a specific topic, mem_get_observation for full details and mem_timeline for neighboring events. Use mem_update with expected_project for an existing record. Use mem_save for new durable knowledge. Never invent a session ID. For significant handoffs, save a summary once with type session_summary, a title and content. Keep unresolved conflicts pending. Complete memory work before the final reply. Pi handles session identity. Follow the compaction notice to avoid duplicate summaries."
+  : MEMORY_INSTRUCTIONS;
 
 interface FetchOptions {
   method?: string;
@@ -816,7 +795,7 @@ async function ensureRuntimeQualification(signal?: AbortSignal, startupDeadline?
         const probe = (async () => {
           let attempt = { endpoint, token, headers: transportHeaders() };
           let recovered = false;
-          const request = () => fetch(`${attempt.endpoint}/runtime-contract`, { headers: attempt.headers, signal: controller.signal });
+          const request = () => fetch(`${attempt.endpoint}/runtime-contract${coreProfile ? "?profile=core" : ""}`, { headers: attempt.headers, signal: controller.signal });
           let response: Response;
           try { response = await request(); }
           catch (error) {
@@ -861,7 +840,7 @@ async function ensureRuntimeQualification(signal?: AbortSignal, startupDeadline?
         if (error instanceof RuntimeContractError) throw error;
         if (error instanceof RuntimeContractMismatchError) throw runtimeContractFailure(error.message);
         if (error instanceof EngramUnavailableError || isConnectionRefusedError(error)) {
-          throw new EngramUnavailableError("gentle-engram could not reach the Engram HTTP server. Run mem_doctor or restart Engram.");
+          throw new EngramUnavailableError(`gentle-engram could not reach the Engram HTTP server. Run ${diagnosticTool} or restart Engram.`);
         }
         // Never echo fetch errors, raw metadata, URL credentials or private bindings.
         throw runtimeContractFailure(error instanceof SyntaxError ? "malformed JSON contract" : "unreadable or invalid contract");
@@ -2160,7 +2139,7 @@ async function initialize(cwd: string): Promise<void> {
 function normalizeInitializationError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof RuntimeContractError || error instanceof EngramUnavailableError) return error;
-  const normalized = `gentle-engram could not initialize the Engram memory provider at ${ENGRAM_URL}: ${message}. Run mem_doctor or start Engram manually, and verify ENGRAM_URL/ENGRAM_PORT/ENGRAM_BIN.`;
+  const normalized = `gentle-engram could not initialize the Engram memory provider at ${ENGRAM_URL}: ${message}. Run ${diagnosticTool} or start Engram manually, and verify ENGRAM_URL/ENGRAM_PORT/ENGRAM_BIN.`;
   return error instanceof ForeignOwnershipError
     ? new ForeignOwnershipError(error.evidence, normalized)
     : new Error(normalized);
@@ -2912,12 +2891,12 @@ function unreachableMessage(failure: EngramTransportFailure | undefined): string
   }
   if (failure?.operation === "write" && failure.outcome === "unknown") {
     if (failure.operationID) return `gentle-engram could not confirm the observation save. Its outcome is unknown — do NOT blindly retry with a new operation. Operation ID: ${failure.operationID}. Read-only recovery: GET /observations/save-result?operation_id=${failure.operationID} on the original Engram server.`;
-    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search or mem_doctor first.`;
+    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search or ${diagnosticTool} first.`;
   }
   if (failure?.outcome === "timed_out") {
-    return `gentle-engram ${failure.operation} timed out after ${failure.timeoutMs}ms waiting for the Engram HTTP server at ${ENGRAM_URL}. The bounded read policy was exhausted; run mem_doctor or retry the read when the server is healthy.`;
+    return `gentle-engram ${failure.operation} timed out after ${failure.timeoutMs}ms waiting for the Engram HTTP server at ${ENGRAM_URL}. The bounded read policy was exhausted; run ${diagnosticTool} or retry the read when the server is healthy.`;
   }
-  return `gentle-engram could not reach the Engram HTTP server at ${ENGRAM_URL}. The Pi-native mem_* tools are registered, but the native memory provider is not currently responding. Run mem_doctor or restart Engram.`;
+  return `gentle-engram could not reach the Engram HTTP server at ${ENGRAM_URL}. The Pi-native mem_* tools are registered, but the native memory provider is not currently responding. Run ${diagnosticTool} or restart Engram.`;
 }
 
 async function executeMemoryTool(toolName: string, params: Record<string, unknown>, ctx: MemoryToolContext, signal?: AbortSignal, appendEntry?: ExtensionAPI["appendEntry"]) {
@@ -2968,15 +2947,19 @@ async function executeMemoryTool(toolName: string, params: Record<string, unknow
 // direct. Pi activates a tool whose exposure changes to direct like a newly registered tool,
 // still subject to --tools allowlists and exclusions.
 function registerMemoryTools(pi: ExtensionAPI): () => void {
-  let deferredExposed = false;
-  for (const toolName of ENGRAM_TOOLS) register(toolName, ENGRAM_DEFERRED_TOOLS.has(toolName));
+  const deferred = new Set<string>();
+  for (const toolName of ENGRAM_TOOL_NAMES) {
+    const defer = !coreProfile && ENGRAM_DEFERRED_TOOLS.has(toolName);
+    if (defer) deferred.add(toolName);
+    register(toolName, defer);
+  }
   return () => {
-    if (deferredExposed) return;
-    deferredExposed = true;
-    for (const toolName of ENGRAM_DEFERRED_TOOLS) register(toolName as (typeof ENGRAM_TOOLS)[number], false);
+    for (const toolName of deferred) register(toolName, false);
+    deferred.clear();
   };
 
-  function register(toolName: (typeof ENGRAM_TOOLS)[number], deferred: boolean): void {
+  function register(toolName: string, deferred: boolean): void {
+    if (!MEMORY_TOOL_SCHEMAS[toolName]) throw new Error("Missing bundled Engram input schema");
     pi.registerTool({
       name: toolName,
       label: `Engram: ${humanToolName(toolName)}`,
@@ -3297,7 +3280,7 @@ export default function registerEngram(pi: ExtensionAPI) {
     }
     const systemPrompt = ENGRAM_DEFER_MEMORY
       ? event.systemPrompt
-      : event.systemPrompt.length > 0 ? `${event.systemPrompt}\n\n${MEMORY_INSTRUCTIONS}` : MEMORY_INSTRUCTIONS;
+      : event.systemPrompt.length > 0 ? `${event.systemPrompt}\n\n${activeInstructions}` : activeInstructions;
     const state = sessionId ? lifecycle(ctx, sessionId) : undefined;
     if (state) state.awaitingInitialUserMessage = true;
     const epoch = state?.epoch;
@@ -3306,7 +3289,7 @@ export default function registerEngram(pi: ExtensionAPI) {
     // (pi#5581), so newer Pi receives the text through the per-run structured options instead.
     const options = event.systemPromptOptions && typeof event.systemPromptOptions === "object" ? event.systemPromptOptions : undefined;
     if (sessionCannotReachDeferredTools(options)) exposeDeferredMemoryTools();
-    if (options && !selectionLacksMemoryTools(options) && !ENGRAM_DEFER_MEMORY) appendPromptSection(options, MEMORY_INSTRUCTIONS);
+    if (options && !selectionLacksMemoryTools(options) && !ENGRAM_DEFER_MEMORY) appendPromptSection(options, activeInstructions);
     const message = pendingRecoveryNotice !== undefined && sessionId === pendingRecoveryNotice.sessionId
       ? { customType: "engram-compaction-recovery", content: pendingRecoveryNotice.content, display: false }
       : undefined;

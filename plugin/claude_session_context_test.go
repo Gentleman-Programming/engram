@@ -19,7 +19,7 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 	requireHookBinaries(t)
 	binary := bashScriptPath(t, buildEngramBinary(t))
 	for _, script := range []string{"session-start.sh", "post-compaction.sh"} {
-		for _, mode := range []string{"full", "slim"} {
+		for _, mode := range []string{"full", "slim", "core"} {
 			t.Run(script+"/"+mode, func(t *testing.T) {
 				root := t.TempDir()
 				db, err := store.New(store.FallbackConfig(filepath.Join(root, "data")))
@@ -75,7 +75,7 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 				}
 				input, _ := json.Marshal(map[string]string{"session_id": host, "cwd": root, "source": "resume"})
 				output, diagnostic := runHookWithStderr(t, script, string(input), map[string]string{
-					"ENGRAM_URL": endpoint.URL, "ENGRAM_DATA_DIR": filepath.Join(root, "data"),
+					"ENGRAM_PROFILE": mode, "ENGRAM_URL": endpoint.URL, "ENGRAM_DATA_DIR": filepath.Join(root, "data"),
 					"PATH": stubDir + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME": root, "USERPROFILE": root, "CURL_HOME": root,
 				})
 				if got := registrations.Load(); got != 1 {
@@ -93,7 +93,14 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 				if strings.Contains(output, "ACTIVE PROTOCOL") != (mode == "full") {
 					t.Fatalf("protocol mode changed: %q", output)
 				}
-				if script == "post-compaction.sh" && !strings.Contains(output, "FIRST: Call mem_session_summary") {
+				if mode == "core" {
+					if !strings.Contains(output, "Engram core") || strings.Contains(output, "mem_session_") || strings.Contains(output, "mem_review") {
+						t.Fatalf("wrong profile: %q", output)
+					}
+					if script == "post-compaction.sh" && !strings.Contains(output, "mem_save with type session_summary") {
+						t.Fatal("missing core summary")
+					}
+				} else if script == "post-compaction.sh" && !strings.Contains(output, "FIRST: Call mem_session_summary") {
 					t.Fatal("compaction recovery instruction missing")
 				}
 			})

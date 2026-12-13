@@ -64,6 +64,7 @@ function canonicalEngramToolName(tool: string): string {
 // ─── Memory Instructions ─────────────────────────────────────────────────────
 // These get injected into the agent's context so it knows to call mem_save.
 
+const CORE_PROFILE = process.env.ENGRAM_PROFILE === "core"
 const MEMORY_INSTRUCTIONS = `# Engram Persistent Memory — Protocol
 
 You have access to Engram, a persistent memory system that survives across sessions and compactions.
@@ -949,19 +950,20 @@ export const Engram: Plugin = async (ctx) => {
     // the passive capture endpoint so the server extracts learnings.
 
     "tool.execute.before": async (input, output) => {
-      if (!SESSION_ATTRIBUTED_WRITE_TOOLS.has(canonicalEngramToolName(input.tool))) return
+      const tool = canonicalEngramToolName(input.tool)
+      if (!SESSION_ATTRIBUTED_WRITE_TOOLS.has(tool)) return
       const failure = { reason: "session-unavailable-or-invalid-chain" }
+      const sessionError = () => new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${tool} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
       const authoritativeSessionID = await resolveAuthoritativeSessionID(input.sessionID, failure)
       if (!authoritativeSessionID) {
-        throw new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${canonicalEngramToolName(input.tool)} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
+        throw sessionError()
       }
       const registered = await ensureSession(authoritativeSessionID, true)
       const confirmedSessionID = await resolveAuthoritativeSessionID(input.sessionID, failure)
       if (confirmedSessionID !== authoritativeSessionID) {
-        throw new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${canonicalEngramToolName(input.tool)} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
+        throw sessionError()
       }
       if (!registered) {
-        const tool = canonicalEngramToolName(input.tool)
         if (!disposed && projectAmbiguous && ["mem_save", "mem_save_prompt", "mem_session_summary"].includes(tool)) {
           const id = effectiveSessions.get(authoritativeSessionID)?.id ?? authoritativeSessionID
           recoverySessions.set(authoritativeSessionID, { id, project: typeof output.args.project === "string" ? output.args.project : "", completed: false })
@@ -1032,10 +1034,13 @@ export const Engram: Plugin = async (ctx) => {
     // messages that would break these models. See: GitHub issue #23.
 
     "experimental.chat.system.transform": async (input, output) => {
+      const protocol = CORE_PROFILE
+        ? "Engram core is active. Use the registered engram_mem_* names. OpenCode binds the session for mem_save. Do not supply a session ID. Use mem_update with expected_project for corrections."
+        : MEMORY_INSTRUCTIONS
       if (output.system.length > 0) {
-        output.system[output.system.length - 1] += "\n\n" + MEMORY_INSTRUCTIONS
+        output.system[output.system.length - 1] += "\n\n" + protocol
       } else {
-        output.system.push(MEMORY_INSTRUCTIONS)
+        output.system.push(protocol)
       }
 
       // ── Save nudge ──────────────────────────────────────────────────────────
@@ -1135,7 +1140,8 @@ export const Engram: Plugin = async (ctx) => {
       // Runtime compaction context must never cross session boundaries. If the
       // authoritative session cannot be resolved or registered, skip this
       // injection rather than falling back to project-wide manual context.
-      if (sessionId && await ensureSession(sessionId, true)) {
+      const registered = sessionId && await ensureSession(sessionId, true)
+      if (registered) {
         const data = await engramFetch(
           `/context/compaction?session_id=${encodeURIComponent(effectiveSessions.get(sessionId)!.id)}`
         )
@@ -1144,6 +1150,14 @@ export const Engram: Plugin = async (ctx) => {
         }
       }
 
+      if (CORE_PROFILE) {
+        if (!registered) {
+          output.context.push("Preserve the summary in this handoff. Wait for the host to confirm session registration before saving.")
+          return
+        }
+        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search. Keep the session open.")
+        return
+      }
       // Tell the compressor to instruct the new agent to persist the
       // compacted summary to Engram. The new agent reads the compacted
       // summary and this instruction, then saves it as a session summary.

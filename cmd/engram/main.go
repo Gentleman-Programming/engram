@@ -1347,6 +1347,10 @@ func cmdMCP(cfg store.Config) {
 	defer stopAutosync()
 
 	mcpCfg := mcp.MCPConfig{DefaultProject: projectOverride, Version: version}
+	// Setup uses agent. A host-wide core selection also covers its plugin hooks.
+	if os.Getenv("ENGRAM_PROFILE") == "core" && (toolsFilter == "" || toolsFilter == "agent") {
+		toolsFilter = "core"
+	}
 	allowlist := resolveMCPTools(toolsFilter)
 	mcpSrv := newMCPServerWithConfig(s, mcpCfg, allowlist)
 
@@ -4143,6 +4147,7 @@ Commands:
   mcp [--tools=PROFILE] [--project NAME]
                      Start MCP server (stdio transport, for any AI agent)
                         Profiles: agent (%d tools), admin (%d tools), all (default, %d)
+                       Core: --tools=core (6 tools) or ENGRAM_PROFILE=core for the host
                        Combine: --tools=agent,admin or pick individual tools
                        Example: engram mcp --tools=agent
                        --project NAME  Set process-level default project (overrides cwd detection).

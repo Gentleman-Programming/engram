@@ -61,7 +61,7 @@ Reader and status guide:
 | MCP tool inventory                     | DOCS.md "MCP Tools"                 | `internal/mcp/mcp.go` registrations + `ProfileAgent`/`ProfileAdmin`          | `docs/ARCHITECTURE.md` tool table; `docs/AGENT-SETUP.md` setup claims; `docs/PLUGINS.md` comparison table; README.md intent table (subset) |
 | Tool input schemas                     | DOCS.md per-tool sections           | `internal/mcp/mcp.go` (live schemas); `internal/mcp/testdata/tool-contract-v1.json` (test-enforced v1 compatibility baseline; change only when intentionally changed) | (none)                                                                                                                                     |
 | Agent contract foundation              | docs/AGENT-CONTRACT.md              | `internal/mcp/agent_contract.go` plus the existing Go MCP registrations/profile | `docs/contracts/agent-contract-v1.json` (generated; Pi/runtime parity is not yet implemented) |
-| Pi HTTP server contract                | docs/RUNTIME-CONTRACT.md            | `internal/server/runtime_contract.go` actual route bindings and stable projection | `internal/server/runtime_contract_test.go`; `internal/server/runtime_contract_current_test.go`; `tools/runtime-contract/`; `plugin/pi/runtime-contract.json` (generated; Pi consumer deferred) |
+| Core and Pi HTTP contracts             | docs/RUNTIME-CONTRACT.md            | `internal/server/runtime_contract.go` actual route bindings and stable projection | `internal/server/runtime_contract_test.go`; `internal/server/runtime_contract_current_test.go`; `tools/runtime-contract/`; `plugin/pi/runtime-contract.json`; `plugin/pi/core-http-v1.json`; `internal/server/core_contract_test.go` |
 | SQLite schema                          | DOCS.md "Database Schema"           | `internal/store/store.go` `Store.migrate`                                    | (none)                                                                                                                                     |
 | Memory Protocol                        | `DOCS.md#memory-protocol-full-text` | (none; prose contract)                                                       | `skills/memory-protocol/SKILL.md`; `memoryProtocolMarkdown` embedded in `internal/setup`; `plugin/*/skills/memory/SKILL.md`                |
 | Setup instructions and per-agent paths | docs/AGENT-SETUP.md                 | `internal/setup/agents.go` + `setup.go`                                      | README.md setup table                                                                                                                      |
@@ -1424,9 +1424,13 @@ Returns success even when cwd is ambiguous — empty `project` + non-empty `avai
 
 ## MCP Tools (27 tools)
 
+The optional [core profile](docs/AGENT-SETUP.md#six-tool-core-profile) exposes six
+operations. Use `--tools=core` for MCP alone or launch the supported host with
+`ENGRAM_PROFILE=core` to coordinate its hooks and tools.
+
 The [Go-owned agent contract foundation](docs/AGENT-CONTRACT.md) describes the
 23-tool `agent` profile, not the 27-tool `all` inventory. Agent and admin profiles
-share exactly `mem_judge_many` and `mem_session_finalize`; the admin-only
+share exactly `mem_judge_many` and `mem_session_finalize`; the admin tools
 `mem_delete`, `mem_stats`, `mem_timeline`, and `mem_merge_projects` remain excluded
 from the artifact. The two shared operations and `mem_consolidate` remain
 Go/MCP-only: this foundation adds no Pi support or runtime negotiation.

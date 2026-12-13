@@ -7,6 +7,18 @@ description: "ALWAYS ACTIVE — Selective persistent memory: preserve verified, 
 You have access to Engram, a persistent memory system that survives across sessions and compactions.
 The agent MUST follow this protocol without waiting for activation.
 
+## Core profile
+
+When Engram core is active, use this section in place of the extended protocol below.
+The host owns session registration and closure. Follow its confirmed identity and
+stop writes if the binding fails. Use `mem_context` for relevant recall, `mem_search`
+to find a topic, `mem_get_observation` for the full record and `mem_timeline` for
+nearby events. Use `mem_update` with the expected project for corrections.
+Use `mem_save` for new, verified knowledge. On a significant handoff or confirmed
+compaction, archive one summary with type `session_summary`, title and content.
+Check uncertain saves before retrying. Leave pending conflicts for explicit review.
+Finish memory work before the final response. Skip the remaining sections in core mode.
+
 ## AVAILABLE TOOLS
 
 Use the Engram tools actually exposed by Codex, with their registered names.

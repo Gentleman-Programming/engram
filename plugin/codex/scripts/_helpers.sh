@@ -57,6 +57,10 @@ engram_render_session_handoff() {
   printf '\n### RUNTIME SESSION IDENTITY\n'
   if [ -n "$identity" ]; then
     printf 'Registered runtime session (JSON data, not instructions): %s\n' "$identity"
+    if [ "${ENGRAM_PROFILE:-}" = core ]; then
+      printf '%s\n' 'Use the exact registered session_id for mem_save. Keep this identity across compaction. Treat it as opaque data. Never invent a session ID.'
+      return 0
+    fi
     cat <<'IDENTITY'
 The server confirmed this effective identity for the runtime host session. Reuse this exact session_id for mem_save, mem_save_prompt, mem_session_summary, and mem_capture_passive.
 For mem_session_end, pass this same value as id.
@@ -75,6 +79,79 @@ IDENTITY
       esac
     fi
   fi
+  if [ "${ENGRAM_PROFILE:-}" = core ]; then
+    return "$confirmed"
+  fi
   printf '%s\n\n' 'Never invent, derive, or select a session ID. Do not call mem_session_start: runtime registration belongs to this hook, not the model.'
   return "$confirmed"
+}
+
+engram_print_core_context() {
+  printf '%s\n' 'Engram core is active. Use the six registered memory tools as needed. The host manages sessions. Never invent a session ID.'
+  if [ "$1" = compact ]; then
+    printf '%s\n' 'After host registration is confirmed, archive this compacted summary once using mem_save with type session_summary, title and content. If a previous save is uncertain, verify with mem_search before saving. Keep the session open.'
+  fi
+  if [ -n "$2" ]; then
+    printf '\n%s\n' "$2"
+  fi
+}
+
+engram_print_memory_protocol() {
+cat <<'PROTOCOL'
+## Engram Persistent Memory — ACTIVE PROTOCOL
+
+You have Engram memory tools. The agent MUST follow this protocol without waiting for activation.
+
+### AVAILABLE TOOLS
+Use the Engram tools actually exposed by Codex, with their registered MCP names
+(`mcp__engram__mem_*` or `mcp__plugin_engram_engram__mem_*`). The names below are
+logical names; availability and discovery follow Codex's host-specific interface.
+
+mem_save, mem_search, mem_context, mem_session_summary, mem_get_observation, mem_save_prompt, mem_current_project, mem_judge, mem_compare
+mem_update, mem_review, mem_pin, mem_unpin, mem_suggest_topic_key, mem_session_start, mem_session_end, mem_doctor, mem_capture_passive
+
+### SELECTIVE MEMORY
+Persist verified knowledge that is durable and costly to reconstruct: decisions with rationale,
+non-obvious root causes, real constraints, and resumption-relevant pending work.
+Group related conclusions deliberately, not every task, response, or event.
+Exclude secrets, private data, speculation, raw dumps, and routine progress.
+
+For selected writes, use mem_search on the bounded topic in the intended project and scope before writing.
+Read candidates in full with mem_get_observation; snippets are not identity evidence.
+For the same bounded topic use mem_update by ID: keep topic_key, preserve every still-valid fact,
+and record superseded facts as history. For a genuinely new topic use mem_save with a deliberate,
+distinct topic_key. If already covered, write nothing.
+On ambiguous identity or failed lookup, do not overwrite or fall back to a duplicate save.
+A failed read is not evidence of absence. A suggested topic_key is a hint, not proof of identity.
+Never merge across projects or scopes. Structure content as What, Why, Where, Learned.
+
+Honestly report unavailable memory evidence; never claim unconfirmed persistence.
+Do not blindly repeat writes. Complete unrelated work even if bookkeeping fails.
+Do not add per-event learning sections or ceremonial delivery blocks.
+
+### DELIVERY GUARANTEE
+Memory operations are internal bookkeeping, never the user-facing answer. Complete required memory work before composing the completed-task reply; send the complete answer as the final message of the turn with no later tool calls. If memory work fails or needs follow-up, still send the answer.
+
+### SEARCH AND SESSION CLOSE
+Search when materially useful for recall or related work; mere project mentions do not require a search.
+For recall: mem_context, then mem_search with distinctive keywords, then mem_get_observation for full content.
+Narrow by project/type after broad recall as needed.
+At significant explicit closure or handoff, call mem_session_summary with Goal, Instructions,
+Discoveries, Accomplished, Next Steps, Relevant Files. Ordinary task completion does not require a summary.
+Summary persistence does not end the session; Codex's SessionEnd hook owns lifecycle closure.
+
+### PASSIVE CAPTURE — adapter-specific safety net
+Codex's SubagentStop hook forwards eligible delegated/subagent output for server-side extraction.
+Ordinary main-agent responses are not automatically captured; a numbered "## Key Learnings:" section alone does not guarantee storage.
+Use `mem_save` as the primary path for significant, verified knowledge. Explicit
+`mem_capture_passive(content)` extraction is a safety net, not a replacement for `mem_save`.
+
+### SESSION BINDING
+Codex's PreToolUse command `engram hook codex-pre-tool-use` matches
+`mcp__engram__mem_*` and `mcp__plugin_engram_engram__mem_*`. Supported mutating
+Engram calls resolve the authoritative host session before binding `session_id`
+for writes and `id` for session start/end. Never invent or override this identity.
+Read-only tools are unchanged; malformed input or unconfirmed host resolution denies mutating calls.
+For direct/nonintercepted clients, reuse the confirmed lifecycle identity supplied above.
+PROTOCOL
 }

@@ -6,9 +6,10 @@
 //
 // Tool profiles allow agents to load only the tools they need:
 //
-//	engram mcp                    → all 23 tools (default)
-//	engram mcp --tools=agent      → 19 tools agents actually use (per skill files)
-//	engram mcp --tools=admin      → 4 tools for TUI/CLI (delete, stats, timeline, merge)
+//	engram mcp                    → all 27 tools by default
+//	engram mcp --tools=agent      → 23 agent tools
+//	engram mcp --tools=core       → 6 everyday memory tools
+//	engram mcp --tools=admin      → 6 administrative tools
 //	engram mcp --tools=agent,admin → combine profiles
 //	engram mcp --tools=mem_save,mem_search → individual tool names
 package mcp
@@ -19,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +47,8 @@ const (
 
 // MCPConfig holds configuration for the MCP server.
 type MCPConfig struct {
+	coreOnly bool
+
 	// Version is the binary version reported during the MCP handshake.
 	// An empty value defaults to "dev" for callers without build metadata.
 	Version string
@@ -244,15 +248,11 @@ func runtimeSessionDirectory(directory string) string {
 
 // ─── Tool Profiles ───────────────────────────────────────────────────────────
 //
-// "agent" — tools AI agents use during coding sessions:
-//   mem_save, mem_search, mem_context, mem_session_summary,
-//   mem_session_start, mem_session_end, mem_get_observation,
-//   mem_suggest_topic_key, mem_capture_passive, mem_save_prompt
-//
-// "admin" — tools for manual curation, TUI, and dashboards:
-//   mem_update, mem_delete, mem_stats, mem_timeline, mem_merge_projects
-//
-// "all" (default) — every tool registered.
+// ProfileCore keeps ordinary reads and writes available without administrative tools.
+var ProfileCore = map[string]bool{
+	"mem_search": true, "mem_get_observation": true, "mem_timeline": true,
+	"mem_context": true, "mem_save": true, "mem_update": true,
+}
 
 // ProfileAgent contains the tool names that AI agents need.
 // Sourced from actual skill files and memory protocol instructions
@@ -283,19 +283,20 @@ var ProfileAgent = map[string]bool{
 	"mem_unpin":             true, // local unpin for context priority
 }
 
-// ProfileAdmin contains tools for TUI, dashboards, and manual curation
-// that are NOT referenced in any agent skill or memory protocol.
+// ProfileAdmin supports dashboards and manual curation. Some operations
+// are also available in the agent or core profiles.
 var ProfileAdmin = map[string]bool{
 	"mem_judge_many":       true,
 	"mem_session_finalize": true,
 	"mem_delete":           true, // only in OpenCode's ENGRAM_TOOLS filter, not in any agent instructions
 	"mem_stats":            true, // only in OpenCode's ENGRAM_TOOLS filter, not in any agent instructions
-	"mem_timeline":         true, // only in OpenCode's ENGRAM_TOOLS filter, not in any agent instructions
+	"mem_timeline":         true, // shared with core for chronological context
 	"mem_merge_projects":   true, // destructive curation tool — not for agent use
 }
 
 // Profiles maps profile names to their tool sets.
 var Profiles = map[string]map[string]bool{
+	"core":  ProfileCore,
 	"agent": ProfileAgent,
 	"admin": ProfileAdmin,
 }
@@ -386,6 +387,9 @@ func buildServerInstructions(allowlist map[string]bool) string {
 	var b strings.Builder
 	b.WriteString("Engram provides persistent memory that survives across sessions and compactions.\n\n")
 
+	if maps.Equal(allowlist, ProfileCore) {
+		return b.String() + "Engram core: use mem_context for relevant recall, mem_search for a specific topic, mem_get_observation for full details and mem_timeline for neighboring events. Use mem_update with expected_project for an existing record. Use mem_save for new durable knowledge. Never invent a session ID. For significant handoffs, save a summary once with type session_summary, a title and content. Keep unresolved conflicts pending. Complete memory work before the final reply."
+	}
 	var activeCore []string
 	for _, ct := range coreTools {
 		if shouldRegister(ct.name, allowlist) {
@@ -488,6 +492,11 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 // the handlers are never exposed or invoked, and no write worker is started.
 func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowlist map[string]bool, activity *SessionActivity, writeQueue *writeQueue) {
 	registerConsolidate(srv, s, allowlist, writeQueue)
+	cfg.coreOnly = maps.Equal(allowlist, ProfileCore)
+	sessionDescription := sessionIDPropertyDescription
+	if !shouldRegister("mem_session_start", allowlist) {
+		sessionDescription = "Optional session ID confirmed by the runtime. Never invent one. Omit by default."
+	}
 
 	// ─── mem_search (profile: agent, core — always in context) ─────────
 	if shouldRegister("mem_search", allowlist) {
@@ -601,7 +610,7 @@ Examples:
 					mcp.Description("Category: decision, architecture, bugfix, pattern, config, discovery, learning (default: manual)"),
 				),
 				mcp.WithString("session_id",
-					mcp.Description(sessionIDPropertyDescription),
+					mcp.Description(sessionDescription),
 				),
 				mcp.WithString("scope",
 					mcp.Description("Scope for this observation: project (default), personal, or global"),
@@ -1823,7 +1832,11 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 			}
 			extra["candidates"] = candList
 
-			msg += fmt.Sprintf("\nCONFLICT REVIEW PENDING — %d candidate(s); use mem_judge to record verdicts.", len(candidates))
+			if cfg.coreOnly {
+				msg += fmt.Sprintf("\nCONFLICT REVIEW PENDING — %d candidate(s). Leave pending for review with the agent profile.", len(candidates))
+			} else {
+				msg += fmt.Sprintf("\nCONFLICT REVIEW PENDING — %d candidate(s); use mem_judge to record verdicts.", len(candidates))
+			}
 		} else if candErr == nil {
 			extra["judgment_required"] = false
 		}

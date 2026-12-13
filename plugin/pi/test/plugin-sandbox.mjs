@@ -22,6 +22,9 @@ export const PLUGIN_ROOT = ROOT;
 export async function createPluginSandbox(parent, { controlledDelay, realTypeBox = false } = {}) {
   const sandbox = join(parent, "plugin");
   await mkdir(sandbox, { recursive: true });
+  if (process.env.ENGRAM_PROFILE === "core") {
+    await copyFile(join(ROOT, "core-http-v1.json"), join(sandbox, "core-http-v1.json"));
+  }
   for (const file of PLUGIN_SOURCES) {
     await copyFile(join(ROOT, file), join(sandbox, file));
   }

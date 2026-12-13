@@ -942,6 +942,7 @@ test("normalization preserves typed ownership evidence without text classificati
     constructor(evidence, message) { super(message); this.evidence = evidence; }
   }
   const normalize = new Function("ForeignOwnershipError", "ENGRAM_URL", `
+    const diagnosticTool = "mem_doctor";
     class RuntimeContractError extends Error {}
     class EngramUnavailableError extends Error {}
     return function normalizeInitializationError(error) {
@@ -1754,6 +1755,7 @@ test("a typed reachability failure still schedules self-heal", async () => {
 // metadata itself, so it must not recursively await the current qualification flight.
 async function controlledOwnedQualification(incompatible = false) {
   const factory = new Function("runtimeContractIdentity", "runtimeContractID", "RuntimeContractMismatchError", "contract", "incompatible", stripTypeScriptTypes(`function build() {
+    const coreProfile = false, diagnosticTool = "mem_doctor";
     let ENGRAM_URL = "http://retired.invalid", ownedToken = "synthetic-old";
     const SESSION_OWNED = true, SERVER_MODE = "session-owned", CONFIGURED_HTTP_TOKEN = "", CONFIGURED_ENGRAM_URL = undefined;
     let localEngramInstanceID = contract.instance_id;
@@ -2146,7 +2148,7 @@ test("an unsafe write connection failure reports the generic unavailable error",
 });
 
 test("the tool layer distinguishes uncertain writes from safe reads and registration", () => {
-  const factory = new Function("ENGRAM_URL", `return function unreachableMessage(failure) {
+  const factory = new Function("ENGRAM_URL", `const diagnosticTool = "mem_doctor"; return function unreachableMessage(failure) {
     ${extractFunctionBody("unreachableMessage", "{\n  if (failure")}
   };`);
   const unreachableMessage = factory("http://127.0.0.1:7437");
@@ -2482,11 +2484,12 @@ test("native tool fetch preserves HTTP error status", async () => {
 test("native tool unavailable error names the Pi-native HTTP path", () => {
   assert.match(source, /gentle-engram could not reach the Engram HTTP server/);
   assert.match(source, /Pi-native mem_\* tools are registered/);
-  assert.match(source, /Run mem_doctor or restart Engram/);
+  assert.match(source, /const diagnosticTool = coreProfile .* "mem_doctor"/);
+  assert.match(source, /Run \$\{diagnosticTool\} or restart Engram/);
 });
 
 test("mem_review is registered as a Pi-native executable memory tool", () => {
-  assert.match(source, /const ENGRAM_TOOLS = \[[\s\S]*"mem_review"/);
+  assert.ok(JSON.parse(readFileSync(new URL("../runtime-contract.json", import.meta.url), "utf8")).operations.mem_review);
   assert.match(source, /mem_review: Type\.Object\(\{[\s\S]*action: Type\.String\(\{ description: "Action: list \| mark_reviewed" \}\)/);
   assert.match(source, /mem_review: Type\.Object\(\{[\s\S]*project: optionalString\("Optional project selector: filters list and scopes mark_reviewed; list remains global when omitted"\)/);
   assert.doesNotMatch(source, /project: optionalString\("Optional project filter for action=list"\)/);
@@ -2495,7 +2498,7 @@ test("mem_review is registered as a Pi-native executable memory tool", () => {
   assert.match(source, /case "mem_review":[\s\S]*action === "list"[\s\S]*fetch\(`\/review\$\{queryString\(\{ project: requestedProject, limit: params\.limit, all_projects: requestedProject \? undefined : true \}\)\}`\)/);
   assert.match(source, /case "mem_review":[\s\S]*action === "mark_reviewed"[\s\S]*if \(!requestedProject\) requireResolvedProject\(\);[\s\S]*fetch\(`\/review\/mark_reviewed\$\{queryString\(\{ project: activeProject \}\)\}`/);
   assert.match(source, /case "mem_review":[\s\S]*body: \{ observation_id: params\.observation_id \|\| params\.id \}/);
-  assert.match(source, /for \(const toolName of ENGRAM_TOOLS\)[\s\S]*executeMemoryTool\(toolName/);
+  assert.match(source, /for \(const toolName of ENGRAM_TOOL_NAMES\)[\s\S]*executeMemoryTool\(toolName/);
 });
 
 test("mem_stats explicitly requests its global aggregate contract", () => {
