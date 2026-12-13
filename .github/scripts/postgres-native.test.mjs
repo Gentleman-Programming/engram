@@ -76,6 +76,38 @@ for (const failure of ['partial', 'ownership', 'version', 'extension', 'cleanup'
   });
 }
 
+test('lost ownership evidence prevents deleting a started cluster', async t => {
+  const f = fake(t);
+  await assert.rejects(cluster(f.args, () => {
+    rmSync(join(f.data(), 'postmaster.pid'));
+  }), /missing postmaster.pid/);
+  assert.equal(f.calls.some(c => c.includes('stop')), false);
+  assert.ok(existsSync(f.data()));
+});
+
+test('the native integration phase correlates DSN diagnostics with the skipped test', t => {
+  const events = [];
+  for (const [path, Test] of [
+    ['internal/cloud/cloudstore', 'TestProjectSyncControlPersists'],
+    ['internal/cloud/cloudserver', 'TestSessionAuthorityRegistrationPersistsOverHTTP'],
+    ['cmd/engram', 'TestCloudRuntimeWiresManagedTokenAuthEndToEnd'],
+  ]) {
+    const Package = 'github.com/Gentleman-Programming/engram/v3/' + path;
+    events.push({ Action: 'pass', Package, Test });
+    if (path === 'internal/cloud/cloudserver') {
+      events.push({ Action: 'output', Package, Test: 'TestSession', Output: 'requires disposable PostgreSQL via CLOUDSTORE_TEST_DSN' });
+      events.push({ Action: 'skip', Package, Test: 'TestSession' });
+    }
+    events.push({ Action: 'pass', Package });
+  }
+  const root = mkdtempSync(join(tmpdir(), 'pg-skip-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  assert.throws(() => suite(root, environment(process.env), false, (cmd, args, options) => {
+    writeFileSync(options.stdio[1], events.map(e => JSON.stringify(e)).join('\n'));
+    return { status: 0 };
+  }), /database test skipped/);
+});
+
 test('hosted verification binds a full checkout SHA to the actual event', () => {
   const sha = 'a'.repeat(40);
   assert.doesNotThrow(() => checkRevision(sha, { GITHUB_ACTIONS: 'true', GITHUB_SHA: sha }));

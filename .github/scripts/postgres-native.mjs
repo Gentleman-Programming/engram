@@ -79,11 +79,13 @@ export async function cluster({ root, run, version, role, port }, use) {
     return pid;
   };
   let pid;
+  let started = false;
   try {
     run('initdb', ['-D', data, '-U', role, '-A', 'trust', '--locale=C', '--encoding=UTF8']);
     let options = '-h 127.0.0.1 -p ' + port + ' -c unix_socket_directories=';
     if (measured) options += ' -c shared_preload_libraries=pg_stat_statements -c compute_query_id=on';
     run('pg_ctl', ['-D', data, '-l', join(root, role + '.log'), '-w', 'start', '-o', options]);
+    started = true;
     pid = owned();
     if (realpathSync(sql(admin, 'SHOW data_directory')) !== data) throw Error('unexpected data directory');
     if (sql(admin, 'SHOW server_version') !== version) throw Error('unexpected server version');
@@ -98,6 +100,8 @@ export async function cluster({ root, run, version, role, port }, use) {
       if (pid && current !== pid) throw Error('cluster ownership changed');
       run('pg_ctl', ['-D', data, '-w', 'stop', '-m', 'fast']);
       if (existsSync(pidFile)) throw Error('incomplete PostgreSQL cleanup');
+    } else if (started) {
+      throw Error('missing postmaster.pid for started cluster, retaining data directory');
     }
     rmSync(data, { recursive: true });
   }
@@ -121,10 +125,19 @@ export function suite(root, env, measurements, go = spawnSync) {
   if (result.error) throw result.error;
   console.log(label, 'go exit', result.status);
   if (result.status !== 0) throw Error('Go suite failed: ' + label);
+  // Go emits the skip reason and the terminal event separately, often interleaved across packages.
+  const dsnDiagnostics = new Set();
   for (const line of readFileSync(events, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     const event = JSON.parse(line);
-    if (event.Action === 'skip') console.log('Skipped', event.Package, event.Test);
+    const key = event.Package + '/' + event.Test;
+    if (event.Action === 'output' && event.Test && event.Output?.includes('CLOUDSTORE_TEST_DSN')) {
+      dsnDiagnostics.add(key);
+    }
+    if (event.Action === 'skip') {
+      console.log('Skipped', event.Package, event.Test);
+      if (dsnDiagnostics.has(key)) throw Error('database test skipped: ' + key);
+    }
   }
   const check = measurements
     ? ['.github/scripts/prerequisite-coverage.mjs', 'postgres-measurements', events, String(result.status)]
