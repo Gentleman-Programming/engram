@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -6081,6 +6082,29 @@ func (s *Store) deleteObservation(id int64, hardDelete bool, expected *string) e
 // from claude-mem — agents first search, then use timeline to drill into
 // the chronological neighborhood of a result.
 
+func init() {
+	// SQLite's built-in LOWER and TRIM do not match Go's Unicode-aware
+	// EqualFold/TrimSpace semantics, which legacy project values may require.
+	if err := sqlite.RegisterDeterministicScalarFunction("engram_timeline_project_matches", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			stored, storedOK := args[0].(string)
+			requested, requestedOK := args[1].(string)
+			if !storedOK || !requestedOK {
+				return int64(0), nil
+			}
+			if timelineProjectMatches(stored, requested) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		}); err != nil {
+		panic(err)
+	}
+}
+
+func timelineProjectMatches(stored, requested string) bool {
+	return strings.EqualFold(strings.TrimSpace(stored), requested)
+}
+
 func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResult, error) {
 	// 1. Get the focus observation
 	focus, err := s.GetObservation(observationID)
@@ -6088,7 +6112,7 @@ func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResul
 		return nil, fmt.Errorf("timeline: observation #%d not found: %w", observationID, err)
 	}
 
-	return s.timelineFromFocus(focus, before, after)
+	return s.timelineFromFocus(focus, nil, before, after)
 }
 
 // TimelineForProject checks the focus before reading its session. A nil project
@@ -6098,13 +6122,13 @@ func (s *Store) TimelineForProject(id int64, project *string, before, after int)
 	if err != nil {
 		return nil, errors.New("observation not found")
 	}
-	if project != nil && (focus.Project == nil || !strings.EqualFold(strings.TrimSpace(*focus.Project), *project)) {
+	if project != nil && (focus.Project == nil || !timelineProjectMatches(*focus.Project, *project)) {
 		return nil, errors.New("observation not found in resolved project")
 	}
-	return s.timelineFromFocus(focus, before, after)
+	return s.timelineFromFocus(focus, project, before, after)
 }
 
-func (s *Store) timelineFromFocus(focus *Observation, before, after int) (*TimelineResult, error) {
+func (s *Store) timelineFromFocus(focus *Observation, project *string, before, after int) (*TimelineResult, error) {
 	observationID := focus.ID
 	if before <= 0 {
 		before = 5
@@ -6119,16 +6143,53 @@ func (s *Store) timelineFromFocus(focus *Observation, before, after int) (*Timel
 		// Session might be missing for manual-save observations — non-fatal
 		session = nil
 	}
+	if session != nil && project != nil {
+		// A shared session may contain observations from several projects. Its
+		// summary and header can describe those other projects, so only expose
+		// them when both the session owner and every historical observation agree.
+		if !timelineProjectMatches(session.Project, *project) {
+			session = nil
+		} else {
+			var hasOtherProject bool
+			// idx_obs_session bounds this historical scan to one session; include
+			// deleted rows because an old foreign observation can make the summary mixed.
+			if err := s.db.QueryRow(`
+				SELECT EXISTS (
+					SELECT 1 FROM observations
+					WHERE session_id = ?
+					  AND engram_timeline_project_matches(project, ?) = 0
+				)
+			`, focus.SessionID, *project).Scan(&hasOtherProject); err != nil {
+				return nil, fmt.Errorf("timeline: session project check: %w", err)
+			}
+			if hasOtherProject {
+				session = nil
+			}
+		}
+	}
+
+	projectClause := ""
+	projectArgs := []any(nil)
+	if project != nil {
+		// Apply the same Go TrimSpace/EqualFold comparison as the focus check
+		// before LIMIT so foreign rows cannot displace neighbors.
+		projectClause = " AND engram_timeline_project_matches(project, ?) = 1"
+		projectArgs = []any{*project}
+	}
 
 	// 3. Get observations BEFORE the focus (same session, older, chronological order)
-	beforeRows, err := s.queryItHook(s.db, `
+	beforeQuery := `
 		SELECT id, session_id, type, title, content, tool_name, project,
 		       scope, topic_key, revision_count, duplicate_count, last_seen_at, created_at, updated_at, deleted_at, superseded_by_sync_id
 		FROM observations
-		WHERE session_id = ? AND id < ? AND deleted_at IS NULL
+		WHERE session_id = ? AND id < ? AND deleted_at IS NULL` + projectClause + `
 		ORDER BY id DESC
 		LIMIT ?
-	`, focus.SessionID, observationID, before)
+	`
+	beforeArgs := []any{focus.SessionID, observationID}
+	beforeArgs = append(beforeArgs, projectArgs...)
+	beforeArgs = append(beforeArgs, before)
+	beforeRows, err := s.queryItHook(s.db, beforeQuery, beforeArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: before query: %w", err)
 	}
@@ -6155,14 +6216,18 @@ func (s *Store) timelineFromFocus(focus *Observation, before, after int) (*Timel
 	}
 
 	// 4. Get observations AFTER the focus (same session, newer, chronological order)
-	afterRows, err := s.queryItHook(s.db, `
+	afterQuery := `
 		SELECT id, session_id, type, title, content, tool_name, project,
 		       scope, topic_key, revision_count, duplicate_count, last_seen_at, created_at, updated_at, deleted_at, superseded_by_sync_id
 		FROM observations
-		WHERE session_id = ? AND id > ? AND deleted_at IS NULL
+		WHERE session_id = ? AND id > ? AND deleted_at IS NULL` + projectClause + `
 		ORDER BY id ASC
 		LIMIT ?
-	`, focus.SessionID, observationID, after)
+	`
+	afterArgs := []any{focus.SessionID, observationID}
+	afterArgs = append(afterArgs, projectArgs...)
+	afterArgs = append(afterArgs, after)
+	afterRows, err := s.queryItHook(s.db, afterQuery, afterArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: after query: %w", err)
 	}
@@ -6186,9 +6251,12 @@ func (s *Store) timelineFromFocus(focus *Observation, before, after int) (*Timel
 
 	// 5. Count total observations in the session for context
 	var totalInRange int
-	s.db.QueryRow(
-		"SELECT COUNT(*) FROM observations WHERE session_id = ? AND deleted_at IS NULL", focus.SessionID,
-	).Scan(&totalInRange)
+	totalQuery := `SELECT COUNT(*) FROM observations WHERE session_id = ? AND deleted_at IS NULL` + projectClause
+	totalArgs := []any{focus.SessionID}
+	totalArgs = append(totalArgs, projectArgs...)
+	if err := s.db.QueryRow(totalQuery, totalArgs...).Scan(&totalInRange); err != nil {
+		return nil, fmt.Errorf("timeline: count query: %w", err)
+	}
 
 	return &TimelineResult{
 		Focus:        *focus,
