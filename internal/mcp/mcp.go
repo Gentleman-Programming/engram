@@ -492,6 +492,7 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 // the handlers are never exposed or invoked, and no write worker is started.
 func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowlist map[string]bool, activity *SessionActivity, writeQueue *writeQueue) {
 	registerConsolidate(srv, s, allowlist, writeQueue)
+	coreSessionGuidance := maps.Equal(allowlist, ProfileCore)
 	cfg.judgmentUnavailable = !shouldRegister("mem_judge", allowlist)
 	sessionDescription := sessionIDPropertyDescription
 	if !shouldRegister("mem_session_start", allowlist) {
@@ -634,7 +635,7 @@ Examples:
 					mcp.Description("Automatically capture the current user prompt when available. Omission defaults to true; false skips capture for automated saves. If present, must be a boolean; other values return capture_prompt must be a boolean before project resolution or writes."),
 				),
 			),
-			queuedWriteHandler(writeQueue, handleSave(s, cfg, activity)),
+			queuedWriteHandler(writeQueue, handleSaveWithSessionGuidance(s, cfg, activity, coreSessionGuidance)),
 		)
 	}
 
@@ -1618,6 +1619,10 @@ func prepareWriteProject(s *store.Store, cfg MCPConfig, activity *SessionActivit
 }
 
 func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server.ToolHandlerFunc {
+	return handleSaveWithSessionGuidance(s, cfg, activity, false)
+}
+
+func handleSaveWithSessionGuidance(s *store.Store, cfg MCPConfig, activity *SessionActivity, coreSessionGuidance bool) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		timing := beginSaveTiming()
 		if timing != nil {
@@ -1667,6 +1672,11 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 			var err error
 			sessionID, err = resolveFallbackSessionID(s, project, captureProjectEvidence(s, detRes, sessionID, projectChoice, cfg.DefaultProject))
 			if err != nil {
+				if coreSessionGuidance {
+					if guidance, ok := coreSessionRecoveryGuidance(err); ok {
+						return mcp.NewToolResultError(guidance), nil
+					}
+				}
 				return mcp.NewToolResultError("Failed to save: " + err.Error()), nil
 			}
 		}
@@ -1821,6 +1831,17 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 		detRes.Project = project
 		addImplicitGitProjectAdvisory(s, &detRes)
 		return respondWithProject(detRes, msg, extra), nil
+	}
+}
+
+func coreSessionRecoveryGuidance(err error) (string, bool) {
+	switch {
+	case errors.Is(err, errAmbiguousRuntimeSessions):
+		return "Failed to save: multiple active runtime sessions match this project and directory. The save was refused. Select or reopen the intended conversation and refresh its session binding before saving again.", true
+	case errors.Is(err, errUnresolvableHostSessionBinding):
+		return "Failed to save: host session binding cannot resolve a live session. The save was refused. Restart or reconnect the host to refresh its binding before saving again.", true
+	default:
+		return "", false
 	}
 }
 
@@ -3944,6 +3965,24 @@ var hostParentPID = os.Getppid
 // PreToolUse hook finishing before the host cancels it. Empty ID and nil error
 // mean no verified process binding; an unresolvable verified binding must reject
 // the write rather than fall back to a different session.
+var (
+	errAmbiguousRuntimeSessions       = errors.New("ambiguous runtime sessions")
+	errUnresolvableHostSessionBinding = errors.New("unresolvable host session binding")
+)
+
+type sessionResolutionError struct {
+	cause   error
+	message string
+}
+
+func (e *sessionResolutionError) Error() string { return e.message }
+
+func (e *sessionResolutionError) Is(target error) bool { return target == e.cause }
+
+func newSessionResolutionError(cause error, message string) error {
+	return &sessionResolutionError{cause: cause, message: message}
+}
+
 func resolveHostBoundSession(s *store.Store, project string) (string, error) {
 	if s == nil {
 		return "", nil
@@ -3952,7 +3991,7 @@ func resolveHostBoundSession(s *store.Store, project string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	bindingError := fmt.Errorf("host session binding cannot resolve a live session for the requested project; provide session_id explicitly or restart the host session to refresh its binding")
+	bindingError := newSessionResolutionError(errUnresolvableHostSessionBinding, "host session binding cannot resolve a live session for the requested project; provide session_id explicitly or restart the host session to refresh its binding")
 	bound, err := s.GetSession(root)
 	if err != nil {
 		return "", bindingError
@@ -3992,7 +4031,7 @@ func resolveFallbackSessionIDAtDirectory(s *store.Store, project, directory stri
 			case 1:
 				return ids[0], nil
 			default:
-				return "", fmt.Errorf("multiple active runtime sessions match the current project and directory; provide session_id, end other active matching sessions, or save independently with engram save. The resolved project is %q; pass that exact name as the --project value and never invent another. This writes to an independent project manual-save session and does not bind it to this MCP session", project)
+				return "", newSessionResolutionError(errAmbiguousRuntimeSessions, fmt.Sprintf("multiple active runtime sessions match the current project and directory; provide session_id, end other active matching sessions, or save independently with engram save. The resolved project is %q; pass that exact name as the --project value and never invent another. This writes to an independent project manual-save session and does not bind it to this MCP session", project))
 			}
 		}
 	}
