@@ -923,6 +923,55 @@ jobs:
       - name: Run e2e tests
         run: go test -tags e2e ./internal/server/...
 
+  native-e2e-tests:
+    needs: [unit-tests, e2e-tests, plugin-tests]
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Native Windows x64 E2E Tests
+            runner: windows-2025
+            target: windows/amd64
+          - name: Native macOS ARM64 E2E Tests
+            runner: macos-15
+            target: darwin/arm64
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "24"
+
+      - name: Run native server E2E suite
+        run: node .github/scripts/native-e2e.mjs ${{ matrix.target }}
+
+      - name: Preserve native E2E evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-e2e-${{ matrix.runner }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-e2e/evidence
+          if-no-files-found: error
+          retention-days: 7
+
   windows-suite:
     needs: [unit-tests, e2e-tests, plugin-tests]
     if: ${{ !cancelled() }}

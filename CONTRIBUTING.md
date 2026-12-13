@@ -150,6 +150,15 @@ OpenCode adapter integration tests with platform-specific fixtures. A failure
 in one matrix entry does not cancel the other. These native checks do not
 replace the required Linux `Unit Tests`, `E2E Tests`, or `Plugin Tests`.
 
+The `native-e2e-tests` matrix adds `Native Windows x64 E2E Tests` on
+`windows-2025` and `Native macOS ARM64 E2E Tests` on `macos-15`. Each runs
+`go test -json -count=1 -tags e2e ./internal/server/...` in a disposable
+profile. The `server-e2e` checker requires a successful package and a unique
+run and pass for each tagged test and each caller-binding subtest. Update
+the inventory in `.github/scripts/prerequisite-coverage.mjs` when adding
+cases. The `native-e2e-<runner>-<attempt>` artifacts retain Go events,
+stderr, exit status, revision and tool versions for seven days.
+
 PR Validation runs on PR opening, edits, label addition/removal, synchronization,
 and reopening. Reopening requests a fresh **Check Issue Reference** and
 **Check Issue Has status:approved** evaluation under the existing rules.

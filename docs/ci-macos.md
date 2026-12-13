@@ -171,7 +171,8 @@ or the outer job timeout may prevent reporting: absence is not success.
 | Pi real-schema capture needing locked TypeBox | Optional capture only; native Pi/OpenCode placement remains #2150. Missing Node for portable Core lifecycle is **not** optional. |
 | Node <24 rejection case; child-only helper entrypoints; TUI entry without serialization | Explicit foreign-runtime/helper/not-applicable skips, not evidence of those alternate executions. |
 
-Native tagged E2E, Race, PostgreSQL, standalone plugin suites, benchmarks and
+The separate `Native macOS ARM64 E2E Tests` check runs the tagged server suite
+in the [native E2E matrix](../CONTRIBUTING.md). Race, PostgreSQL, standalone plugin suites, benchmarks and
 Darwin amd64 execution are outside this foundation. Existing tests that run
 subprocesses remain included. #1903/#2055 retain fixture/installed-host contracts;
 #2122 retains distributed-byte smoke. No all-released-architectures guarantee.

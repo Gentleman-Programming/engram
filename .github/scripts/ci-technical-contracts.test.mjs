@@ -15,6 +15,46 @@ function discovery(text) {
 
 test('independent technical discovery in the existing Policy Helper Tests job', () => discovery(source));
 
+const nativeRunner = readFileSync(new URL('./native-e2e.mjs', import.meta.url), 'utf8');
+function nativeE2E(body, runner) {
+  assert.match(body, /needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(body, /name: \$\{\{ matrix.name \}\}\n    runs-on: \$\{\{ matrix.runner \}\}\n    timeout-minutes: 15/);
+  assert.match(body, /fail-fast: false\n      matrix:\n        include:/);
+  assert.deepEqual([...body.matchAll(/- name: (Native .+)\n +runner: (.+)\n +target: (.+)/g)].map(m => m.slice(1)), [
+    ['Native Windows x64 E2E Tests', 'windows-2025', 'windows/amd64'],
+    ['Native macOS ARM64 E2E Tests', 'macos-15', 'darwin/arm64'],
+  ]);
+  for (const line of ['contents: read', 'ref: ${{ github.sha }}', 'persist-credentials: false',
+    'go-version-file: go.mod', 'GOTOOLCHAIN: local', 'node-version: "24"',
+    'run: node .github/scripts/native-e2e.mjs ${{ matrix.target }}',
+    'path: ${{ runner.temp }}/native-e2e/evidence']) assert.ok(body.split('\n').some(s => s.trim() === line), line);
+  assert.doesNotMatch(body, /continue-on-error|: write|secrets\.|\|\| true/);
+  assert.match(body, /- name: Run native server E2E suite\n        run: node /);
+  for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
+  for (const value of ["go.GOHOSTOS + '/' + go.GOHOSTARCH", "go.GOOS + '/' + go.GOARCH",
+    'env.GITHUB_SHA', 'ENGRAM_DATA_DIR', "GOFLAGS: ''",
+    "spawnSync('go', ['test', '-json', '-count=1', '-tags', 'e2e', './internal/server/...']",
+    "'.github/scripts/prerequisite-coverage.mjs', 'server-e2e', events, String(result.status)",
+    'process.exitCode = result.status === 0 ? (coverage.status ?? 1) : (result.status ?? 1);'])
+    assert.ok(runner.includes(value), value);
+}
+
+test('native E2E adds independent native checks without replacing the Linux gate', () => {
+  nativeE2E(job(source, 'native-e2e-tests'), nativeRunner);
+  assert.doesNotMatch(job(source, 'e2e-tests'), /needs:|matrix:|native-e2e/);
+});
+
+test('native E2E rejects weakened placement, filtered test runs and ignored exits', () => {
+  const body = job(source, 'native-e2e-tests');
+  for (const value of ['fail-fast: false', 'windows-2025', 'macos-15', 'persist-credentials: false',
+    'contents: read', 'node .github/scripts/native-e2e.mjs']) {
+    assert.throws(() => nativeE2E(body.replace(value, ''), nativeRunner), undefined, value);
+  }
+  for (const value of ["'-tags', 'e2e'", 'server-e2e', 'coverage.status', 'GOHOSTARCH', 'ENGRAM_DATA_DIR']) {
+    assert.throws(() => nativeE2E(body, nativeRunner.replaceAll(value, '')), undefined, value);
+  }
+});
+
 function race(text) {
   const body = withoutSuitePriority(job(text, 'race-tests'));
   for (const line of ['name: Go Race Tests', 'runs-on: ubuntu-24.04', 'timeout-minutes: 30',
