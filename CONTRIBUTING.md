@@ -892,6 +892,12 @@ coverage. It does not activate a required check. See the
 [scope, evidence and local cleanup guide](docs/postgres-ci.md) for commands,
 intentional exclusions and the pending hosted-proof boundary.
 
+The additional **Native Windows x64 PostgreSQL Integration Tests** and
+**Native macOS ARM64 PostgreSQL Integration Tests** jobs use disposable native
+servers under the runner's temporary directory. Both run the PG16 integration
+suite and the PostgreSQL 18.6 measurement checks. They have independent results
+and a 20-minute budget each. The Linux job and required checks are unchanged.
+
 ### Claude jq 1.6 response compatibility
 
 The Linux **Claude jq 1.6 Compatibility** job verifies the SHA-256 and version of

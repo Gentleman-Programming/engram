@@ -6,7 +6,35 @@ main pushes. It does not change required checks, production persistence, or the
 existing unit/E2E/plugin jobs. Hosted execution remains unproven until this
 candidate is published and its job runs successfully.
 
-## Scope and evidence
+## Native Windows and macOS jobs
+
+The `native-postgres-tests` matrix runs on `windows-2025` (x64) and
+`macos-15` (ARM64) on the same events as Linux. Both rows wait for the three
+required test jobs and run even if a prerequisite fails, unless CI is cancelled.
+The rows have independent outcomes. Confirm each platform from its actual job
+and test evidence before claiming parity.
+
+The runner checks out the event SHA, selects Go from `go.mod` and Node 24,
+then runs `node .github/scripts/postgres-native.mjs`. Use a disposable runner
+with Git, Bash, jq, curl and tar. The helper checks the SHA-256 of the native
+EDB archives before extraction. It starts loopback-only clusters in a fresh
+`RUNNER_TEMP/engram-postgres` directory. It does not use installed database
+services or inherit database connection settings.
+
+1. PostgreSQL 16.16 uses an ephemeral port. The same three Go packages and
+   database sentinel checks as Linux must pass.
+2. Two PostgreSQL 18.6 clusters use separate data directories, roles and
+   databases on ports 15432 and 15431. Each loads `pg_stat_statements` with
+   query IDs enabled. The same eleven measurement cases as Linux must pass.
+   An occupied port fails setup. Leave the existing listener alone.
+
+The helper checks ownership before stopping each cluster. A failed setup,
+Go command, evidence check or cleanup fails the row. Inspect the step log for
+tool versions, skipped tests and setup errors. On failure the workflow uploads
+the available `postgres-ci` and `postgres-measurements` JSON and stderr files
+under a runner-specific artifact name. Database directories stay on the runner.
+
+## Linux scope and evidence
 
 The job runs these packages with Go 1.26.12, Node.js 24 and a URL-style
 `CLOUDSTORE_TEST_DSN`, without `-short` or extra build tags:
