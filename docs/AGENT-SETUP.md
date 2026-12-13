@@ -4,6 +4,76 @@
 
 Engram works with **any MCP-compatible agent**. Pick your agent below.
 
+## Local MCP without plugins
+
+Use an installed Engram executable at a stable path. Run the command for your
+host, then restart or reload it.
+
+```sh
+engram setup codex --mcp-only
+engram setup claude-code --mcp-only
+engram setup opencode --mcp-only
+```
+
+The host starts `engram mcp --tools=core` over stdio. Engram uses local SQLite
+without a separate daemon, HTTP listener, cloud account, or lifecycle hooks.
+Automatic capture, startup injection, compaction and shutdown callbacks remain
+features of the plugin integrations.
+
+Fresh registrations expose `mem_save`, `mem_search`, `mem_get_observation`,
+`mem_timeline`, `mem_context` and `mem_update`. Save without inventing a
+session ID and update with the observation's `expected_project`. Setup reports
+and preserves valid existing local registrations, including the `agent`
+profile and custom lists. Disabled, remote, conflicting and malformed entries
+require manual resolution. Normal plugin setup and standalone MCP defaults
+retain their existing behavior.
+
+| Host | Connection | Manual registration and removal |
+| --- | --- | --- |
+| Codex | Direct local stdio | Add `[mcp_servers.engram]` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with an absolute `command` and `args = ["mcp", "--tools=core"]`. To undo setup, run `codex mcp remove engram`. |
+| Claude Code | Direct local stdio. Setup requires the Claude CLI. | Register with `claude mcp add --transport stdio --scope user engram -- /absolute/path/to/engram mcp --tools=core`. To undo setup, run `claude mcp remove engram --scope user`. |
+| OpenCode | Direct local stdio via the user's JSON or JSONC config | In the `mcp` object (or its existing `servers` object), add `"engram": {"type":"local","enabled":true,"command":["/absolute/path/to/engram","mcp","--tools=core"]}`. To undo setup, remove that entry. |
+| Pi | Pi 1.5.0 supports direct stdio. The native Engram extension is available independently. Older Pi builds may require a third-party bridge for MCP. | With Pi 1.5.0, run `pi mcp add engram --exposure direct -- /absolute/path/to/engram mcp --tools=core`. Check with `pi mcp list --json`, and remove with `pi mcp remove engram`. Choose one Engram integration per session to avoid duplicate tools. [Pi MCP documentation](https://upd.dev/badlogic/pi-mono/src/commit/d850edee9ccc5d3b6cec79553d4839a1cbab47ed/packages/coding-agent/docs/mcp.md) |
+
+Use your platform's executable path and quote it in shell commands when
+needed. Restart the host after removal.
+
+### Reproduce the stdio proof
+
+```sh
+go test ./cmd/engram -run '^TestCoreMCPStdioRestart$' -count=3 -v
+go test ./cmd/engram ./internal/setup ./internal/mcp
+go run ./tools/agent-contract -check
+```
+
+The first command uses an isolated home and SQLite database and starts successive
+Engram processes over stdio. It verifies six tools, empty context,
+save without a session ID, search and full read after restart, timeline,
+context, updates with both the wrong and correct project, ambiguous sessions
+and a stale verified host binding. It reports
+startup and first full read times. Set `ENGRAM_TEST_STDIO_BINARY` to an
+absolute path to a built baseline to run the same fixture against it.
+
+### Verification snapshot for issue #2588
+
+Windows x64, disposable host homes and local SQLite. A dash means the host
+command did not expose that evidence or the workflow was not exercised through
+that host. Startup and first full read are sample medians, rounded to milliseconds.
+
+| Client | Direct stdio configuration | Tools observed | Restart and readback | Startup / first full read | Dependencies for the check |
+| --- | --- | --- | --- | --- | --- |
+| Codex CLI 0.177.3 | Setup and repeat run succeeded | 6 via app server | Passed through two app server processes | 477 ms / 741 ms (3 samples) | Codex CLI and Engram |
+| Claude Code 2.1.289 | User registration and repeat run succeeded. `claude mcp get engram` reported connected. | — | — | — | Claude CLI and Engram |
+| OpenCode 1.19.6 | Fresh and nested layouts connected. Repeat runs left the file unchanged. | — | — | — | OpenCode CLI and Engram |
+| Pi 1.5.0 | Manual `pi mcp add` with direct exposure connected | 6 via `pi mcp list --json` | — | — | Pi CLI and Engram. No bridge or extension. |
+| Go MCP client v0.44.0 | Isolated subprocess fixture, baseline `3599fe6` | 6 | Passed | 119 ms / 163 ms (3 samples) | Go and a built Engram binary |
+| Go MCP client v0.44.0 | Same subprocess fixture, candidate | 6 | Passed | 113 ms / 155 ms (3 samples) | Go and a built Engram binary |
+
+The subprocess test starts one Engram stdio child at a time. A separate Windows
+process and TCP inspection confirmed one live Engram subprocess during the
+connection, no Engram TCP listener and zero Engram subprocesses after shutdown.
+The host connection checks used no Engram plugin or cloud credentials.
+
 ## Six-tool core profile
 
 Launch Codex, Claude Code, OpenCode or Pi with `ENGRAM_PROFILE=core` in the
