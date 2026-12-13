@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,6 +295,11 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 	binary := buildCodexFixtureCLI(t)
 	for _, event := range []string{"startup", "resume", "clear", "compact"} {
 		t.Run(event, func(t *testing.T) {
+			// Overlap Git Bash startup across independent Windows fixtures.
+			// Keep each group serial and run compaction's deadline cases alone.
+			if runtime.GOOS == "windows" && event != "compact" {
+				t.Parallel()
+			}
 			for _, tc := range []struct {
 				name       string
 				id         any
