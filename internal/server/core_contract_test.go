@@ -17,7 +17,11 @@ import (
 func TestCoreRuntimeContract(t *testing.T) {
 	st := newServerTestStore(t)
 	srv := New(st, 0)
-	defer srv.Close()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("close server: %v", err)
+		}
+	}()
 	writes := 0
 	srv.SetOnWrite(func() { writes++ })
 	send := func(method, path, body string, status int) []byte {

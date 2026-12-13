@@ -3926,7 +3926,7 @@ func errorWithMeta(code, msg string, availableProjects []string) *mcp.CallToolRe
 	case "explicit_project_required":
 		envelope["hint"] = "Set ENGRAM_PROJECT or .engram/config.json project_name, or supply a supported explicit project; do not guess a folder name."
 	case "ambiguous_project":
-		envelope["hint"] = "Ask the user to choose one of available_projects, then retry the same write tool (mem_save, mem_save_prompt, or mem_session_summary) with project and project_choice_reason=user_selected_after_ambiguous_project; alternatively cd into the target repo or add repo .engram/config.json."
+		envelope["hint"] = "Ask the user to choose one of available_projects, then retry the same write tool with project and project_choice_reason=user_selected_after_ambiguous_project; alternatively cd into the target repo or add repo .engram/config.json."
 	case "database_generation_changed":
 		envelope["hint"] = "Restart Engram and retry."
 	case "invalid_project_choice":
@@ -3946,7 +3946,7 @@ func errorWithMeta(code, msg string, availableProjects []string) *mcp.CallToolRe
 	case "unknown_session":
 		envelope["hint"] = "Start the session first, omit session_id, or retry with an existing session_id."
 	case "session_already_ended":
-		envelope["hint"] = "Choose a new session ID and retry mem_session_start; ended sessions cannot be reopened."
+		envelope["hint"] = "Resume through the host or start with a new session ID. Ended sessions cannot be reopened."
 	case "session_project_mismatch":
 		envelope["hint"] = "Use a project that matches the existing session, or omit session_id and write to a different project."
 	case "session_project_ownership_ambiguous":

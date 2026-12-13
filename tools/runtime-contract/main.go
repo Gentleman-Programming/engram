@@ -35,7 +35,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		file, label, suffix = "plugin/pi/core-http-v1.json", "Core", " -profile core"
 		project = server.CoreRuntimeContractProjection
 	default:
-		fmt.Fprintln(stderr, "runtime-contract: profile must be pi or core")
+		_, _ = fmt.Fprintln(stderr, "runtime-contract: profile must be pi or core")
 		return 2
 	}
 	projection, err := project()
