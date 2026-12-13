@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,88 @@ func TestCodexSessionEndHook(t *testing.T) {
 	})
 }
 
+type codexSessionEndCapture struct {
+	port                  string
+	requests, directories chan string
+	projectAt, endAt      atomic.Pointer[time.Time]
+}
+
+// Each adapter invocation owns its listener and captures, even if it fails
+// after posting and never consumes its request.
+func newCodexSessionEndCapture(t *testing.T) *codexSessionEndCapture {
+	t.Helper()
+	capture := &codexSessionEndCapture{requests: make(chan string, 1), directories: make(chan string, 1)}
+	var received atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		if r.URL.Path == "/project/current" {
+			capture.projectAt.CompareAndSwap(nil, &now)
+			_, _ = w.Write([]byte(`{"project":"end-project","project_source":"config"}`))
+			return
+		}
+		if r.URL.Path == "/runtime-sessions/end" {
+			capture.endAt.CompareAndSwap(nil, &now)
+		}
+		if received.Swap(true) {
+			t.Error("duplicate SessionEnd request")
+			return
+		}
+		var payload struct{ ID, Project, Directory string }
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Project != "end-project" || payload.Directory == "" {
+			t.Error("invalid canonical end payload")
+		}
+		if strings.HasPrefix(payload.ID, "session-é") {
+			capture.directories <- payload.Directory
+		}
+		capture.requests <- r.Method + " " + r.URL.EscapedPath() + " " + payload.ID
+		_, _ = w.Write([]byte(`{"id":"session id/with?characters","status":"ended"}`))
+	}))
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+		if !t.Failed() && len(capture.requests) != 0 {
+			t.Errorf("unconsumed SessionEnd request %q", <-capture.requests)
+		}
+	})
+	port, ok := strings.CutPrefix(server.Listener.Addr().String(), "127.0.0.1:")
+	if !ok {
+		t.Fatalf("SessionEnd requires IPv4 loopback, got %s", server.Listener.Addr())
+	}
+	capture.port = port
+	return capture
+}
+
+func TestCodexSessionEndCaptureIsolation(t *testing.T) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	post := func(capture *codexSessionEndCapture, id string) {
+		t.Helper()
+		body := strings.NewReader(`{"id":"` + id + `","project":"end-project","directory":"test"}`)
+		resp, err := client.Post("http://127.0.0.1:"+capture.port+"/runtime-sessions/end", "application/json", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	first := newCodexSessionEndCapture(t)
+	post(first, "first")
+	second := newCodexSessionEndCapture(t)
+	if len(second.requests) != 0 {
+		t.Fatal("second capture inherited the unread first request")
+	}
+	post(second, "second")
+	for id, capture := range map[string]*codexSessionEndCapture{"first": first, "second": second} {
+		select {
+		case got := <-capture.requests:
+			if got != "POST /runtime-sessions/end "+id {
+				t.Errorf("%s capture got %q", id, got)
+			}
+		default:
+			t.Errorf("missing %s request", id)
+		}
+	}
+}
+
 func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows PowerShell")
@@ -136,39 +219,9 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 		t.Fatalf("copy adapter: %v", err)
 	}
 
-	requests := make(chan string, 1)
-	directories := make(chan string, 1)
-	// Correlate the first case's script trace with the loopback server's observations.
-	var projectAt, endAt atomic.Pointer[time.Time]
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		now := time.Now()
-		if r.URL.Path == "/project/current" {
-			projectAt.CompareAndSwap(nil, &now)
-			_, _ = w.Write([]byte(`{"project":"end-project","project_source":"config"}`))
-			return
-		}
-		if r.URL.Path == "/runtime-sessions/end" {
-			endAt.CompareAndSwap(nil, &now)
-		}
-		var payload struct{ ID, Project, Directory string }
-		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Project != "end-project" || payload.Directory == "" {
-			t.Error("invalid canonical end payload")
-		}
-		if strings.HasPrefix(payload.ID, "session-é") {
-			directories <- payload.Directory
-		}
-		requests <- r.Method + " " + r.URL.EscapedPath() + " " + payload.ID
-		_, _ = w.Write([]byte(`{"id":"session id/with?characters","status":"ended"}`))
-	})}
-	defer server.Close()
-	go func() { _ = server.Serve(listener) }()
-	port := strings.TrimPrefix(listener.Addr().String(), "127.0.0.1:")
-
 	t.Run("posts an escaped session ID through a path containing spaces", func(t *testing.T) {
+		capture := newCodexSessionEndCapture(t)
+		port, requests := capture.port, capture.requests
 		t.Cleanup(func() {
 			arrival := func(at *time.Time) string {
 				if at == nil {
@@ -176,7 +229,7 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 				}
 				return at.UTC().Format(time.RFC3339Nano)
 			}
-			t.Logf("SessionEnd HTTP arrivals UTC: project=%s end=%s", arrival(projectAt.Load()), arrival(endAt.Load()))
+			t.Logf("SessionEnd HTTP arrivals UTC: project=%s end=%s", arrival(capture.projectAt.Load()), arrival(capture.endAt.Load()))
 		})
 		// Only this invocation uses a traced copy. The UTF-8, manifest and
 		// failure cases still run the literal adapter through a path with spaces.
@@ -196,6 +249,8 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 	})
 
 	t.Run("preserves UTF-8 identity and directory", func(t *testing.T) {
+		capture := newCodexSessionEndCapture(t)
+		port, requests := capture.port, capture.requests
 		cwd := filepath.Join(t.TempDir(), "日本語-é")
 		if err := os.Mkdir(cwd, 0o755); err != nil {
 			t.Fatal(err)
@@ -214,7 +269,7 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 			if got != "POST /runtime-sessions/end "+id {
 				t.Fatalf("identity changed: %q", got)
 			}
-			if got := <-directories; got != cwd {
+			if got := <-capture.directories; got != cwd {
 				t.Fatalf("directory=%q, want %q", got, cwd)
 			}
 		case <-time.After(3 * time.Second):
@@ -223,6 +278,8 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 	})
 
 	t.Run("executes the manifest command through cmd.exe", func(t *testing.T) {
+		capture := newCodexSessionEndCapture(t)
+		port, requests := capture.port, capture.requests
 		command := strings.ReplaceAll(codexWindowsSessionEndCommand(t, root), "${PLUGIN_ROOT}", pluginRoot)
 		for _, item := range codexWindowsEndEnv(t, port) {
 			key, value, _ := strings.Cut(item, "=")
@@ -247,19 +304,24 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 		input string
 		port  *string
 	}{
-		{name: "empty input", input: "", port: &port},
-		{name: "malformed input", input: "{", port: &port},
-		{name: "missing session ID", input: `{}`, port: &port},
+		{name: "empty input", input: ""},
+		{name: "malformed input", input: "{"},
+		{name: "missing session ID", input: `{}`},
 		{name: "invalid nonnumeric port", input: `{"session_id":"id"}`, port: stringPointer("invalid")},
 		{name: "invalid out of range port", input: `{"session_id":"id"}`, port: stringPointer("65536")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stdout, stderr, code := runCodexWindowsSessionEnd(t, adapterPath, tc.input, tc.port)
+			capture := newCodexSessionEndCapture(t)
+			port := tc.port
+			if port == nil {
+				port = &capture.port
+			}
+			stdout, stderr, code := runCodexWindowsSessionEnd(t, adapterPath, tc.input, port)
 			if code != 0 || stdout != "" || stderr != "" {
 				t.Fatalf("exit=%d stdout=%q stderr=%q, want silent exit 0", code, stdout, stderr)
 			}
 			select {
-			case got := <-requests:
+			case got := <-capture.requests:
 				t.Fatalf("unexpected request %q", got)
 			default:
 			}
