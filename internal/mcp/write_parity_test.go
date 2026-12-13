@@ -35,7 +35,11 @@ func TestWriteTransportParity(t *testing.T) {
 		}
 	}
 	srv := server.New(s, 0)
-	defer srv.Close()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("close server: %v", err)
+		}
+	}()
 	request := func(t *testing.T, method, path string, args map[string]any, status int) map[string]any {
 		t.Helper()
 		body, err := json.Marshal(args)

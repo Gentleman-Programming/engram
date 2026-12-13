@@ -37,7 +37,11 @@ func TestReadTransportParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := server.New(s, 0)
-	defer srv.Close()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("close server: %v", err)
+		}
+	}()
 	get := func(path string, status int) map[string]any {
 		t.Helper()
 		rec := httptest.NewRecorder()
