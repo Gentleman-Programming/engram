@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import test from 'node:test';
-import { archive, verify, cluster, environment, suite, checkRevision, checkGo } from './postgres-native.mjs';
+import { createFixtureRoot, archive, verify, cluster, environment, suite, checkRevision, checkGo } from './postgres-native.mjs';
 
 test('only pinned native Windows and macOS archives are selected', async () => {
   for (const target of ['win32/x64', 'darwin/arm64']) {
@@ -26,6 +26,26 @@ test('ignore inherited database selectors, service configuration and credentials
   assert.equal(env.PATH, 'ok');
   assert.ok(!Object.values(env).includes('external') && !Object.values(env).includes('bad'));
   assert.ok(!env.GOFLAGS);
+});
+
+test('only the current Windows account receives modify access on a new fixture root', t => {
+  const parent = mkdtempSync(join(tmpdir(), 'pg-root-'));
+  t.after(() => rmSync(parent, { recursive: true }));
+  const root = join(parent, 'new fixture');
+  const calls = [];
+  const run = (exe, args) => {
+    assert.ok(existsSync(root));
+    calls.push([exe, ...args]);
+    return '"domain\\runner","S-1-5-21-123-456-789-1001"\r\n';
+  };
+  createFixtureRoot(root, parent, 'win32', run);
+  assert.throws(() => createFixtureRoot(root, parent, 'win32', run), { code: 'EEXIST' });
+  assert.deepEqual(calls, [
+    [join(parent, 'System32', 'whoami.exe'), '/user', '/fo', 'csv', '/nh'],
+    [join(parent, 'System32', 'icacls.exe'), root, '/grant', '*S-1-5-21-123-456-789-1001:(OI)(CI)M'],
+  ]);
+  assert.throws(() => createFixtureRoot(join(parent, 'missing'), parent, 'win32', () => 'unknown'), /SID/);
+  createFixtureRoot(join(parent, 'unix'), undefined, 'darwin', () => assert.fail('ran Windows tool'));
 });
 
 test('a busy port rejects startup without touching the listener', async t => {

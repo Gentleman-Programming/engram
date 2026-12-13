@@ -35,6 +35,17 @@ export function environment(source) {
   return Object.fromEntries(Object.entries(source).filter(([key]) => keep.test(key)).map(([key, value]) => [key.toUpperCase(), value]));
 }
 
+export function createFixtureRoot(root, systemRoot, platform = process.platform, run = execFileSync) {
+  mkdirSync(root);
+  if (platform !== 'win32') return;
+  // initdb and pg_ctl use restricted tokens. An inherited Administrators grant is insufficient.
+  const bin = join(systemRoot, 'System32');
+  const user = run(join(bin, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' });
+  const sid = user.trim().match(/,"(S-1-\d+(?:-\d+)+)"$/)?.[1];
+  if (!sid) throw Error('missing Windows user SID');
+  run(join(bin, 'icacls.exe'), [root, '/grant', '*' + sid + ':(OI)(CI)M']);
+}
+
 async function install(root, version, env) {
   const { url, sha } = archive(version);
   const prefix = join(root, version);
@@ -164,7 +175,7 @@ if (import.meta.main) {
   const env = environment(process.env);
   if (!isAbsolute(env.RUNNER_TEMP ?? '') || process.argv.length !== 2) throw Error('Requires job-owned RUNNER_TEMP and no arguments');
   const root = join(env.RUNNER_TEMP, 'engram-postgres');
-  mkdirSync(root);
+  createFixtureRoot(root, env.SYSTEMROOT);
   const go = execFileSync('go', ['env', '-json', 'GOVERSION', 'GOOS', 'GOARCH', 'GOHOSTOS', 'GOHOSTARCH', 'GOCACHE', 'GOMODCACHE'], { env });
   const info = JSON.parse(go);
   const { GOVERSION, GOCACHE, GOMODCACHE } = info;
