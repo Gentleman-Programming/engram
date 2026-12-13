@@ -20,6 +20,12 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// A failed append can be the last event before the process is killed.
+		if failures, err := os.ReadFile(tracePath + ".errors"); err == nil {
+			t.Logf("SubagentStop trace diagnostics:\n%s", failures)
+		} else if !os.IsNotExist(err) {
+			t.Log("SubagentStop trace diagnostics unavailable")
+		}
 		trace, err := os.ReadFile(tracePath)
 		if err != nil {
 			t.Logf("SubagentStop phases unavailable (script entry or trace write not observed): %v", err)
@@ -34,6 +40,9 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 		}
 		stages := []string{"entry", "stdin-consumed", "finalization", "completed"}
 		if expectCapture {
+			if bytes.Count(trace, []byte(" start_write_ms=")) != 1 || bytes.Count(trace, []byte(" pipeline_ms=")) != 1 {
+				t.Error("successful capture must report JSON marker and pipeline durations")
+			}
 			stages = []string{"entry", "stdin-consumed", "json-parse-start", "json-parse-end", "payload-inspection", "port-read", "port-validated", "project-call", "project-function-entry", "uri-encode-start", "uri-encode-end", "project-request", "project-response", "capture-request", "capture-response", "finalization", "completed"}
 		}
 		previous := -1
@@ -50,17 +59,35 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 	// and decode the UTF-8 trace path, keeping payload/session data out of logs.
 	prelude := "$engramTestClock = [Diagnostics.Stopwatch]::StartNew()\n" +
 		"$engramTestTracePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString([]byte(tracePath)) + "'))\n" +
-		"function Write-EngramTestSubagentStage($stage) { try { [IO.File]::AppendAllText($engramTestTracePath, " +
-		"([DateTime]::UtcNow.ToString('o') + ' ' + $stage + ' elapsed_ms=' + $engramTestClock.Elapsed.TotalMilliseconds + [Environment]::NewLine)) } catch {} }\n" +
-		"Write-EngramTestSubagentStage 'entry'\n"
+		`$engramTestErrors = $engramTestTracePath + '.errors'
+function Write-EngramTestSubagentStage($stage) {
+    try {
+        $elapsed = $engramTestClock.Elapsed.TotalMilliseconds
+        $extra = ''
+        if ($stage -eq 'json-parse-end') {
+            $extra = ' start_write_ms=' + $engramTestStartWriteMs + ' pipeline_ms=' + $engramTestPipelineMs
+        }
+        [IO.File]::AppendAllText($engramTestTracePath, ([DateTime]::UtcNow.ToString('o') + ' ' + $stage + ' elapsed_ms=' + $elapsed + $extra + [Environment]::NewLine))
+        if ($stage -eq 'json-parse-start') {
+            $script:engramTestStartWriteMs = $engramTestClock.Elapsed.TotalMilliseconds - $elapsed
+        }
+    } catch {
+        try {
+            [IO.File]::AppendAllText($engramTestErrors, ('trace write failed: ' + $stage + ' ' + $_.Exception.GetBaseException().GetType().Name + [Environment]::NewLine))
+        } catch {}
+    }
+}
+Write-EngramTestSubagentStage 'entry'
+`
+	const parse = "$payload = $rawInput | ConvertFrom-Json -ErrorAction Stop"
 	text := string(source)
 	for _, point := range []struct {
 		anchor, stage string
 		before        bool
 	}{
 		{"$rawInput = [Console]::In.ReadToEnd()", "stdin-consumed", false},
-		{"$payload = $rawInput | ConvertFrom-Json -ErrorAction Stop", "json-parse-start", true},
-		{"$payload = $rawInput | ConvertFrom-Json -ErrorAction Stop", "json-parse-end", false},
+		{parse, "json-parse-start", true},
+		{parse, "json-parse-end", false},
 		{"$output = [string]$payload.last_assistant_message", "payload-inspection", true},
 		{"$portText = [Environment]::GetEnvironmentVariable('ENGRAM_PORT')", "port-read", true},
 		{`$engramUrl = "http://127.0.0.1:$port"`, "port-validated", true},
@@ -85,6 +112,10 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 		}
 		text = strings.Replace(text, point.anchor, replacement, 1)
 	}
+	// Time the original first invocation, including any module autoload. Both
+	// trace writes stay outside this measurement.
+	text = strings.Replace(text, parse, "$engramTestParseStart = $engramTestClock.Elapsed.TotalMilliseconds\n"+
+		parse+"\n$engramTestPipelineMs = $engramTestClock.Elapsed.TotalMilliseconds - $engramTestParseStart", 1)
 	if err := os.WriteFile(adapterPath, []byte(prelude+text), 0o644); err != nil {
 		t.Fatal(err)
 	}
