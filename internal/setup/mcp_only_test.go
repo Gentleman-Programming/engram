@@ -187,7 +187,7 @@ func TestRetainedMCPCodexInlineTable(t *testing.T) {
 }
 
 func TestRetainedMCPRejectsUnknownTool(t *testing.T) {
-	for _, selection := range []string{"cor", "mem_save,mem_serach", "core,missing_tool"} {
+	for _, selection := range []string{"cor", "mem_save,mem_serach", "core,missing_tool", "standalone defaults"} {
 		t.Run(selection, func(t *testing.T) {
 			if message, err := retainedMCP("engram", "engram", []string{"mcp", "--tools=" + selection}); err == nil || !strings.Contains(err.Error(), "unknown") || message != "" {
 				t.Fatalf("retained unknown selection: message=%q err=%v", message, err)
@@ -200,6 +200,9 @@ func TestRetainedMCPRejectsUnknownTool(t *testing.T) {
 				t.Fatalf("retained valid selection: message=%q err=%v", message, err)
 			}
 		})
+	}
+	if message, err := retainedMCP("engram", "engram", []string{"mcp"}); err != nil || !strings.Contains(message, "standalone defaults") {
+		t.Fatalf("retained implicit defaults: message=%q err=%v", message, err)
 	}
 }
 

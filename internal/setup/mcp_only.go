@@ -42,7 +42,7 @@ func retainedMCP(command, expected string, args []string) (string, error) {
 	if (command != expected && command != "engram") || len(args) == 0 || args[0] != "mcp" {
 		return "", fmt.Errorf("expected a local Engram stdio command")
 	}
-	selection := "standalone defaults"
+	selection := ""
 	for i := 1; i < len(args); i++ {
 		flag, value, assigned := strings.Cut(args[i], "=")
 		if flag != "--tools" && flag != "--project" {
@@ -61,18 +61,21 @@ func retainedMCP(command, expected string, args []string) (string, error) {
 			return "", fmt.Errorf("missing value for --project")
 		}
 	}
-	if strings.TrimSpace(selection) == "" {
-		selection = "standalone defaults"
-	}
-	if selection != "standalone defaults" {
+	if selection != "" {
 		if err := validateMCPToolSelection(selection); err != nil {
 			return "", err
 		}
+		selection = strings.TrimSpace(selection)
+	} else {
+		selection = "standalone defaults"
 	}
 	return fmt.Sprintf("Retained existing Engram MCP registration (%s).", selection), nil
 }
 
 func validateMCPToolSelection(selection string) error {
+	if strings.TrimSpace(selection) == "" {
+		return fmt.Errorf("empty Engram MCP tool selection")
+	}
 	known := make(map[string]bool)
 	for _, profile := range engrammcp.Profiles {
 		for tool := range profile {
