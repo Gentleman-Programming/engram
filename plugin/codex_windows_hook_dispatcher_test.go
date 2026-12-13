@@ -187,7 +187,7 @@ func TestCodexWindowsBashHookDispatcherRuntime(t *testing.T) {
 	if stdout != wantWorkingDir.String()+wantStdout || stderr != wantStderr {
 		t.Fatalf("stdout=%q stderr=%q, want current directory and Unicode hook output preserved", stdout, stderr)
 	}
-	// Later fail-open cases use the original private copy; keep the primary trace isolated.
+	// Restore the original for the untraced cases and isolate the primary trace.
 	if err := os.WriteFile(dispatcherPath, source, 0o644); err != nil {
 		t.Fatalf("restore dispatcher for fail-open subtests: %v", err)
 	}
@@ -208,6 +208,11 @@ func TestCodexWindowsBashHookDispatcherRuntime(t *testing.T) {
 	})
 
 	t.Run("fails open when Git Bash cannot be discovered", func(t *testing.T) {
+		traced := traceCodexMissingGit(t, source, filepath.Join(t.TempDir(), "missing-git.log"))
+		if err := os.WriteFile(dispatcherPath, traced, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("missing-Git invocation start UTC: %s", time.Now().UTC().Format(time.RFC3339Nano))
 		stdout, stderr, code := runCodexWindowsPowerShellWithEnv(t, dispatcherPath, scriptPath, input, []string{"PATH=" + t.TempDir()})
 		if code != 0 || len(stdout) != 0 || len(stderr) != 0 {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want silent fail-open", code, stdout, stderr)
@@ -215,28 +220,29 @@ func TestCodexWindowsBashHookDispatcherRuntime(t *testing.T) {
 	})
 }
 
-// traceCodexDispatcherStages instruments only the test-owned copy. UTC entry time
+// Only instrument test-owned copies. Each invocation has its own trace, retained
+// even when the command helper calls Fatal on cancellation. UTC entry time
 // includes PowerShell startup when compared with the Go log; elapsed stages locate
 // discovery, child start, stdin closure, process exit and stream-join delays.
-func traceCodexDispatcherStages(t *testing.T, source []byte, tracePath string) []byte {
+func codexDispatcherTracePrelude(t *testing.T, tracePath, label string, stages ...string) string {
 	t.Helper()
 	t.Cleanup(func() {
 		trace, err := os.ReadFile(tracePath)
 		if err != nil {
-			t.Logf("dispatcher stages unavailable (PowerShell may not have entered): %v", err)
+			t.Logf("%s stages unavailable (script entry or trace write not observed)", label)
 			if !t.Failed() {
 				t.Error("successful dispatcher must retain its stage trace")
 			}
 			return
 		}
-		t.Logf("test-owned dispatcher stages:\n%s", trace)
+		t.Logf("test-owned %s stages:\n%s", label, trace)
 		if !t.Failed() {
 			previous := -1
-			for _, stage := range []string{"entry", "validated-hook", "selected-bash", "before-start", "after-start", "stdin-closed", "child-exited", "streams-closed"} {
+			for _, stage := range stages {
 				marker := []byte(" " + stage + " elapsed_ms=")
 				position := bytes.Index(trace, marker)
 				if position <= previous || bytes.Count(trace, marker) != 1 {
-					t.Errorf("dispatcher primary trace must contain %s exactly once in order", stage)
+					t.Errorf("%s trace must contain %s exactly once in order", label, stage)
 				}
 				previous = position
 			}
@@ -244,11 +250,37 @@ func traceCodexDispatcherStages(t *testing.T, source []byte, tracePath string) [
 	})
 	// Windows PowerShell reads a BOM-less script using its ANSI code page.
 	// Keep the injected path ASCII-only and decode its UTF-8 bytes explicitly.
-	prelude := "$engramTestClock = [Diagnostics.Stopwatch]::StartNew()\n" +
+	return "$engramTestClock = [Diagnostics.Stopwatch]::StartNew()\n" +
 		"$engramTestTracePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString([]byte(tracePath)) + "'))\n" +
 		"function Write-EngramTestStage($stage) { [IO.File]::AppendAllText($engramTestTracePath, " +
 		"([DateTime]::UtcNow.ToString('o') + ' ' + $stage + ' elapsed_ms=' + $engramTestClock.Elapsed.TotalMilliseconds + [Environment]::NewLine)) }\n" +
 		"Write-EngramTestStage 'entry'\n"
+}
+
+func traceCodexMissingGit(t *testing.T, source []byte, tracePath string) []byte {
+	t.Helper()
+	prelude := codexDispatcherTracePrelude(t, tracePath, "missing-Git", "entry", "git-lookup", "git-error-CommandNotFoundException")
+	text := string(source)
+	for _, point := range []struct{ anchor, insertion string }{
+		{"$ProgressPreference = 'SilentlyContinue'", prelude},
+		{"    $git = Get-Command", "    Write-EngramTestStage 'git-lookup'\n"},
+		{"    $gitDirectory = [System.IO.DirectoryInfo]", "    Write-EngramTestStage 'git-found'\n"},
+	} {
+		if strings.Count(text, point.anchor) != 1 {
+			t.Fatalf("missing-Git trace anchor changed: %q", point.anchor)
+		}
+		text = strings.Replace(text, point.anchor, point.insertion+point.anchor, 1)
+	}
+	const handler = "catch {"
+	if strings.Count(text, handler) != 1 {
+		t.Fatal("missing-Git trace requires one catch block")
+	}
+	return []byte(strings.Replace(text, handler, handler+"\n    Write-EngramTestStage ('git-error-' + $_.Exception.GetType().Name)", 1))
+}
+
+func traceCodexDispatcherStages(t *testing.T, source []byte, tracePath string) []byte {
+	t.Helper()
+	prelude := codexDispatcherTracePrelude(t, tracePath, "dispatcher", "entry", "validated-hook", "selected-bash", "before-start", "after-start", "stdin-closed", "child-exited", "streams-closed")
 	text := string(source)
 	for _, point := range []struct{ anchor, stage string }{
 		{"$ProgressPreference = 'SilentlyContinue'", ""},

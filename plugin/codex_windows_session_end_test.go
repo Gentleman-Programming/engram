@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -137,14 +138,21 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 
 	requests := make(chan string, 1)
 	directories := make(chan string, 1)
+	// Observe the first case from the server, leaving the timed adapter untouched.
+	var projectAt, endAt atomic.Pointer[time.Time]
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
 		if r.URL.Path == "/project/current" {
+			projectAt.CompareAndSwap(nil, &now)
 			_, _ = w.Write([]byte(`{"project":"end-project","project_source":"config"}`))
 			return
+		}
+		if r.URL.Path == "/runtime-sessions/end" {
+			endAt.CompareAndSwap(nil, &now)
 		}
 		var payload struct{ ID, Project, Directory string }
 		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Project != "end-project" || payload.Directory == "" {
@@ -161,6 +169,15 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 	port := strings.TrimPrefix(listener.Addr().String(), "127.0.0.1:")
 
 	t.Run("posts an escaped session ID through a path containing spaces", func(t *testing.T) {
+		t.Cleanup(func() {
+			arrival := func(at *time.Time) string {
+				if at == nil {
+					return "unobserved"
+				}
+				return at.UTC().Format(time.RFC3339Nano)
+			}
+			t.Logf("SessionEnd HTTP arrivals UTC: project=%s end=%s", arrival(projectAt.Load()), arrival(endAt.Load()))
+		})
 		stdout, stderr, code := runCodexWindowsSessionEnd(t, adapterPath, `{"session_id":"session id/with?characters"}`, &port)
 		if code != 0 || stdout != "" || stderr != "" {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want silent exit 0", code, stdout, stderr)
