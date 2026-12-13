@@ -166,7 +166,17 @@ func TestCodexWindowsBashHookDispatcherRuntime(t *testing.T) {
 	const input = `{"message":"stdin survives EOF"}`
 	const wantStdout = "stdout: snowman ☃\n"
 	const wantStderr = "stderr: café ☕\n"
-	if err := os.WriteFile(scriptPath, []byte("#!/usr/bin/env bash\n[ \"$(cat)\" = '"+input+"' ] || exit 41\npwd\nprintf '"+wantStdout+"'\nprintf '"+wantStderr+"' >&2\nsleep 1\nexit 23\n"), 0o755); err != nil {
+	// Only exit 23 once the dispatcher reaches WaitForExit. Bound the wait
+	// independently in case the manifest is canceled before releasing Bash.
+	fixture := "#!/usr/bin/env bash\n[ \"$(cat)\" = '" + input + "' ] || exit 41\npwd\nprintf '" + wantStdout + "'\nprintf '" + wantStderr + "' >&2\n" + `
+deadline=$((SECONDS + 2))
+until [[ -f "$0.wait" ]]; do
+  (( SECONDS < deadline )) || exit 42
+  sleep 0.02 || exit 43
+done
+exit 23
+`
+	if err := os.WriteFile(scriptPath, []byte(fixture), 0o755); err != nil {
 		t.Fatalf("write hook fixture: %v", err)
 	}
 	pwd := exec.Command(bashPath, "--noprofile", "--norc", "-c", "pwd")
@@ -180,7 +190,6 @@ func TestCodexWindowsBashHookDispatcherRuntime(t *testing.T) {
 	t.Setenv("PLUGIN_ROOT", pluginRoot)
 	t.Logf("primary manifest start UTC: %s", time.Now().UTC().Format(time.RFC3339Nano))
 	stdout, stderr, code := runCodexWindowsManifestCommand(t, command, input, "")
-	// The fixture sleeps before exiting, so its exit code proves the dispatcher waited for Bash.
 	if code != 23 {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want child exit 23", code, stdout, stderr)
 	}
@@ -296,8 +305,15 @@ func traceCodexDispatcherStages(t *testing.T, source []byte, tracePath string) [
 			t.Fatalf("dispatcher trace anchor changed: %q", point.anchor)
 		}
 		insert := "    Write-EngramTestStage '" + point.stage + "'\n"
-		if point.stage == "" {
+		switch point.stage {
+		case "":
 			insert = prelude
+		case "stdin-closed":
+			insert += "    if ($process.HasExited) { throw 'Bash already exited' }\n" +
+				"    [IO.File]::WriteAllText($scriptPath + '.wait', '')\n"
+		case "child-exited":
+			// Waiting for the streams can mask a missing process wait.
+			insert = "    if ($process.HasExited) { Write-EngramTestStage 'child-exited' } else { Write-EngramTestStage 'child-still-running' }\n"
 		}
 		text = strings.Replace(text, point.anchor, insert+point.anchor, 1)
 	}
