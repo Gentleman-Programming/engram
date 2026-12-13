@@ -241,6 +241,14 @@ App15368, or the queue. Its initial 30-minute outer ceiling is a new bounded
 observation policy, not the #2020 setup/wrapper budgets or a measured SLO;
 do not raise it to hide failures.
 
+The suite restores only the Go module and build directories under a separate
+Windows suite key. Its prefix binds the runner image, platform, exact Go version,
+target, CGO mode, active C compiler when applicable, and root module files.
+The tested revision completes the key. Only a successful canonical main push
+without an exact hit runs the save action. PRs and merge groups only restore.
+A miss still runs the full build and tests. Compare transfer, compilation,
+suite and job times before concluding that CI is faster.
+
 The job checks Go 1.26.12, Node 24, PowerShell and Git for Windows Bash with
 jq/curl. It selects actual Git `usr/bin/bash.exe` (not the `bin` launcher),
 validates the absolute `jq.exe` selected from PATH, and exports the existing

@@ -51,7 +51,34 @@ function contract(text) {
     assert.match(body, new RegExp(`(?:^|[ ;])${key} = '(?:home|appdata|localappdata|data|tmp)'`, 'm'), `isolated ${key}`);
   }
   assert.doesNotMatch(body, /continue-on-error|needs:|: write|secrets\.|\|\| true| -p | -parallel| -run | -short| -skip| -tags| -timeout|GOFLAGS|GOOS:|GOARCH:/);
-  assert.equal((body.match(/\n\s+if:/g) ?? []).length, 1, 'only failure artifact guard');
+  const steps = body.split(/^      - name: /m).slice(1);
+  const prepare = steps.find(s => s.includes('id: windows-cache\n'));
+  const cache = steps.filter(s => s.includes('uses: actions/cache'));
+  assert.match(steps.find(s => s.includes('uses: actions/setup-go@')), /go-version: "1\.26\.12"\n          cache: false\n/);
+  assert.equal(cache.length, 2);
+  const [restore, save] = cache;
+  const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6';
+  const opts = [
+    '        with:',
+    '          path: |',
+    '            ${{ steps.windows-cache.outputs.gomodcache }}',
+    '            ${{ steps.windows-cache.outputs.gocache }}',
+    '          key: ${{ steps.windows-cache.outputs.key }}',
+  ].join('\n');
+  const guard = "        if: ${{ success() && github.repository == 'Gentleman-Programming/engram' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.windows-cache-restore.outputs.cache-hit != 'true' }}";
+  assert.deepEqual(restore.trimEnd().split('\n').slice(1), [
+    '        id: windows-cache-restore', '        uses: actions/cache/restore@' + pin,
+    ...opts.split('\n'), '          restore-keys: ${{ steps.windows-cache.outputs.prefix }}',
+  ]);
+  assert.deepEqual(save.trimEnd().split('\n').slice(1), [guard, '        uses: actions/cache/save@' + pin, ...opts.split('\n')]);
+  assert.deepEqual(body.match(/^ +if: .+$/gm), [guard, '        if: failure()']);
+  assert.ok(body.indexOf('Add-Content $env:GITHUB_ENV') < body.indexOf(prepare));
+  assert.ok(body.indexOf(prepare) < body.indexOf(restore) && body.indexOf(restore) < body.indexOf('& go build'));
+  assert.ok(body.indexOf('exit $suiteExit') < body.indexOf(save));
+  for (const token of ["hashFiles('go.mod', 'go.sum')", '${{ github.sha }}', 'git rev-parse HEAD',
+    '$env:RUNNER_OS', '$env:RUNNER_ARCH', '$env:ImageOS', '$env:ImageVersion', '$go.GOVERSION',
+    '$go.GOOS', '$go.GOARCH', '$go.GOAMD64', '$go.CGO_ENABLED', '$env:DEPENDENCY_HASH',
+    'Get-FileHash', 'windows-suite-v1-', 'key=$prefix$env:TESTED_REVISION']) assert.ok(prepare.includes(token), token);
   assert.equal(body.split('Add-Content $env:GITHUB_ENV "$key=$value"').length - 1, 2,
     'export both preserved caches and isolated test state');
   assert.ok(body.includes('run: node --test .github/scripts/windows-suite.test.mjs\n'));
@@ -90,6 +117,20 @@ test('installed Git entrypoints resolve to actual usr/bin Bash', {
 });
 
 const mutations = [
+  ['cache: false', 'cache: true'],
+  ['actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', 'actions/cache/restore@v6'],
+  ['actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', 'actions/cache/save@v6'],
+  ['windows-suite-v1-', 'setup-go-'],
+  ["hashFiles('go.mod', 'go.sum')", "hashFiles('go.sum')"],
+  ['key=$prefix$env:TESTED_REVISION', 'key=$prefix'],
+  ['outputs.gocache', 'outputs.gomodcache'],
+  ['outputs.key', 'outputs.prefix'],
+  ['restore-keys: ${{ steps.windows-cache.outputs.prefix }}', 'restore-keys: windows-'],
+  ['success() &&', 'always() &&'],
+  ["github.repository == 'Gentleman-Programming/engram'", 'true'],
+  ["github.event_name == 'push'", 'true'],
+  ["github.ref == 'refs/heads/main'", 'true'],
+  ["cache-hit != 'true'", 'true'],
   ['go test -json -count=1 ./...', 'go test -json ./...'],
   ['go test -json -count=1 ./...', 'go test -json -count=0 ./...'],
   ['go test -json -count=1 ./...', 'go test -json -count=2 ./...'],

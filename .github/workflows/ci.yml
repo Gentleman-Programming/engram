@@ -1047,6 +1047,7 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: "1.26.12"
+          cache: false
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -1090,7 +1091,7 @@ jobs:
           # Existing Codex fixtures require explicit reviewed real executables.
           Add-Content $env:GITHUB_ENV "CODEX_TEST_TRUSTED_BASH=$bash"
           Add-Content $env:GITHUB_ENV "CODEX_TEST_TRUSTED_JQ=$trustedJQ"
-          # Resolve Go defaults before changing home; retain setup-go's caches.
+          # Resolve Go defaults before changing home; retain the runner's cache paths.
           foreach ($key in @('GOPATH', 'GOCACHE', 'GOMODCACHE')) {
             $value = go env $key
             Add-Content $env:GITHUB_ENV "$key=$value"
@@ -1106,6 +1107,45 @@ jobs:
             New-Item -ItemType Directory -Force $value | Out-Null
             Add-Content $env:GITHUB_ENV "$key=$value"
           }
+
+      - name: Prepare Windows suite cache identity
+        id: windows-cache
+        env:
+          DEPENDENCY_HASH: ${{ hashFiles('go.mod', 'go.sum') }}
+          TESTED_REVISION: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TESTED_REVISION -cnotmatch '^[0-9a-f]{40}\z' -or (git rev-parse HEAD) -cne $env:TESTED_REVISION) { throw 'Unexpected revision' }
+          if ($env:DEPENDENCY_HASH -cnotmatch '^[0-9a-f]{64}\z') { throw 'Invalid dependency hash' }
+          $go = go env -json GOVERSION GOOS GOARCH GOAMD64 CGO_ENABLED CC GOCACHE GOMODCACHE | ConvertFrom-Json
+          foreach ($path in @($go.GOCACHE, $go.GOMODCACHE)) {
+            if (![IO.Path]::IsPathFullyQualified($path) -or $path -match '[\r\n*?\[\]]' -or $path -notmatch '^[a-z]:\\[^\\]' -or [IO.Path]::GetFullPath($path) -cne $path) { throw 'Invalid Go cache path' }
+          }
+          $identity = @($env:RUNNER_OS, $env:RUNNER_ARCH, $env:ImageOS, $env:ImageVersion,
+            $go.GOVERSION, $go.GOOS, $go.GOARCH, $go.GOAMD64, $go.CGO_ENABLED, $env:DEPENDENCY_HASH)
+          if ($go.CGO_ENABLED -eq '1') {
+            $cc = (Get-Command $go.CC -CommandType Application -ErrorAction Stop).Source
+            $identity += @($cc, (Get-FileHash -LiteralPath $cc -Algorithm SHA256).Hash)
+          }
+          foreach ($field in $identity) {
+            if (!$field -or $field -match '[\0\r\n]') { throw 'Invalid Windows cache identity' }
+          }
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join [char]0))
+          $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          $prefix = "windows-suite-v1-$digest-"
+          @("gocache=$($go.GOCACHE)", "gomodcache=$($go.GOMODCACHE)", "prefix=$prefix",
+            "key=$prefix$env:TESTED_REVISION") | Add-Content $env:GITHUB_OUTPUT
+
+      - name: Restore compatible Windows suite caches
+        id: windows-cache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.windows-cache.outputs.gomodcache }}
+            ${{ steps.windows-cache.outputs.gocache }}
+          key: ${{ steps.windows-cache.outputs.key }}
+          restore-keys: ${{ steps.windows-cache.outputs.prefix }}
 
       - name: Install mandatory real Pi schema dependency
         working-directory: plugin/pi
@@ -1141,6 +1181,15 @@ jobs:
             if ($coverageExit -ne 0) { exit $coverageExit }
           }
           exit $suiteExit
+
+      - name: Refresh successful trusted main Windows suite caches
+        if: ${{ success() && github.repository == 'Gentleman-Programming/engram' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.windows-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.windows-cache.outputs.gomodcache }}
+            ${{ steps.windows-cache.outputs.gocache }}
+          key: ${{ steps.windows-cache.outputs.key }}
 
       - name: Preserve failure evidence
         if: failure()
