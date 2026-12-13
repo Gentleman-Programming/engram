@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,4 +135,74 @@ func TestConflictSinceBeforePagination(t *testing.T) {
 	if scan.Inspected != len(obs) || len(items) != len(obs) || count != len(obs) {
 		t.Fatalf("unfiltered scan/list/count = %d/%d/%d", scan.Inspected, len(items), count)
 	}
+}
+
+// Local dates, padded input and RFC3339 offsets must produce the same count
+// as the unpaginated list even when the status/date index narrows the search.
+func TestConflictSinceCountRanges(t *testing.T) {
+	s, _ := importSinceFixtures(t,
+		"2024-03-01",
+		"2024-03-01  00:30:00",
+		"2024-03-01 1:00:00",
+		"2024-03-01 00:30:00.000000001",
+		"\t2024-03-01T00:30:00Z ",
+		"\u30002024-03-01T00:30:00Z",
+		"2024-02-29T23:30:00-01:00",
+		"2024-02-28T23:30:00-24:60", // time.Parse accepts an offset of 25 hours.
+		"2024-03-01T00:29:59.999999999Z",
+		"2024-03-01T00:30:00+01:00",
+		"invalid",
+	)
+	midnight := time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)
+	half := midnight.Add(30 * time.Minute)
+	for _, tc := range []struct {
+		since time.Time
+		want  int
+	}{
+		{midnight, 9},
+		{half.In(time.FixedZone("west", -5*3600)), 7},
+		{half.Add(time.Nanosecond), 2},
+		{midnight.Add(2 * time.Hour), 0},
+	} {
+		opts := ListRelationsOptions{Project: "scan-page", Status: "pending", SinceTime: tc.since, ActionableOnly: true, ExcludeNotConflict: true}
+		items, err := s.ListRelations(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count, err := s.CountRelations(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count != tc.want || len(items) != tc.want {
+			t.Errorf("since %s: list/count %d/%d, want %d", tc.since, len(items), count, tc.want)
+		}
+	}
+}
+
+func TestConflictSinceCountPlan(t *testing.T) {
+	s := newTestStore(t)
+	query, args := buildRelationsQuery(ListRelationsOptions{Status: "pending", SinceTime: time.Date(2024, 3, 1, 1, 0, 0, 0, time.UTC)}, true)
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, detail := range plan {
+		if strings.Contains(detail, "idx_memrel_status_created") && strings.Contains(detail, "created_at>") {
+			return
+		}
+	}
+	t.Fatalf("missing status and created_at range search: %v", plan)
 }

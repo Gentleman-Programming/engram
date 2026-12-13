@@ -1268,6 +1268,37 @@ func init() {
 	}
 }
 
+// A status-filtered count can seek into idx_memrel_status_created once per
+// disjoint range. Keep the exact engram_created_since predicate for every row
+// reached. Lists instead need the index's existing order for pagination.
+func relationCountSource(opts ListRelationsOptions) (string, []any) {
+	since := opts.SinceTime.UTC()
+	if opts.Status == "" || opts.SinceTime.IsZero() || since.Year() < 2 || since.Year() > 9999 {
+		return "SELECT count(*) FROM memory_relations r", nil
+	}
+
+	// SQLite timestamps are UTC. Seek to the whole second, retaining the
+	// date alone and extra spaces before the hour. A qualifying single-digit
+	// hour also sorts at or after the zero-padded lower bound.
+	// RFC3339 timestamps on the same date sort after the space. An offset
+	// accepted by time.Parse can reach 25 hours, so include the two previous
+	// dates' T-prefixed times. ASCII leading whitespace sorts before '0',
+	// and Unicode whitespace after all four-digit dates.
+	day := since.Format(time.DateOnly)
+	prev := since.AddDate(0, 0, -1).Format(time.DateOnly)
+	older := since.AddDate(0, 0, -2).Format(time.DateOnly)
+	return `WITH bounds(lo, hi) AS (
+		VALUES ('', '0'), (?, ?), (?, ?), (?, ?), (?, char(0x10ffff))
+	)
+	SELECT count(*) FROM bounds CROSS JOIN memory_relations r
+		ON r.created_at >= bounds.lo AND r.created_at < bounds.hi`, []any{
+			day, day + " 0",
+			prev + "T", prev + "U",
+			older + "T", older + "U",
+			since.Format(time.DateTime),
+		}
+}
+
 // buildRelationsQuery constructs the SQL for ListRelations and CountRelations.
 // When countOnly=true, generates SELECT count(*) instead of the full column list.
 func buildRelationsQuery(opts ListRelationsOptions, countOnly bool) (string, []any) {
@@ -1275,16 +1306,16 @@ func buildRelationsQuery(opts ListRelationsOptions, countOnly bool) (string, []a
 
 	var selectClause string
 	if countOnly {
-		selectClause = "SELECT count(*)"
+		selectClause, args = relationCountSource(opts)
 	} else {
 		selectClause = `SELECT r.id, r.sync_id, r.relation, r.judgment_status,
 			ifnull(r.source_id,''), ifnull(src.title,''),
 			ifnull(r.target_id,''), ifnull(tgt.title,''),
-			r.created_at, r.updated_at`
+			r.created_at, r.updated_at
+		FROM memory_relations r`
 	}
 
 	query := selectClause + `
-		FROM memory_relations r
 		LEFT JOIN observations src ON src.sync_id = r.source_id AND src.deleted_at IS NULL
 		LEFT JOIN observations tgt ON tgt.sync_id = r.target_id AND tgt.deleted_at IS NULL
 		WHERE 1=1`
