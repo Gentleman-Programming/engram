@@ -19,12 +19,12 @@ func TestMCPOnlyFileRegistrations(t *testing.T) {
 		return `{"type":"local","enabled":true,"command":[` + string(quoted) + `,"mcp","--tools=` + profile + `"]}`
 	}
 	for _, host := range []struct {
-		name                                                    string
-		ensure                                                  func(string, string) (string, error)
-		unrelated, agent, custom, malformed, conflict, disabled string
+		name                                                                string
+		ensure                                                              func(string, string) (string, error)
+		unrelated, agent, custom, malformed, conflict, disabled, disabledV2 string
 	}{
-		{"codex", ensureCodexMCPOnly, "\ufeff# keep\nmodel_instructions_file = 'keep.md'\n", formatCodexEngramBlock(command, "--tools=agent"), formatCodexEngramBlock(command, "--tools=mem_save,mem_search"), "bad = bare\n", "[mcp_servers.engram]\nurl = 'https://example.test'\n", formatCodexEngramBlock(command, "--tools=agent") + "\nenabled = false\n"},
-		{"opencode", ensureOpenCodeMCPOnly, "\ufeff{\n// keep this comment\n\"mcp\":{\"servers\":{\"other\":{\"type\":\"remote\"}}},\n\"plugin\":[\"keep\"]\n}", "{\"mcp\":{\"engram\":" + local("agent") + "}}", "{\"mcp\":{\"servers\":{\"engram\":" + local("mem_save,mem_search") + "}}}", "{\"mcp\":{", "{\"mcp\":{\"engram\":{\"type\":\"remote\"}}}", "{\"mcp\":{\"engram\":" + strings.Replace(local("agent"), "true", "false", 1) + "}}"},
+		{"codex", ensureCodexMCPOnly, "\ufeff# keep\nmodel_instructions_file = 'keep.md'\n", formatCodexEngramBlock(command, "--tools=agent"), formatCodexEngramBlock(command, "--tools=mem_save,mem_search"), "bad = bare\n", "[mcp_servers.engram]\nurl = 'https://example.test'\n", formatCodexEngramBlock(command, "--tools=agent") + "\nenabled = false\n", ""},
+		{"opencode", ensureOpenCodeMCPOnly, "\ufeff{\n// keep this comment\n\"mcp\":{\"servers\":{\"other\":{\"type\":\"remote\"}}},\n\"plugin\":[\"keep\"]\n}", "{\"mcp\":{\"engram\":" + local("agent") + "}}", "{\"mcp\":{\"servers\":{\"engram\":" + local("mem_save,mem_search") + "}}}", "{\"mcp\":{", "{\"mcp\":{\"engram\":{\"type\":\"remote\"}}}", "{\"mcp\":{\"engram\":" + strings.Replace(local("agent"), "true", "false", 1) + "}}", "{\"mcp\":{\"servers\":{\"engram\":{\"type\":\"local\",\"command\":[" + string(quoted) + ",\"mcp\",\"--tools=core\"],\"disabled\":true}}}}"},
 	} {
 		for _, tc := range []struct {
 			name, input, want string
@@ -32,7 +32,7 @@ func TestMCPOnlyFileRegistrations(t *testing.T) {
 		}{
 			{"absent", "", "core", false}, {"unrelated", host.unrelated, "core", false},
 			{"agent", host.agent, "agent", false}, {"custom", host.custom, "mem_save,mem_search", false},
-			{"malformed", host.malformed, "", true}, {"conflict", host.conflict, "", true}, {"disabled", host.disabled, "", true},
+			{"malformed", host.malformed, "", true}, {"conflict", host.conflict, "", true}, {"disabled", host.disabled, "", true}, {"disabled v2", host.disabledV2, "", true},
 		} {
 			t.Run(host.name+"/"+tc.name, func(t *testing.T) {
 				dir := t.TempDir()
@@ -75,6 +75,76 @@ func TestMCPOnlyFileRegistrations(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCodexMCPOnlyIgnoresNestedMCPServersAssignments(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "engram")
+	for name, nestedValue := range map[string]string{
+		"scalar":       `"KEEP"`,
+		"inline table": `{ other = "KEEP" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			original := "[mcp_servers.other]\ncommand = \"other\"\n[mcp_servers.other.env]\nmcp_servers = " + nestedValue + "\n"
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ensureCodexMCPOnly(path, command); err != nil {
+				t.Fatalf("register root Engram entry: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config struct {
+				Servers map[string]map[string]any `toml:"mcp_servers"`
+			}
+			if err := toml.Unmarshal(data, &config); err != nil {
+				t.Fatalf("updated TOML is invalid: %v\n%s", err, data)
+			}
+			if config.Servers["engram"]["command"] != command || config.Servers["other"]["command"] != "other" {
+				t.Fatalf("root or unrelated MCP entry missing: %#v", config.Servers)
+			}
+		})
+	}
+}
+
+func TestMCPOnlyNewConfigKeepsRestrictiveMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new-config")
+	if _, err := writeMCPOnly(path, []byte("config")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("new config mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestMCPOnlyRejectsSymlinkConfig(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "config")
+	original := []byte("model = \"keep\"\n")
+	if err := os.WriteFile(target, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ensureCodexMCPOnly(link, filepath.Join(dir, "engram")); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink refusal, got %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("symlink target changed: %q %v", got, err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink replaced: info=%v err=%v", info, err)
 	}
 }
 

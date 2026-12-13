@@ -109,9 +109,14 @@ func writeMCPOnly(path string, data []byte) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	mode := os.FileMode(0644)
-	if info, err := os.Stat(path); err == nil {
+	mode := os.FileMode(0)
+	exists := false
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("MCP configuration path is a symlink: %q", path)
+		}
 		mode = info.Mode().Perm()
+		exists = true
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
@@ -121,9 +126,11 @@ func writeMCPOnly(path string, data []byte) (string, error) {
 	}
 	tempPath := temp.Name()
 	defer func() { _ = os.Remove(tempPath) }()
-	if err := temp.Chmod(mode); err != nil {
-		_ = temp.Close()
-		return "", err
+	if exists {
+		if err := temp.Chmod(mode); err != nil {
+			_ = temp.Close()
+			return "", err
+		}
 	}
 	if _, err := writeMCPOnlyTemp(temp, data); err != nil {
 		_ = temp.Close()
@@ -193,7 +200,19 @@ func insertCodexMCPOnlyEntry(content, command, block, eol string) (string, error
 	if err != nil {
 		return "", err
 	}
+	inTable := false
 	for _, span := range spans {
+		code := strings.TrimSpace(content[span.start:span.codeEnd])
+		if span.equal < 0 && strings.HasPrefix(code, "[") {
+			if _, err := codexTOMLHeader(code); err != nil {
+				return "", err
+			}
+			inTable = true
+			continue
+		}
+		if inTable {
+			continue
+		}
 		if span.equal < 0 {
 			continue
 		}
@@ -319,6 +338,9 @@ func ensureOpenCodeMCPOnly(path, command string) (string, error) {
 		}
 		if enabled := entry.members["enabled"]; enabled != nil && !enabled.isTrue {
 			return mcpOnlyConflict(path, fmt.Errorf("engram server is disabled or has an invalid enabled setting"))
+		}
+		if disabled := entry.members["disabled"]; disabled != nil && disabled.isTrue {
+			return mcpOnlyConflict(path, fmt.Errorf("engram server is disabled"))
 		}
 		values := make([]string, 0, len(args.values))
 		for _, value := range args.values {
