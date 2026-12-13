@@ -43,7 +43,10 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 			if bytes.Count(trace, []byte(" start_write_ms=")) != 1 || bytes.Count(trace, []byte(" pipeline_ms=")) != 1 {
 				t.Error("successful capture must report JSON marker and pipeline durations")
 			}
-			stages = []string{"entry", "stdin-consumed", "json-parse-start", "json-parse-end", "payload-inspection", "port-read", "port-validated", "project-call", "project-function-entry", "uri-encode-start", "uri-encode-end", "project-request", "project-response", "capture-request", "capture-response", "finalization", "completed"}
+			if bytes.Count(trace, []byte(" lookup_ms=")) != 1 || bytes.Count(trace, []byte(" after_lookup_ms=")) != 1 {
+				t.Error("successful capture must report lookup and remaining pipeline durations")
+			}
+			stages = []string{"entry", "stdin-consumed", "json-parse-start", "json-lookup-start", "json-lookup-resolved", "json-parse-end", "payload-inspection", "port-read", "port-validated", "project-call", "project-function-entry", "uri-encode-start", "uri-encode-end", "project-request", "project-response", "capture-request", "capture-response", "finalization", "completed"}
 		}
 		previous := -1
 		for _, stage := range stages {
@@ -66,6 +69,9 @@ function Write-EngramTestSubagentStage($stage) {
         $extra = ''
         if ($stage -eq 'json-parse-end') {
             $extra = ' start_write_ms=' + $engramTestStartWriteMs + ' pipeline_ms=' + $engramTestPipelineMs
+            if ($null -ne $engramTestAfterLookup) {
+                $extra += ' lookup_ms=' + $engramTestLookupMs + ' after_lookup_ms=' + ($engramTestParseEnd - $engramTestAfterLookup)
+            }
         }
         [IO.File]::AppendAllText($engramTestTracePath, ([DateTime]::UtcNow.ToString('o') + ' ' + $stage + ' elapsed_ms=' + $elapsed + $extra + [Environment]::NewLine))
         if ($stage -eq 'json-parse-start') {
@@ -116,10 +122,39 @@ Write-EngramTestSubagentStage 'entry'
 		}
 		text = strings.Replace(text, point.anchor, replacement, 1)
 	}
-	// Time the original first invocation, including any module autoload. Both
-	// trace writes stay outside this measurement.
-	text = strings.Replace(text, parse, "$engramTestParseStart = $engramTestClock.Elapsed.TotalMilliseconds\n"+
-		parse+"\n$engramTestPipelineMs = $engramTestClock.Elapsed.TotalMilliseconds - $engramTestParseStart", 1)
+	// Autoload can re-enter command lookup. Mark only the first lookup and
+	// first matching cmdlet. after_lookup_ms includes any outer lookup still
+	// unwinding. Only pipeline_ms includes the two lookup marker writes.
+	const timedParse = `$engramTestCommands = $ExecutionContext.InvokeCommand
+$engramTestPre = $engramTestCommands.PreCommandLookupAction
+$engramTestPost = $engramTestCommands.PostCommandLookupAction
+try {
+    $engramTestCommands.PreCommandLookupAction = {
+        param($sender, $eventArgs)
+        if ($eventArgs.CommandName -eq 'ConvertFrom-Json' -and $null -eq $script:engramTestLookupStart) {
+            Write-EngramTestSubagentStage 'json-lookup-start'
+            $script:engramTestLookupStart = $engramTestClock.Elapsed.TotalMilliseconds
+        }
+    }
+    $engramTestCommands.PostCommandLookupAction = {
+        param($sender, $eventArgs)
+        if ($eventArgs.CommandName -eq 'ConvertFrom-Json' -and $eventArgs.Command.Name -eq 'ConvertFrom-Json' -and
+            $null -ne $script:engramTestLookupStart -and $null -eq $script:engramTestAfterLookup -and
+            $eventArgs.Command.ModuleName -eq 'Microsoft.PowerShell.Utility' -and $eventArgs.Command.CommandType -eq 'Cmdlet') {
+            $script:engramTestLookupMs = $engramTestClock.Elapsed.TotalMilliseconds - $script:engramTestLookupStart
+            Write-EngramTestSubagentStage 'json-lookup-resolved'
+            $script:engramTestAfterLookup = $engramTestClock.Elapsed.TotalMilliseconds
+        }
+    }
+    $engramTestParseStart = $engramTestClock.Elapsed.TotalMilliseconds
+    ` + parse + `
+    $engramTestParseEnd = $engramTestClock.Elapsed.TotalMilliseconds
+    $engramTestPipelineMs = $engramTestParseEnd - $engramTestParseStart
+} finally {
+    $engramTestCommands.PreCommandLookupAction = $engramTestPre
+    $engramTestCommands.PostCommandLookupAction = $engramTestPost
+}`
+	text = strings.Replace(text, parse, timedParse, 1)
 	if err := os.WriteFile(adapterPath, []byte(prelude+text), 0o644); err != nil {
 		t.Fatal(err)
 	}
