@@ -279,7 +279,7 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 
 	t.Run("executes the manifest command through cmd.exe", func(t *testing.T) {
 		capture := newCodexSessionEndCapture(t)
-		port, requests := capture.port, capture.requests
+		port := capture.port
 		command := strings.ReplaceAll(codexWindowsSessionEndCommand(t, root), "${PLUGIN_ROOT}", pluginRoot)
 		for _, item := range codexWindowsEndEnv(t, port) {
 			key, value, _ := strings.Cut(item, "=")
@@ -290,7 +290,7 @@ func TestCodexWindowsSessionEndAdapter(t *testing.T) {
 			t.Fatalf("exit=%d stdout=%q stderr=%q, want silent exit 0", code, stdout, stderr)
 		}
 		select {
-		case got := <-requests:
+		case got := <-capture.requests:
 			if got != "POST /runtime-sessions/end session id/with?characters" {
 				t.Errorf("request = %q", got)
 			}
