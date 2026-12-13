@@ -48,6 +48,7 @@ const (
 // MCPConfig holds configuration for the MCP server.
 type MCPConfig struct {
 	judgmentUnavailable bool
+	coreSessionGuidance bool
 
 	// Version is the binary version reported during the MCP handshake.
 	// An empty value defaults to "dev" for callers without build metadata.
@@ -492,7 +493,7 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 // the handlers are never exposed or invoked, and no write worker is started.
 func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowlist map[string]bool, activity *SessionActivity, writeQueue *writeQueue) {
 	registerConsolidate(srv, s, allowlist, writeQueue)
-	coreSessionGuidance := maps.Equal(allowlist, ProfileCore)
+	cfg.coreSessionGuidance = maps.Equal(allowlist, ProfileCore)
 	cfg.judgmentUnavailable = !shouldRegister("mem_judge", allowlist)
 	sessionDescription := sessionIDPropertyDescription
 	if !shouldRegister("mem_session_start", allowlist) {
@@ -635,7 +636,7 @@ Examples:
 					mcp.Description("Automatically capture the current user prompt when available. Omission defaults to true; false skips capture for automated saves. If present, must be a boolean; other values return capture_prompt must be a boolean before project resolution or writes."),
 				),
 			),
-			queuedWriteHandler(writeQueue, handleSaveWithSessionGuidance(s, cfg, activity, coreSessionGuidance)),
+			queuedWriteHandler(writeQueue, handleSave(s, cfg, activity)),
 		)
 	}
 
@@ -1619,7 +1620,7 @@ func prepareWriteProject(s *store.Store, cfg MCPConfig, activity *SessionActivit
 }
 
 func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server.ToolHandlerFunc {
-	return handleSaveWithSessionGuidance(s, cfg, activity, false)
+	return handleSaveWithSessionGuidance(s, cfg, activity, cfg.coreSessionGuidance)
 }
 
 func handleSaveWithSessionGuidance(s *store.Store, cfg MCPConfig, activity *SessionActivity, coreSessionGuidance bool) server.ToolHandlerFunc {
