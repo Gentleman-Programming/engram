@@ -64,11 +64,38 @@ func TestPublishedPairPersistence(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
+			body := publishedPairPiFixture
+			if mode == "coreexit" {
+				// Keep Pi's save pending until the owner observes this Core exit.
+				// Otherwise a fast receipt can trigger voluntary shutdown first.
+				const observeExit = `
+import { subscribe } from "node:diagnostics_channel";
+subscribe("child_process", ({ process: child }) => {
+  child.once("exit", () => {
+    if (child === core && pi?.connected) pi.send("fixture-core-exited");
+  });
+});
+`
+				original := artifactCoreOwner
+				artifactCoreOwner = append([]byte(observeExit), original...)
+				t.Cleanup(func() { artifactCoreOwner = original })
+				body += `
+import { once } from "node:events";
+async function fetch(url, options) {
+  if (options.method !== "POST") return globalThis.fetch(url, options);
+  const [[event], response] = await Promise.all([
+    once(process, "message", { signal: AbortSignal.timeout(3000) }),
+    globalThis.fetch(url, options),
+  ]);
+  if (event !== "fixture-core-exited") throw new Error("unexpected fixture message");
+  return response;
+}
+`
+			}
 			materialize := func(dest string) bool {
 				if os.MkdirAll(dest, 0700) != nil {
 					return false
 				}
-				body := publishedPairPiFixture
 				if mode == "pi-exit" {
 					body += "\nprocess.exit(0);\n"
 				}
