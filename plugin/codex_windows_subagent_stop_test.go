@@ -3,12 +3,15 @@ package plugin_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -217,24 +220,54 @@ func TestCodexWindowsSubagentStopAdapter(t *testing.T) {
 
 	t.Run("enforces a shared network budget", func(t *testing.T) {
 		_, adapterPath := newTracedCodexSubagentCopy(t, source, false)
-		slowListener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen for slow server: %v", err)
-		}
-		slowServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var received, canceled atomic.Pointer[time.Time]
+		slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/project/current":
 				time.Sleep(time.Second)
 				_, _ = w.Write([]byte(`{"project":"codex-test-project","project_source":"git_root"}`))
 			case "/observations/passive":
-				time.Sleep(10 * time.Second)
+				now := time.Now()
+				received.CompareAndSwap(nil, &now)
+				delay := time.After(10 * time.Second)
+				// Read to EOF so net/http can observe the client disconnect.
+				// A connected client still waits the full slow response delay.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error("incomplete passive capture request")
+					return
+				}
+				select {
+				case <-r.Context().Done():
+					done := time.Now()
+					canceled.CompareAndSwap(nil, &done)
+				case <-delay:
+				}
 			default:
 				http.NotFound(w, r)
 			}
-		})}
-		go func() { _ = slowServer.Serve(slowListener) }()
-		t.Cleanup(func() { _ = slowServer.Close() })
-		slowPort := strings.TrimPrefix(slowListener.Addr().String(), "127.0.0.1:")
+		}))
+		t.Cleanup(func() {
+			closing := time.Now()
+			slowServer.CloseClientConnections()
+			slowServer.Close() // Join the handlers even after a fatal command deadline.
+			stamp := func(at *time.Time) string {
+				if at == nil {
+					return "unobserved"
+				}
+				return at.UTC().Format(time.RFC3339Nano)
+			}
+			// A cancellation observed during forced teardown cannot prove a client timeout.
+			done := canceled.Load()
+			t.Logf("slow capture UTC: received=%s context-done=%s forced-close=%s disconnected-before-close=%t",
+				stamp(received.Load()), stamp(done), stamp(&closing), done != nil && done.Before(closing))
+			if !t.Failed() && (received.Load() == nil || done == nil) {
+				t.Error("the slow server must observe the capture request and its cancellation")
+			}
+		})
+		slowPort, ok := strings.CutPrefix(slowServer.URL, "http://127.0.0.1:")
+		if !ok {
+			t.Fatal("the adapter requires an IPv4 loopback fixture")
+		}
 
 		started := time.Now()
 		stdout, stderr, code := runCodexWindowsPowerShell(t, adapterPath, input, &slowPort, 9*time.Second)

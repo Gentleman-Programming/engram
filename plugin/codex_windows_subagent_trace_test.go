@@ -72,6 +72,7 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 		{"$projectProperty =", "project-response", true},
 		{`Invoke-WebRequest -Uri "$engramUrl/observations/passive"`, "capture-request", true},
 		{`Invoke-WebRequest -Uri "$engramUrl/observations/passive" -Method Post -ContentType 'application/json' -Body $body -UseBasicParsing -TimeoutSec $captureTimeoutSec -MaximumRedirection 0 -ErrorAction Stop *> $null`, "capture-response", false},
+		{"Write-HookDiagnostic 'passive capture failed; skipping'", "capture-error", true},
 		{"    Write-EmptyHookResponse", "finalization", true},
 		{"    Write-EmptyHookResponse", "completed", false},
 	} {
@@ -79,6 +80,9 @@ func newTracedCodexSubagentCopy(t *testing.T, source []byte, expectCapture bool)
 			t.Fatalf("SubagentStop trace anchor %q must occur exactly once", point.anchor)
 		}
 		marker := "Write-EngramTestSubagentStage '" + point.stage + "'"
+		if point.stage == "capture-request" {
+			marker = "Write-EngramTestSubagentStage ('capture-timeout-sec-' + [int]$captureTimeoutSec)\n" + marker
+		}
 		replacement := point.anchor + "\n" + marker
 		if point.before {
 			replacement = marker + "\n" + point.anchor
