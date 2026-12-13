@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -6081,6 +6082,29 @@ func (s *Store) deleteObservation(id int64, hardDelete bool, expected *string) e
 // from claude-mem — agents first search, then use timeline to drill into
 // the chronological neighborhood of a result.
 
+func init() {
+	// SQLite's built-in LOWER and TRIM do not match Go's Unicode-aware
+	// EqualFold/TrimSpace semantics, which legacy project values may require.
+	if err := sqlite.RegisterDeterministicScalarFunction("engram_timeline_project_matches", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			stored, storedOK := args[0].(string)
+			requested, requestedOK := args[1].(string)
+			if !storedOK || !requestedOK {
+				return int64(0), nil
+			}
+			if timelineProjectMatches(stored, requested) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		}); err != nil {
+		panic(err)
+	}
+}
+
+func timelineProjectMatches(stored, requested string) bool {
+	return strings.EqualFold(strings.TrimSpace(stored), requested)
+}
+
 func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResult, error) {
 	// 1. Get the focus observation
 	focus, err := s.GetObservation(observationID)
@@ -6098,7 +6122,7 @@ func (s *Store) TimelineForProject(id int64, project *string, before, after int)
 	if err != nil {
 		return nil, errors.New("observation not found")
 	}
-	if project != nil && (focus.Project == nil || !strings.EqualFold(strings.TrimSpace(*focus.Project), *project)) {
+	if project != nil && (focus.Project == nil || !timelineProjectMatches(*focus.Project, *project)) {
 		return nil, errors.New("observation not found in resolved project")
 	}
 	return s.timelineFromFocus(focus, project, before, after)
@@ -6123,7 +6147,7 @@ func (s *Store) timelineFromFocus(focus *Observation, project *string, before, a
 		// A shared session may contain observations from several projects. Its
 		// summary and header can describe those other projects, so only expose
 		// them when both the session owner and every historical observation agree.
-		if !strings.EqualFold(strings.TrimSpace(session.Project), *project) {
+		if !timelineProjectMatches(session.Project, *project) {
 			session = nil
 		} else {
 			var hasOtherProject bool
@@ -6133,7 +6157,7 @@ func (s *Store) timelineFromFocus(focus *Observation, project *string, before, a
 				SELECT EXISTS (
 					SELECT 1 FROM observations
 					WHERE session_id = ?
-					  AND (ifnull(trim(project), '') = '' OR LOWER(TRIM(project)) <> LOWER(?))
+					  AND engram_timeline_project_matches(project, ?) = 0
 				)
 			`, focus.SessionID, *project).Scan(&hasOtherProject); err != nil {
 				return nil, fmt.Errorf("timeline: session project check: %w", err)
@@ -6147,9 +6171,9 @@ func (s *Store) timelineFromFocus(focus *Observation, project *string, before, a
 	projectClause := ""
 	projectArgs := []any(nil)
 	if project != nil {
-		// Apply the same trimmed, case-insensitive project comparison as the
-		// focus check before LIMIT so foreign rows cannot displace neighbors.
-		projectClause = " AND LOWER(TRIM(project)) = LOWER(?)"
+		// Apply the same Go TrimSpace/EqualFold comparison as the focus check
+		// before LIMIT so foreign rows cannot displace neighbors.
+		projectClause = " AND engram_timeline_project_matches(project, ?) = 1"
 		projectArgs = []any{*project}
 	}
 

@@ -20,6 +20,22 @@ func addTimelineProjectObservation(t *testing.T, s *Store, sessionID, project, t
 	return id
 }
 
+func addLegacyTimelineProjectObservation(t *testing.T, s *Store, sessionID, project, title string) int64 {
+	t.Helper()
+	result, err := s.db.Exec(`
+		INSERT INTO observations (session_id, type, title, content, project, scope)
+		VALUES (?, 'manual', ?, 'legacy timeline fixture content', ?, 'project')
+	`, sessionID, title, project)
+	if err != nil {
+		t.Fatalf("insert legacy observation %q: %v", title, err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatalf("read legacy observation ID for %q: %v", title, err)
+	}
+	return id
+}
+
 func TestTimelineForProjectIsolatesNeighborsCountsAndMixedSessionMetadata(t *testing.T) {
 	s := newTestStore(t)
 	const sessionID = "shared-timeline-projects"
@@ -106,6 +122,80 @@ func TestTimelineForProjectKeepsMetadataForSingleProjectSession(t *testing.T) {
 	}
 	if got.TotalInRange != 3 || got.SessionInfo == nil || got.SessionInfo.Project != "alpha" || got.SessionInfo.Summary == nil || *got.SessionInfo.Summary != "single project summary" {
 		t.Fatalf("single-project timeline metadata = (total %d, session %#v), want retained session metadata", got.TotalInRange, got.SessionInfo)
+	}
+}
+
+func TestTimelineForProjectUsesFocusComparisonForLegacyUnicodeValues(t *testing.T) {
+	s := newTestStore(t)
+	const sessionID = "legacy-unicode-timeline-project"
+	if err := s.CreateSessionWithOwnershipMode(sessionID, "café", t.TempDir(), SessionOwnershipShared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET project = ? WHERE id = ?`, " CAFÉ\t", sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET summary = ? WHERE id = ?`, "legacy unicode summary", sessionID); err != nil {
+		t.Fatal(err)
+	}
+	first := addLegacyTimelineProjectObservation(t, s, sessionID, "CAFÉ\u00a0", "legacy before")
+	focus := addLegacyTimelineProjectObservation(t, s, sessionID, " café ", "legacy focus")
+	last := addLegacyTimelineProjectObservation(t, s, sessionID, "Café\t", "legacy after")
+
+	project := "café"
+	got, err := s.TimelineForProject(focus, &project, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Before) != 1 || got.Before[0].ID != first || len(got.After) != 1 || got.After[0].ID != last {
+		t.Fatalf("legacy neighbors = (%#v, %#v), want Unicode case and whitespace variants", got.Before, got.After)
+	}
+	if got.TotalInRange != 3 {
+		t.Errorf("legacy total_in_range = %d, want 3", got.TotalInRange)
+	}
+	if got.SessionInfo == nil || got.SessionInfo.Summary == nil || *got.SessionInfo.Summary != "legacy unicode summary" {
+		t.Errorf("legacy session_info = %#v, want metadata retained for comparison-equivalent values", got.SessionInfo)
+	}
+}
+
+func TestTimelineForProjectHidesMetadataForDeletedForeignObservationOnly(t *testing.T) {
+	s := newTestStore(t)
+	const sessionID = "deleted-only-foreign-timeline"
+	if err := s.CreateSessionWithOwnershipMode(sessionID, "alpha", t.TempDir(), SessionOwnershipShared); err != nil {
+		t.Fatal(err)
+	}
+	summary := "summary with deleted foreign history"
+	if _, err := s.db.Exec(`UPDATE sessions SET summary = ? WHERE id = ?`, summary, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	before := addTimelineProjectObservation(t, s, sessionID, "alpha", "alpha before deleted foreign")
+	deletedForeign := addTimelineProjectObservation(t, s, sessionID, "beta", "deleted-only beta")
+	focus := addTimelineProjectObservation(t, s, sessionID, "alpha", "alpha focus deleted foreign")
+	after := addTimelineProjectObservation(t, s, sessionID, "alpha", "alpha after deleted foreign")
+	if _, err := s.db.Exec(`UPDATE observations SET deleted_at = datetime('now') WHERE id = ?`, deletedForeign); err != nil {
+		t.Fatal(err)
+	}
+
+	project := "alpha"
+	got, err := s.TimelineForProject(focus, &project, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Before) != 1 || got.Before[0].ID != before || len(got.After) != 1 || got.After[0].ID != after {
+		t.Errorf("scoped neighbors = (%#v, %#v), want only active alpha rows", got.Before, got.After)
+	}
+	if got.TotalInRange != 3 {
+		t.Errorf("scoped total_in_range = %d, want 3 active alpha rows", got.TotalInRange)
+	}
+	if got.SessionInfo != nil {
+		t.Errorf("scoped session_info = %#v, want nil because deleted foreign history is present", got.SessionInfo)
+	}
+
+	unscoped, err := s.Timeline(focus, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unscoped.TotalInRange != 3 || unscoped.SessionInfo == nil || unscoped.SessionInfo.Summary == nil || *unscoped.SessionInfo.Summary != summary {
+		t.Errorf("unscoped result = (total %d, session %#v), want session-wide summary and active count", unscoped.TotalInRange, unscoped.SessionInfo)
 	}
 }
 
