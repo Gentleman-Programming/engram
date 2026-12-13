@@ -143,6 +143,13 @@ The active required contexts run automatically on every PR and merge queue group
 | **E2E Tests** | `go test -tags e2e ./internal/server/...` — end-to-end integration tests |
 | **Plugin Tests** | The Pi plugin test suite runs from a clean checkout |
 
+The required `Plugin Tests` check is separate from the native adapter matrix.
+That matrix reports `Native macOS ARM64 Adapter Tests` on `macos-15` and
+`Native Windows x64 Adapter Tests` on `windows-2022`. Both run the Pi and
+OpenCode adapter integration tests with platform-specific fixtures. A failure
+in one matrix entry does not cancel the other. These native checks do not
+replace the required Linux `Unit Tests`, `E2E Tests`, or `Plugin Tests`.
+
 PR Validation runs on PR opening, edits, label addition/removal, synchronization,
 and reopening. Reopening requests a fresh **Check Issue Reference** and
 **Check Issue Has status:approved** evaluation under the existing rules.

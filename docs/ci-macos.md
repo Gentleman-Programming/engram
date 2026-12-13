@@ -2,8 +2,9 @@
 
 ## Native adapter lane (#2150, macOS portion only)
 
-**Native macOS ARM64 Adapter Tests** is a separate, initially non-required
-`macos-adapter-tests` job on `macos-15`. It inherits ordinary PR, merge-group
+**Native macOS ARM64 Adapter Tests** runs on `macos-15` as the macOS entry
+in the `native-adapter-tests` matrix. It retains its own non-required result
+even if the Windows entry fails. It inherits ordinary PR, merge-group
 and main events/concurrency without changing the Go foundation or six required
 App15368 contexts, queue, security/version/integrity guards or Race cadence.
 Non-required does not mean ignored failures.
