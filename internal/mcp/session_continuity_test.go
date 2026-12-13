@@ -87,8 +87,8 @@ func TestSessionContinuityAcrossResumeAndDelayedClose(t *testing.T) {
 	if len(activeBefore) != 1 || activeBefore[0] != peer {
 		t.Fatalf("active sessions after ending continuation = %v, want only peer %q", activeBefore, peer)
 	}
-	var countBefore int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM sessions`).Scan(&countBefore); err != nil {
+	statsBefore, err := s.Stats()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if result := saveWithoutSessionID(t, s, "engram"); !result.IsError {
@@ -97,15 +97,15 @@ func TestSessionContinuityAcrossResumeAndDelayedClose(t *testing.T) {
 	if got := observationSessions(t, s, "engram"); len(got) != 2 {
 		t.Fatalf("rejected stale binding wrote an observation: %v", got)
 	}
-	var countAfter int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM sessions`).Scan(&countAfter); err != nil {
+	statsAfter, err := s.Stats()
+	if err != nil {
 		t.Fatal(err)
 	}
 	activeAfter, err := s.ActiveRuntimeSessions("engram", directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if countAfter != countBefore || !reflect.DeepEqual(activeAfter, activeBefore) {
-		t.Fatalf("rejected stale binding changed persisted sessions: count %d -> %d, active %v -> %v", countBefore, countAfter, activeBefore, activeAfter)
+	if statsAfter.TotalObservations != statsBefore.TotalObservations || statsAfter.TotalSessions != statsBefore.TotalSessions || !reflect.DeepEqual(activeAfter, activeBefore) {
+		t.Fatalf("rejected stale binding changed persisted totals or active sessions: observations %d -> %d, sessions %d -> %d, active %v -> %v", statsBefore.TotalObservations, statsAfter.TotalObservations, statsBefore.TotalSessions, statsAfter.TotalSessions, activeBefore, activeAfter)
 	}
 }
