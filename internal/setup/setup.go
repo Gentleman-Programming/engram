@@ -1186,13 +1186,6 @@ func resolveAbsoluteEngramCommand() (string, error) {
 	return claudeCodeEngramCommand(exe)
 }
 
-// EnsureClaudeCodeUserMCP registers an absent user-scope server through Claude
-// CLI, verifies it by re-reading Claude's config, and never overwrites a
-// pre-existing registration.
-func EnsureClaudeCodeUserMCP() error {
-	return ensureClaudeCodeUserMCP(runCommand)
-}
-
 func ensureClaudeCodeUserMCP(run claudeSetupRunner) error {
 	command, err := resolveAbsoluteEngramCommand()
 	if err != nil {

@@ -142,7 +142,9 @@ func TestCoreMCPStdioRestart(t *testing.T) {
 	}
 	for _, id := range []string{"active-first", "active-second"} {
 		if err := st.StartSessionWithOwnershipMode(id, saved.Project, project.RuntimeWorktreeDirectory(workspace), store.SessionOwnershipProjectOwned); err != nil {
-			st.Close()
+			if closeErr := st.Close(); closeErr != nil {
+				t.Errorf("close test store: %v", closeErr)
+			}
 			t.Fatal(err)
 		}
 	}
@@ -160,7 +162,9 @@ func TestCoreMCPStdioRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.EndSession("active-first", "ended fixture"); err != nil {
-		st.Close()
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close test store: %v", closeErr)
+		}
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {

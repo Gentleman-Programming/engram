@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestMCPOnlyFileRegistrations(t *testing.T) {
@@ -73,6 +75,82 @@ func TestMCPOnlyFileRegistrations(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRetainedMCPCodexInlineTable(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "engram")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := `mcp_servers = { other = { command = "other", args = [] } }` + "\nmodel = \"keep\"\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureCodexMCPOnly(path, command); err != nil {
+		t.Fatalf("register into inline table: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Servers map[string]map[string]any `toml:"mcp_servers"`
+		Model   string                    `toml:"model"`
+	}
+	if err := toml.Unmarshal(data, &config); err != nil {
+		t.Fatalf("updated TOML is invalid: %v\n%s", err, data)
+	}
+	if config.Model != "keep" || config.Servers["other"]["command"] != "other" {
+		t.Fatalf("unrelated Codex config changed: %#v", config)
+	}
+	fields := config.Servers["engram"]
+	if fields["command"] != command {
+		t.Fatalf("Engram command = %#v, want %q", fields["command"], command)
+	}
+	args, err := stringMCPArgs(fields["args"])
+	if err != nil || !slices.Equal(args, []string{"mcp", coreMCPFlag}) {
+		t.Fatalf("Engram args = %#v, %v", args, err)
+	}
+}
+
+func TestRetainedMCPRejectsUnknownTool(t *testing.T) {
+	for _, selection := range []string{"cor", "mem_save,mem_serach", "core,missing_tool"} {
+		t.Run(selection, func(t *testing.T) {
+			if message, err := retainedMCP("engram", "engram", []string{"mcp", "--tools=" + selection}); err == nil || !strings.Contains(err.Error(), "unknown") || message != "" {
+				t.Fatalf("retained unknown selection: message=%q err=%v", message, err)
+			}
+		})
+	}
+	for _, selection := range []string{"all", "core", "agent", "admin", "mem_save,mem_search"} {
+		t.Run("valid/"+selection, func(t *testing.T) {
+			if message, err := retainedMCP("engram", "engram", []string{"mcp", "--tools=" + selection}); err != nil || !strings.Contains(message, selection) {
+				t.Fatalf("retained valid selection: message=%q err=%v", message, err)
+			}
+		})
+	}
+}
+
+func TestMCPOnlyFailedWritePreservesExistingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := "model = \"keep\"\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldWriter := writeMCPOnlyTemp
+	t.Cleanup(func() { writeMCPOnlyTemp = oldWriter })
+	writeMCPOnlyTemp = func(file *os.File, data []byte) (int, error) {
+		_, _ = file.Write(data[:len(data)/2])
+		return 0, fmt.Errorf("disk full")
+	}
+	if _, err := ensureCodexMCPOnly(path, filepath.Join(t.TempDir(), "engram")); err == nil {
+		t.Fatal("expected staged write failure")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != original {
+		t.Fatalf("failed write changed original config: %q %v", after, err)
+	}
+	files, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("temporary file leaked: files=%v err=%v", files, err)
 	}
 }
 

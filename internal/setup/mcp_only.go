@@ -8,10 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	engrammcp "github.com/Gentleman-Programming/engram/v3/internal/mcp"
 	"github.com/pelletier/go-toml/v2"
 )
 
 const coreMCPFlag = "--tools=core"
+
+var writeMCPOnlyTemp = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
 
 // EnsureMCPOnly registers Engram without running the agent installer.
 func EnsureMCPOnly(agent string) (string, error) {
@@ -61,11 +64,42 @@ func retainedMCP(command, expected string, args []string) (string, error) {
 	if strings.TrimSpace(selection) == "" {
 		selection = "standalone defaults"
 	}
+	if selection != "standalone defaults" {
+		if err := validateMCPToolSelection(selection); err != nil {
+			return "", err
+		}
+	}
 	return fmt.Sprintf("Retained existing Engram MCP registration (%s).", selection), nil
 }
 
+func validateMCPToolSelection(selection string) error {
+	known := make(map[string]bool)
+	for _, profile := range engrammcp.Profiles {
+		for tool := range profile {
+			known[tool] = true
+		}
+	}
+	tokens := strings.Split(selection, ",")
+	for _, raw := range tokens {
+		if strings.TrimSpace(raw) == "all" {
+			return nil
+		}
+	}
+	for _, raw := range tokens {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, profile := engrammcp.Profiles[name]; profile || known[name] {
+			continue
+		}
+		return fmt.Errorf("unknown Engram MCP tool or profile %q", name)
+	}
+	return nil
+}
+
 func mcpOnlyConflict(path string, err error) (string, error) {
-	return "", fmt.Errorf("Engram MCP registration in %s: %w; review the configuration manually", path, err)
+	return "", fmt.Errorf("engram MCP registration in %s: %w; review the configuration manually", path, err)
 }
 
 func writeMCPOnly(path string, data []byte) (string, error) {
@@ -75,7 +109,34 @@ func writeMCPOnly(path string, data []byte) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", err
 	}
-	if err := writeFileFn(path, data, 0644); err != nil {
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".engram-mcp-*")
+	if err != nil {
+		return "", err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return "", err
+	}
+	if _, err := writeMCPOnlyTemp(temp, data); err != nil {
+		_ = temp.Close()
+		return "", err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return "", err
+	}
+	if err := temp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
 		return "", err
 	}
 	return "Registered Engram MCP with the core profile.", nil
@@ -117,11 +178,75 @@ func ensureCodexMCPOnly(path, command string) (string, error) {
 	}
 	eol := codexLineEnding(content)
 	block := formatCodexEngramBlock(command, coreMCPFlag)
-	updated := content + eol + strings.ReplaceAll(block, "\n", eol) + eol
-	if err := toml.Unmarshal([]byte(updated), &cfg); err != nil {
+	updated, err := insertCodexMCPOnlyEntry(content, command, block, eol)
+	if err != nil {
 		return mcpOnlyConflict(path, err)
 	}
+	if err := toml.Unmarshal([]byte(updated), &cfg); err != nil {
+		return mcpOnlyConflict(path, fmt.Errorf("validate updated TOML: %w", err))
+	}
 	return writeMCPOnly(path, []byte(bom+updated))
+}
+
+func insertCodexMCPOnlyEntry(content, command, block, eol string) (string, error) {
+	spans, err := scanCodexTOML(content)
+	if err != nil {
+		return "", err
+	}
+	for _, span := range spans {
+		if span.equal < 0 {
+			continue
+		}
+		keys, err := codexTOMLKey(content[span.start:span.equal])
+		if err != nil {
+			return "", err
+		}
+		if len(keys) != 1 || keys[0] != "mcp_servers" {
+			continue
+		}
+		valueStart := span.equal + 1
+		for valueStart < span.codeEnd && (content[valueStart] == ' ' || content[valueStart] == '\t' || content[valueStart] == '\r' || content[valueStart] == '\n') {
+			valueStart++
+		}
+		if valueStart >= span.codeEnd || content[valueStart] != '{' {
+			return "", fmt.Errorf("unsupported mcp_servers value; use [mcp_servers.engram]")
+		}
+		close, depth := -1, 1
+		for i := valueStart + 1; i < span.codeEnd; {
+			if content[i] == '\'' || content[i] == '"' {
+				i, err = codexStringEnd(content, i)
+				if err != nil {
+					return "", err
+				}
+				continue
+			}
+			if content[i] == '{' {
+				depth++
+			} else if content[i] == '}' {
+				depth--
+				if depth == 0 {
+					close = i
+					break
+				}
+			}
+			i++
+		}
+		if close < 0 {
+			return "", fmt.Errorf("unterminated mcp_servers inline table")
+		}
+		inline, err := toml.Marshal(map[string]any{"command": command, "args": []string{"mcp", coreMCPFlag}})
+		if err != nil {
+			return "", err
+		}
+		entry := strings.TrimSpace(strings.ReplaceAll(string(inline), "\n", ", "))
+		entry = strings.TrimSuffix(entry, ",")
+		separator := ""
+		if strings.TrimSpace(content[valueStart+1:close]) != "" {
+			separator = ", "
+		}
+		return content[:close] + separator + `"engram" = { ` + entry + " }" + content[close:], nil
+	}
+	return content + eol + strings.ReplaceAll(block, "\n", eol) + eol, nil
 }
 
 func stringMCPArgs(value any) ([]string, error) {
@@ -142,13 +267,13 @@ func stringMCPArgs(value any) ([]string, error) {
 
 func validateStdioFields(fields map[string]any) error {
 	if value, exists := fields["enabled"]; exists && value != true {
-		return fmt.Errorf("Engram server is disabled or has an invalid enabled setting")
+		return fmt.Errorf("engram server is disabled or has an invalid enabled setting")
 	}
 	if _, exists := fields["url"]; exists {
-		return fmt.Errorf("Engram server has a remote URL")
+		return fmt.Errorf("engram server has a remote URL")
 	}
 	if value, exists := fields["type"]; exists && value != "stdio" {
-		return fmt.Errorf("Engram server is not stdio")
+		return fmt.Errorf("engram server is not stdio")
 	}
 	return nil
 }
@@ -178,7 +303,7 @@ func ensureOpenCodeMCPOnly(path, command string) (string, error) {
 		target, prefix, suffix = block, "", ""
 		if servers, ok := block.members["servers"]; ok {
 			if _, conflict := block.members["engram"]; conflict {
-				return mcpOnlyConflict(path, fmt.Errorf("Engram entry appears alongside nested MCP servers"))
+				return mcpOnlyConflict(path, fmt.Errorf("engram entry appears alongside nested MCP servers"))
 			}
 			target = servers
 		}
@@ -193,7 +318,7 @@ func ensureOpenCodeMCPOnly(path, command string) (string, error) {
 			return mcpOnlyConflict(path, fmt.Errorf("expected a local Engram command array"))
 		}
 		if enabled := entry.members["enabled"]; enabled != nil && !enabled.isTrue {
-			return mcpOnlyConflict(path, fmt.Errorf("Engram server is disabled or has an invalid enabled setting"))
+			return mcpOnlyConflict(path, fmt.Errorf("engram server is disabled or has an invalid enabled setting"))
 		}
 		values := make([]string, 0, len(args.values))
 		for _, value := range args.values {
@@ -238,7 +363,7 @@ func inspectClaudeMCPOnly(path string) (map[string]any, error) {
 	if disabled, ok := config["disabledMcpServers"].([]any); ok {
 		for _, name := range disabled {
 			if name == "engram" {
-				return nil, fmt.Errorf("Engram server is disabled")
+				return nil, fmt.Errorf("engram server is disabled")
 			}
 		}
 	}
@@ -268,7 +393,7 @@ func ensureClaudeCodeMCPOnly(run claudeSetupRunner) (string, error) {
 	}
 	path := ClaudeCodeUserMCPPath()
 	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("Claude user config path must be absolute: %q", path)
+		return "", fmt.Errorf("claude user config path must be absolute: %q", path)
 	}
 	fields, err := inspectClaudeMCPOnly(path)
 	if err != nil {
@@ -299,7 +424,7 @@ func ensureClaudeCodeMCPOnly(run claudeSetupRunner) (string, error) {
 	}
 	args, err := stringMCPArgs(fields["args"])
 	if err != nil || fields["command"] != command || len(args) != 2 || args[0] != "mcp" || args[1] != coreMCPFlag {
-		return mcpOnlyConflict(path, fmt.Errorf("Claude CLI did not write the expected core stdio entry"))
+		return mcpOnlyConflict(path, fmt.Errorf("claude CLI did not write the expected core stdio entry"))
 	}
 	return "Registered Engram MCP with the core profile.", nil
 }

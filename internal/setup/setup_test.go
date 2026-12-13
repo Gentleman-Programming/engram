@@ -57,6 +57,7 @@ func resetSetupSeams(t *testing.T) {
 	oldOpenCodeWriteFileFn := openCodeWriteFileFn
 	oldReadFileFn := readFileFn
 	oldWriteFileFn := writeFileFn
+	oldWriteMCPOnlyTemp := writeMCPOnlyTemp
 	oldJSONMarshalFn := jsonMarshalFn
 	oldJSONMarshalIndentFn := jsonMarshalIndentFn
 	oldInjectOpenCodeMCPFn := injectOpenCodeMCPFn
@@ -85,6 +86,7 @@ func resetSetupSeams(t *testing.T) {
 		openCodeWriteFileFn = oldOpenCodeWriteFileFn
 		readFileFn = oldReadFileFn
 		writeFileFn = oldWriteFileFn
+		writeMCPOnlyTemp = oldWriteMCPOnlyTemp
 		jsonMarshalFn = oldJSONMarshalFn
 		jsonMarshalIndentFn = oldJSONMarshalIndentFn
 		injectOpenCodeMCPFn = oldInjectOpenCodeMCPFn
@@ -5373,7 +5375,7 @@ func TestEnsureClaudeCodeUserMCPUsesClaudeManagedUserConfig(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if err := EnsureClaudeCodeUserMCP(); err != nil {
+	if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 		t.Fatalf("ensure absent registration: %v", err)
 	}
 	want := [][]string{{claude, "mcp", "add", "--transport", "stdio", "--scope", "user", "engram", "--", command, "mcp", "--tools=agent"}}
@@ -5413,7 +5415,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("exact match is a no-op", func(t *testing.T) {
 		_, calls := prepare(t, config(command))
-		if err := EnsureClaudeCodeUserMCP(); err != nil {
+		if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 			t.Fatalf("ensure exact entry: %v", err)
 		}
 		if len(*calls) != 0 {
@@ -5450,7 +5452,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 			}
 			contents := fmt.Sprintf(`{"mcpServers":{"engram":{%s%s}}}`, tc.typeJSON, fmt.Sprintf(entry, entryCommand))
 			path, calls := prepare(t, contents)
-			err := EnsureClaudeCodeUserMCP()
+			err := ensureClaudeCodeUserMCP(runCommand)
 			wantError := "conflict"
 			if tc.name == "malformed type" {
 				wantError = "parse"
@@ -5468,7 +5470,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 	t.Run("mismatch is not clobbered", func(t *testing.T) {
 		path, calls := prepare(t, config(`C:\Custom\engram.exe`))
 		before, _ := os.ReadFile(path)
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		after, _ := os.ReadFile(path)
 		if err == nil || !strings.Contains(err.Error(), "conflict") || len(*calls) != 0 || string(before) != string(after) {
 			t.Fatalf("error=%v calls=%#v config changed=%t", err, *calls, string(before) != string(after))
@@ -5477,7 +5479,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("malformed config fails closed", func(t *testing.T) {
 		_, calls := prepare(t, "{")
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "parse") || len(*calls) != 0 {
 			t.Fatalf("error=%v calls=%#v", err, *calls)
 		}
@@ -5485,7 +5487,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("postcheck failure rolls back", func(t *testing.T) {
 		_, calls := prepare(t, "")
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "verify") {
 			t.Fatalf("error = %v", err)
 		}
@@ -5507,7 +5509,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 			}
 			return nil, nil
 		}
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "rollback denied") {
 			t.Fatalf("error = %v", err)
 		}
@@ -5534,7 +5536,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 					}
 					return nil, errors.New("already exists")
 				}
-				err := EnsureClaudeCodeUserMCP()
+				err := ensureClaudeCodeUserMCP(runCommand)
 				if tc.want == "" && err != nil {
 					t.Fatalf("error = %v, want nil", err)
 				}
@@ -5572,7 +5574,7 @@ func TestClaudeCodeUserMCPPathUsesClaudeJSONLocations(t *testing.T) {
 			t.Fatal("exact overridden config must not locate Claude")
 			return "", nil
 		}
-		if err := EnsureClaudeCodeUserMCP(); err != nil {
+		if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 			t.Fatalf("ensure overridden exact config: %v", err)
 		}
 	})
