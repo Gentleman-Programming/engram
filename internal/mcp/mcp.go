@@ -3958,13 +3958,6 @@ func defaultSessionID(project string) string {
 // a variable so tests can simulate the host.
 var hostParentPID = os.Getppid
 
-// resolveHostBoundSession resolves an omitted session_id through the host
-// process that launched this MCP server (#1693). The host's hooks publish which
-// session the host currently serves; reading that through our own parent keeps
-// writes bound across /clear, resume and fork, and does not depend on a
-// PreToolUse hook finishing before the host cancels it. Empty ID and nil error
-// mean no verified process binding; an unresolvable verified binding must reject
-// the write rather than fall back to a different session.
 var (
 	errAmbiguousRuntimeSessions       = errors.New("ambiguous runtime sessions")
 	errUnresolvableHostSessionBinding = errors.New("unresolvable host session binding")
@@ -3983,6 +3976,13 @@ func newSessionResolutionError(cause error, message string) error {
 	return &sessionResolutionError{cause: cause, message: message}
 }
 
+// resolveHostBoundSession resolves an omitted session_id through the host
+// process that launched this MCP server (#1693). The host's hooks publish which
+// session the host currently serves; reading that through our own parent keeps
+// writes bound across /clear, resume and fork, and does not depend on a
+// PreToolUse hook finishing before the host cancels it. Empty ID and nil error
+// mean no verified process binding; an unresolvable verified binding must reject
+// the write rather than fall back to a different session.
 func resolveHostBoundSession(s *store.Store, project string) (string, error) {
 	if s == nil {
 		return "", nil
