@@ -116,7 +116,15 @@ func TestCodexWindowsSubagentParseTraceOnCancellation(t *testing.T) {
 		if strings.Count(string(instrumented), marker) != 1 {
 			t.Fatal("negative control requires exactly one parse-start marker")
 		}
-		instrumented = []byte(strings.Replace(string(instrumented), marker, marker+"\n[Threading.Thread]::Sleep(20000)", 1))
+		// Target a directory for one write, then block without any later successful
+		// stage. The failed write must be observable independently of the trace.
+		const block = `
+$savedTracePath = $engramTestTracePath
+$engramTestTracePath = $PSScriptRoot
+Write-EngramTestSubagentStage 'owned-write-failure'
+$engramTestTracePath = $savedTracePath
+[Threading.Thread]::Sleep(20000)`
+		instrumented = []byte(strings.Replace(string(instrumented), marker, marker+block, 1))
 		if err := os.WriteFile(adapterPath, instrumented, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +143,7 @@ func TestCodexWindowsSubagentParseTraceOnCancellation(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatalf("negative-control subprocess canceled: %v", ctx.Err())
 	}
-	for _, required := range []string{"run PowerShell adapter canceled: context deadline exceeded", "test-owned SubagentStop phases:", " stdin-consumed elapsed_ms=", " json-parse-start elapsed_ms="} {
+	for _, required := range []string{"run PowerShell adapter canceled: context deadline exceeded", "test-owned SubagentStop phases:", " stdin-consumed elapsed_ms=", " json-parse-start elapsed_ms=", "trace write failed: owned-write-failure"} {
 		if err == nil || !strings.Contains(string(output), required) {
 			t.Fatalf("error=%v output=%s, missing %q", err, output, required)
 		}
