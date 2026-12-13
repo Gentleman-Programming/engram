@@ -137,7 +137,7 @@ semantic parity, hosted CI acceptance or publication readiness.
 `plugin/pi/test/real-agent-workflows.test.mjs` includes an actual-handler metadata
 case alongside its workflow cases. `ENGRAM_PI_TEST_SERVER_BINARY` selects the
 prebuilt production-handler helper, avoiding the checkout suite's build path.
-The package-only availability tests require nine explicit skips without a Go
+The package-only availability tests require ten explicit skips without a Go
 checkout or override; an invalid supplied binary fails rather than skips.
 
 The separate `public PATH runtime negotiation` cases require the test-only
