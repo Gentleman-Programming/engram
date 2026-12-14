@@ -9692,14 +9692,21 @@ func TestMutationExpectedProjectSchema(t *testing.T) {
 			if !ok || property["type"] != "string" {
 				t.Fatalf("expected_project schema = %#v", tool.Tool.InputSchema.Properties["expected_project"])
 			}
-			for _, required := range []string{"id", "expected_project"} {
-				found := false
-				for _, field := range tool.Tool.InputSchema.Required {
-					found = found || field == required
+			// Issue #2524: expected_project stays required, but id became
+			// optional in the schema because observation_id (or a string /
+			// sync-id form) may carry the address instead.
+			found := false
+			for _, field := range tool.Tool.InputSchema.Required {
+				found = found || field == "expected_project"
+				if field == "id" || field == "observation_id" {
+					t.Fatalf("%s schema must not require %s (alias spellings accepted)", name, field)
 				}
-				if !found {
-					t.Fatalf("%s schema does not require %s", name, required)
-				}
+			}
+			if !found {
+				t.Fatalf("%s schema does not require expected_project", name)
+			}
+			if _, ok := tool.Tool.InputSchema.Properties["observation_id"]; !ok {
+				t.Fatalf("%s schema must publish the observation_id alias", name)
 			}
 		})
 	}

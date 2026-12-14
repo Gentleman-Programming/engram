@@ -492,6 +492,9 @@ func TestMCPToolContractV1(t *testing.T) {
 	if err := removeApprovedOrgDelta(live); err != nil {
 		t.Fatal(err)
 	}
+	if err := removeApprovedNearMissDelta(live); err != nil {
+		t.Fatal(err)
+	}
 	if err := verifyMCPToolContract(fixture, live, before); err != nil {
 		t.Fatal(err)
 	}
@@ -626,6 +629,167 @@ func removeApprovedOrgDelta(live map[string]mcpToolSchema) error {
 	}
 	delete(tool.Properties, "org")
 	live["mem_list_projects"] = tool
+	return nil
+}
+
+// removeApprovedNearMissDelta asserts and strips issue #2524's approved
+// alias widening: observation-id tools accept id as number-or-string plus an
+// observation_id alias, mem_judge/mem_judge_many accept verdict/judgment and
+// rationale/reasoning/note spellings (and candidates for the batch list),
+// mem_session_summary accepts its six section keys, and mem_capture_passive
+// accepts input for content. Canonical fields become optional because an
+// alias may carry the value instead; handlers still require one spelling.
+// It operates on observed schemas, never on the baseline fixture.
+func removeApprovedNearMissDelta(live map[string]mcpToolSchema) error {
+	requireField := func(tool mcpToolSchema, name, field string) (mcpToolSchema, error) {
+		out, ok := tool.Properties[field]
+		if !ok {
+			return out, fmt.Errorf("%s %s must retain the approved alias schema", name, field)
+		}
+		return out, nil
+	}
+	plainString := func(name, field string, f mcpToolSchema) error {
+		if !slices.Equal(f.Types, []string{"string"}) || len(f.Properties) != 0 || len(f.Required) != 0 || f.Items != nil || len(f.Enum) != 0 || !f.Additional {
+			return fmt.Errorf("%s %s must retain the optional string schema: %#v", name, field, f)
+		}
+		return nil
+	}
+	makeRequired := func(tool *mcpToolSchema, field string) {
+		if !slices.Contains(tool.Required, field) {
+			tool.Required = append(tool.Required, field)
+			slices.Sort(tool.Required)
+		}
+	}
+
+	for _, name := range []string{"mem_get_observation", "mem_update", "mem_delete", "mem_pin", "mem_unpin"} {
+		tool, ok := live[name]
+		if !ok {
+			return fmt.Errorf("approved alias tool %s is missing", name)
+		}
+		id, err := requireField(tool, name, "id")
+		if err != nil {
+			return err
+		}
+		if len(id.Types) != 2 || !slices.Contains(id.Types, "number") || !slices.Contains(id.Types, "string") {
+			return fmt.Errorf("%s id must retain the approved number-or-string schema: %#v", name, id)
+		}
+		alias, err := requireField(tool, name, "observation_id")
+		if err != nil {
+			return err
+		}
+		if len(alias.Types) != 2 || !slices.Contains(alias.Types, "number") || !slices.Contains(alias.Types, "string") {
+			return fmt.Errorf("%s observation_id must retain the approved number-or-string schema: %#v", name, alias)
+		}
+		if slices.Contains(tool.Required, "id") || slices.Contains(tool.Required, "observation_id") {
+			return fmt.Errorf("%s id and observation_id must be optional (handlers require one)", name)
+		}
+		id.Types = []string{"number"}
+		tool.Properties["id"] = id
+		delete(tool.Properties, "observation_id")
+		makeRequired(&tool, "id")
+		live[name] = tool
+	}
+
+	{
+		tool, ok := live["mem_judge"]
+		if !ok {
+			return fmt.Errorf("mem_judge is missing")
+		}
+		if slices.Contains(tool.Required, "relation") {
+			return fmt.Errorf("mem_judge relation must be optional (verdict/judgment aliases)")
+		}
+		for _, field := range []string{"verdict", "judgment", "rationale", "reasoning", "note"} {
+			f, err := requireField(tool, "mem_judge", field)
+			if err != nil {
+				return err
+			}
+			if err := plainString("mem_judge", field, f); err != nil {
+				return err
+			}
+			delete(tool.Properties, field)
+		}
+		makeRequired(&tool, "relation")
+		live["mem_judge"] = tool
+	}
+
+	{
+		tool, ok := live["mem_judge_many"]
+		if !ok {
+			return fmt.Errorf("mem_judge_many is missing")
+		}
+		if slices.Contains(tool.Required, "judgments") {
+			return fmt.Errorf("mem_judge_many judgments must be optional (candidates alias)")
+		}
+		for _, field := range []string{"judgments", "candidates"} {
+			f, err := requireField(tool, "mem_judge_many", field)
+			if err != nil {
+				return err
+			}
+			if f.Items == nil || slices.Contains(f.Required, "relation") {
+				return fmt.Errorf("mem_judge_many %s items must not require relation (verdict/judgment aliases): %#v", field, f)
+			}
+			for _, itemField := range []string{"verdict", "judgment", "rationale", "reasoning", "note"} {
+				item, ok := f.Items.Properties[itemField]
+				if !ok {
+					return fmt.Errorf("mem_judge_many %s item %s must retain the approved alias schema", field, itemField)
+				}
+				if err := plainString("mem_judge_many", field+"."+itemField, item); err != nil {
+					return err
+				}
+				delete(f.Items.Properties, itemField)
+			}
+			if !slices.Contains(f.Items.Required, "relation") {
+				f.Items.Required = append(f.Items.Required, "relation")
+				slices.Sort(f.Items.Required)
+			}
+			tool.Properties[field] = f
+		}
+		delete(tool.Properties, "candidates")
+		makeRequired(&tool, "judgments")
+		live["mem_judge_many"] = tool
+	}
+
+	{
+		tool, ok := live["mem_session_summary"]
+		if !ok {
+			return fmt.Errorf("mem_session_summary is missing")
+		}
+		if slices.Contains(tool.Required, "content") {
+			return fmt.Errorf("mem_session_summary content must be optional (section keys)")
+		}
+		for _, field := range []string{"Goal", "Instructions", "Discoveries", "Accomplished", "Next Steps", "Relevant Files"} {
+			f, err := requireField(tool, "mem_session_summary", field)
+			if err != nil {
+				return err
+			}
+			if err := plainString("mem_session_summary", field, f); err != nil {
+				return err
+			}
+			delete(tool.Properties, field)
+		}
+		makeRequired(&tool, "content")
+		live["mem_session_summary"] = tool
+	}
+
+	{
+		tool, ok := live["mem_capture_passive"]
+		if !ok {
+			return fmt.Errorf("mem_capture_passive is missing")
+		}
+		if slices.Contains(tool.Required, "content") {
+			return fmt.Errorf("mem_capture_passive content must be optional (input alias)")
+		}
+		f, err := requireField(tool, "mem_capture_passive", "input")
+		if err != nil {
+			return err
+		}
+		if err := plainString("mem_capture_passive", "input", f); err != nil {
+			return err
+		}
+		delete(tool.Properties, "input")
+		makeRequired(&tool, "content")
+		live["mem_capture_passive"] = tool
+	}
 	return nil
 }
 
