@@ -1369,6 +1369,185 @@ func TestBackfillMutationChunksIsIdempotent(t *testing.T) {
 	}
 }
 
+// Issue #2506: backfill chunks were inserted without created_at, so every
+// chunk in the repair transaction shared the transaction's NOW() value and
+// the manifest (ORDER BY created_at, chunk_id) listed them in chunk-hash
+// order instead of mutation seq order. The stamp must be explicit,
+// distinct, and strictly increasing in chunk (seq) order.
+func TestBackfillMutationChunksAssignsMonotonicCreatedAt(t *testing.T) {
+	const project = "proj-backfill-created-at"
+	state := &backfillStampDriver{}
+	for i := 0; i < 205; i++ {
+		syncID := fmt.Sprintf("obs-%03d", i)
+		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
+		state.entries = append(state.entries, []driver.Value{project, store.SyncEntityObservation, syncID, store.SyncOpUpsert, payload})
+	}
+	db := sql.OpenDB(state)
+	t.Cleanup(func() { _ = db.Close() })
+
+	report, err := (&CloudStore{db: db}).BackfillMutationChunks(context.Background(), project, true)
+	if err != nil {
+		t.Fatalf("BackfillMutationChunks: %v", err)
+	}
+	if report.ChunksPlanned != 3 || report.ChunksInserted != 3 {
+		t.Fatalf("expected 3 planned/inserted backfill chunks, got %+v", report)
+	}
+	if len(state.chunkInserts) != 3 {
+		t.Fatalf("expected 3 chunk inserts, got %d", len(state.chunkInserts))
+	}
+	stamps := make([]time.Time, 0, len(state.chunkInserts))
+	seenIDs := make(map[string]struct{})
+	for i, insert := range state.chunkInserts {
+		if !strings.Contains(insert.query, "created_at") {
+			t.Fatalf("chunk insert %d does not set created_at explicitly: %s", i, insert.query)
+		}
+		var stamp *time.Time
+		for _, arg := range insert.args {
+			if ts, ok := arg.(time.Time); ok {
+				stamp = &ts
+			}
+		}
+		if stamp == nil {
+			t.Fatalf("chunk insert %d carries no explicit created_at timestamp arg: %v", i, insert.args)
+		}
+		stamps = append(stamps, *stamp)
+		if len(insert.args) > 1 {
+			if id, ok := insert.args[1].(string); ok {
+				if _, dup := seenIDs[id]; dup {
+					t.Fatalf("chunk insert %d repeats chunk id %q", i, id)
+				}
+				seenIDs[id] = struct{}{}
+			}
+		}
+	}
+	for i := 1; i < len(stamps); i++ {
+		if !stamps[i].After(stamps[i-1]) {
+			t.Fatalf("backfill created_at not strictly increasing at %d: %v after %v (all: %v)", i, stamps[i], stamps[i-1], stamps)
+		}
+	}
+}
+
+type backfillChunkInsertRecord struct {
+	query string
+	args  []any
+}
+
+type backfillStampDriver struct {
+	entries      [][]driver.Value
+	chunkInserts []backfillChunkInsertRecord
+	committed    bool
+}
+
+func (d *backfillStampDriver) Open(string) (driver.Conn, error) {
+	return &backfillStampConn{state: d}, nil
+}
+func (d *backfillStampDriver) Connect(context.Context) (driver.Conn, error) { return d.Open("") }
+func (d *backfillStampDriver) Driver() driver.Driver                        { return d }
+
+type backfillStampConn struct{ state *backfillStampDriver }
+
+func (c *backfillStampConn) Prepare(string) (driver.Stmt, error) {
+	return nil, driver.ErrSkip
+}
+func (c *backfillStampConn) Close() error { return nil }
+func (c *backfillStampConn) Begin() (driver.Tx, error) {
+	return &backfillStampTx{state: c.state}, nil
+}
+func (c *backfillStampConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	switch {
+	case strings.Contains(query, "SELECT payload FROM cloud_chunks WHERE project_name"):
+		return &backfillStampRows{columns: []string{"payload"}}, nil
+	case strings.Contains(query, "FROM cloud_mutations"):
+		return &backfillStampRows{
+			columns: []string{"project", "entity", "entity_key", "op", "payload"},
+			values:  c.state.entries,
+		}, nil
+	default:
+		return nil, fmt.Errorf("unexpected query: %s", query)
+	}
+}
+func (c *backfillStampConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	switch {
+	case strings.Contains(query, "INSERT INTO cloud_chunks"):
+		values := make([]any, 0, len(args))
+		for _, arg := range args {
+			values = append(values, arg.Value)
+		}
+		c.state.chunkInserts = append(c.state.chunkInserts, backfillChunkInsertRecord{query: query, args: values})
+		return driver.RowsAffected(1), nil
+	case strings.Contains(query, "INSERT INTO cloud_project_sessions"):
+		return driver.RowsAffected(1), nil
+	default:
+		return nil, fmt.Errorf("unexpected exec: %s", query)
+	}
+}
+
+type backfillStampTx struct{ state *backfillStampDriver }
+
+func (tx *backfillStampTx) Commit() error   { tx.state.committed = true; return nil }
+func (tx *backfillStampTx) Rollback() error { return nil }
+
+type backfillStampRows struct {
+	columns []string
+	values  [][]driver.Value
+}
+
+func (r *backfillStampRows) Columns() []string { return r.columns }
+func (r *backfillStampRows) Close() error      { return nil }
+func (r *backfillStampRows) Next(dest []driver.Value) error {
+	if len(r.values) == 0 {
+		return io.EOF
+	}
+	copy(dest, r.values[0])
+	r.values = r.values[1:]
+	return nil
+}
+
+// Postgres-level pin for #2506 (skips without CLOUDSTORE_TEST_DSN): stored
+// backfill chunks must carry distinct created_at values and read back in
+// mutation order under the manifest ordering (created_at, chunk_id).
+func TestBackfillMutationChunksCreatedAtDistinctAndOrdered(t *testing.T) {
+	cs := openTestCloudStore(t)
+	ctx := context.Background()
+	project := uniqueCloudstoreTestProject("mutation-backfill-created-at")
+	cleanupCloudstoreProject(t, cs, project)
+
+	for i := 0; i < 101; i++ {
+		syncID := fmt.Sprintf("obs-%03d", i)
+		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
+		insertLegacyCloudMutation(t, cs, project, store.SyncEntityObservation, syncID, store.SyncOpUpsert, payload)
+	}
+
+	report, err := cs.BackfillMutationChunks(ctx, project, true)
+	if err != nil {
+		t.Fatalf("BackfillMutationChunks: %v", err)
+	}
+	if report.ChunksPlanned != 2 || report.ChunksInserted != 2 {
+		t.Fatalf("expected 2 planned/inserted backfill chunks, got %+v", report)
+	}
+	var total, distinct int
+	if err := cs.db.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT created_at) FROM cloud_chunks WHERE project_name = $1`, project).Scan(&total, &distinct); err != nil {
+		t.Fatalf("count backfill created_at: %v", err)
+	}
+	if total != 2 || distinct != 2 {
+		t.Fatalf("backfill chunks share created_at: total=%d distinct=%d, want 2/2", total, distinct)
+	}
+	chunks := readCloudChunksForProject(t, cs, project)
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 backfill chunks, got %d", len(chunks))
+	}
+	wantFirst := []string{"obs-000", "obs-100"}
+	for i, raw := range chunks {
+		var chunk engramsync.ChunkData
+		if err := json.Unmarshal(raw, &chunk); err != nil {
+			t.Fatalf("decode backfill chunk %d: %v", i, err)
+		}
+		if len(chunk.Observations) == 0 || chunk.Observations[0].SyncID != wantFirst[i] {
+			t.Fatalf("chunk %d in manifest order starts with %+v, want first observation %q", i, chunk.Observations, wantFirst[i])
+		}
+	}
+}
+
 func TestBackfillMutationChunksSkipsInvalidLegacyMutationPayloads(t *testing.T) {
 	cs := openTestCloudStore(t)
 	ctx := context.Background()

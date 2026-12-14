@@ -1079,6 +1079,21 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 
 const mutationBackfillChunkSize = 100
 
+// mutationBackfillCreatedAtStep spaces consecutive backfill chunks in
+// created_at. One microsecond is the resolution of timestamptz, so the
+// spacing keeps every chunk's stamp distinct with negligible (sub-ms for
+// any realistic repair) wall-clock distortion.
+const mutationBackfillCreatedAtStep = time.Microsecond
+
+// mutationBackfillChunkCreatedAt returns the explicit created_at for the
+// backfill chunk at position index. Chunks are planned in ascending
+// mutation seq order (candidates are read ORDER BY seq and batched
+// sequentially), so index order is seq order; stamping base+index*step
+// preserves that order in every created_at-ordered consumer.
+func mutationBackfillChunkCreatedAt(base time.Time, index int) time.Time {
+	return base.UTC().Truncate(mutationBackfillCreatedAtStep).Add(time.Duration(index) * mutationBackfillCreatedAtStep)
+}
+
 func (cs *CloudStore) BackfillMutationChunks(ctx context.Context, project string, apply bool) (MutationChunkBackfillReport, error) {
 	return cs.BackfillMutationChunksWithProgress(ctx, project, apply, nil)
 }
@@ -1134,12 +1149,18 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 			_ = tx.Rollback()
 		}
 	}()
-	for _, chunk := range chunks {
+	// Issue #2506: without an explicit created_at every chunk inserted here
+	// shares the transaction's NOW() stamp, so the manifest (ORDER BY
+	// created_at, chunk_id) and the dashboard fold list backfill chunks in
+	// chunk-hash order and a fresh import applies observations/prompts
+	// before their sessions. Stamp each chunk monotonically in seq order.
+	backfillBase := time.Now().UTC()
+	for i, chunk := range chunks {
 		result, err := tx.ExecContext(ctx, `
-			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload, sessions_count, observations_count, prompts_count)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (project_name, chunk_id) DO NOTHING`,
-			chunk.project, chunk.id, "mutation-backfill", chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
+			chunk.project, chunk.id, "mutation-backfill", mutationBackfillChunkCreatedAt(backfillBase, i), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
 		)
 		if err != nil {
 			return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: insert mutation chunk backfill: %w", err)
