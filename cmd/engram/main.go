@@ -226,6 +226,25 @@ func resolveCLIProjectScope(s *store.Store, explicit string, all, requireKnownOv
 	return resolveCLIProject(s, explicit, requireKnownOverrides)
 }
 
+// parseNonNegativeIntFlag parses the value following a non-negative integer
+// CLI flag. It writes a flag-naming error to stderr and exits 1 when the value
+// is missing or malformed, reporting false so the caller returns before any
+// store side effect.
+func parseNonNegativeIntFlag(args []string, index int, flag string) (int, bool) {
+	if index+1 >= len(args) {
+		fmt.Fprintf(os.Stderr, "error: %s requires a value\n", flag)
+		exitFunc(1)
+		return 0, false
+	}
+	value, err := strconv.Atoi(args[index+1])
+	if err != nil || value < 0 {
+		fmt.Fprintf(os.Stderr, "error: %s must be a non-negative integer\n", flag)
+		exitFunc(1)
+		return 0, false
+	}
+	return value, true
+}
+
 func requiredProjectValue(args []string, index int) (string, error) {
 	if index+1 >= len(args) {
 		return "", fmt.Errorf("--project requires a non-empty value")
@@ -1526,12 +1545,12 @@ func cmdSearch(cfg store.Config) {
 		case "--all":
 			allProjects = true
 		case "--limit":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					opts.Limit = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--limit")
+			if !ok {
+				return
 			}
+			opts.Limit = value
+			i++
 		case "--scope":
 			if i+1 < len(os.Args) {
 				opts.Scope = os.Args[i+1]
@@ -2017,19 +2036,19 @@ func cmdTimeline(cfg store.Config) {
 	for i := 3; i < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--before":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					before = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--before")
+			if !ok {
+				return
 			}
+			before = value
+			i++
 		case "--after":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					after = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--after")
+			if !ok {
+				return
 			}
+			after = value
+			i++
 		case "--project":
 			value, err := requiredProjectValue(os.Args, i)
 			if err != nil {

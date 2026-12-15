@@ -4632,6 +4632,12 @@ func TestCmdSearchAndSaveDanglingFlags(t *testing.T) {
 
 	withArgs(t, "engram", "search", "dangling-content", "--limit", "not-a-number", "--project")
 	stdout, stderr, recovered = captureOutputAndRecover(t, func() { cmdSearch(cfg) })
+	if recovered != exitCode(1) || stderr != "error: --limit must be a non-negative integer\n" || stdout != "" {
+		t.Fatalf("search with malformed --limit = panic %v stderr %q stdout %q, want exitCode(1) and exact flag error", recovered, stderr, stdout)
+	}
+
+	withArgs(t, "engram", "search", "dangling-content", "--limit", "10", "--project")
+	stdout, stderr, recovered = captureOutputAndRecover(t, func() { cmdSearch(cfg) })
 	if recovered != nil || stderr != "" {
 		t.Fatalf("search with dangling flags failed, panic=%v stderr=%q", recovered, stderr)
 	}
