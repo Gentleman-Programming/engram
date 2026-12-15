@@ -24,6 +24,11 @@ func TestCodexMarketplaceRef(t *testing.T) {
 		"3.8.0-rc.1":   "v3.8.0-rc.1",
 		"3.7.2-dirty+": "main",
 		"abc1234":      "main",
+		// Go pseudo-versions from `go install` of an untagged commit.
+		"3.7.3-0.20261213120000-abcdefabcdef":      "main",
+		"v3.7.3-0.20261213120000-abcdefabcdef":     "main",
+		"3.8.0-rc.1.0.20261213120000-abcdefabcdef": "main",
+		"0.0.0-20261213120000-abcdefabcdef":        "main",
 	}
 	for in, want := range cases {
 		withBinaryVersion(t, in)
@@ -119,6 +124,43 @@ func TestInstallCodexRepointsSetupMarketplaceFromMain(t *testing.T) {
 	}
 	if removeAt < 0 || addAt < 0 || removeAt > addAt {
 		t.Fatalf("expected remove then add at the release tag, got %v", got)
+	}
+}
+
+func TestInstallCodexRepointFailures(t *testing.T) {
+	const mainConfig = "[marketplaces.engram]\nsource_type = \"git\"\nsource = \"https://github.com/Gentleman-Programming/engram.git\"\nref = \"main\"\n"
+	addCmd := "plugin marketplace add " + codexMarketplace + " --ref v3.7.2"
+
+	for name, failing := range map[string]string{
+		"remove fails": "plugin marketplace remove engram",
+		"re-add fails": addCmd,
+	} {
+		t.Run(name, func(t *testing.T) {
+			commands := codexSetupHarness(t)
+			withBinaryVersion(t, "3.7.2")
+			writeCodexMarketplaceConfig(t, mainConfig)
+			runCommand = func(_ string, args ...string) ([]byte, error) {
+				*commands = append(*commands, args)
+				if strings.Join(args, " ") == failing {
+					return []byte("boom"), errors.New("exit status 1")
+				}
+				return []byte("ok"), nil
+			}
+
+			_, err := Install("codex")
+			if err == nil {
+				t.Fatalf("expected Install(codex) to fail, got commands %v", joined(*commands))
+			}
+			if !strings.Contains(err.Error(), "codex plugin marketplace add "+codexMarketplace+" --ref v3.7.2") {
+				t.Fatalf("expected recovery hint with the release tag, got %v", err)
+			}
+			if containsCommand(*commands, "plugin add engram@engram") {
+				t.Fatalf("plugin add must not run after a marketplace failure, got %v", joined(*commands))
+			}
+			if failing != addCmd && containsCommand(*commands, addCmd) {
+				t.Fatalf("marketplace add must not run after a failed remove, got %v", joined(*commands))
+			}
+		})
 	}
 }
 

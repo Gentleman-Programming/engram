@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/mod/module"
 )
 
 // binaryVersion is the version of the running engram binary. cmd/engram sets
@@ -27,10 +28,12 @@ var releaseVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Z
 // codexMarketplaceRef returns the git ref the Codex plugin marketplace should
 // track. A release binary gets the plugin from its own tag, so the hook scripts
 // match the binary subcommands and profiles they call. Untagged builds keep
-// tracking main.
+// tracking main, including `go install` builds of an untagged commit, whose
+// Go pseudo-version (for example 3.7.3-0.20261213120000-abcdefabcdef) looks
+// like a pre-release but names no tag.
 func codexMarketplaceRef() string {
 	v := strings.TrimPrefix(binaryVersion, "v")
-	if releaseVersionPattern.MatchString(v) {
+	if releaseVersionPattern.MatchString(v) && !module.IsPseudoVersion("v"+v) {
 		return "v" + v
 	}
 	return "main"
