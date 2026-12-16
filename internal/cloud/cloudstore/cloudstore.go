@@ -1174,6 +1174,43 @@ func (cs *CloudStore) BackfillMutationChunks(ctx context.Context, project string
 	return cs.BackfillMutationChunksWithProgress(ctx, project, apply, nil)
 }
 
+const mutationChunkBackfillStalePlanAttempts = 5
+
+func retryMutationChunkBackfillStalePlan(ctx context.Context, attempts int, run func() (MutationChunkBackfillReport, error)) (MutationChunkBackfillReport, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var report MutationChunkBackfillReport
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return MutationChunkBackfillReport{}, ctxErr
+		}
+		report, err = run()
+		if err == nil {
+			return report, nil
+		}
+		if !errors.Is(err, ErrMutationChunkBackfillStalePlan) {
+			return report, err
+		}
+	}
+	return report, err
+}
+
+// BackfillMutationChunksRetry retries a stale repair plan with a bounded number
+// of replans under ctx. Other errors are returned unchanged.
+func (cs *CloudStore) BackfillMutationChunksRetry(ctx context.Context, project string, apply bool) (MutationChunkBackfillReport, error) {
+	return cs.BackfillMutationChunksWithProgressRetry(ctx, project, apply, nil)
+}
+
+// BackfillMutationChunksWithProgressRetry retries a stale repair plan with a
+// bounded number of replans under ctx. Other errors are returned unchanged.
+func (cs *CloudStore) BackfillMutationChunksWithProgressRetry(ctx context.Context, project string, apply bool, progress func(phase string, rows int)) (MutationChunkBackfillReport, error) {
+	return retryMutationChunkBackfillStalePlan(ctx, mutationChunkBackfillStalePlanAttempts, func() (MutationChunkBackfillReport, error) {
+		return cs.BackfillMutationChunksWithProgress(ctx, project, apply, progress)
+	})
+}
+
 // BackfillMutationChunksWithProgress reports completed reads per phase while
 // retaining the same repair plan and transaction as BackfillMutationChunks.
 func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, project string, apply bool, progress func(phase string, rows int)) (MutationChunkBackfillReport, error) {
@@ -1224,7 +1261,12 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 		return report, nil
 	}
 
-	tx, err := cs.db.BeginTx(ctx, nil)
+	// Repair waits for the project order lock before reading the project state
+	// and timestamp floor. READ COMMITTED guarantees those post-lock statements
+	// observe commits that landed while the lock was queued, avoiding the stale
+	// snapshot a server-default REPEATABLE READ transaction would hold from the
+	// lock statement onward.
+	tx, err := cs.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: begin mutation chunk backfill tx: %w", err)
 	}
