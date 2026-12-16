@@ -222,6 +222,7 @@ engram projects prune         Prune projects with zero observations [--dry-run] 
 engram projects rescue-ownership --project <name> [--session <id>] [--observation <id>] [--prompt <id>]
                               Repair legacy local ownership without a server token
 engram obsidian-export        Export memories to Obsidian (beta; --all for every project)
+engram vault <sub>            Local credential vault: init, add, list, remove, passphrase; broker: serve, session, grant, revoke, grants; harness: serve --stdio; agent: entries, ssh, http, login (see docs/VAULT.md)
 engram version                Show version
 ```
 
