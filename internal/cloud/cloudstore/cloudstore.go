@@ -38,6 +38,7 @@ type CloudStore struct {
 var ErrChunkNotFound = errors.New("cloudstore: chunk not found")
 var ErrChunkConflict = errors.New("cloudstore: chunk id conflict")
 var ErrSessionIndexHistoricalResolutionRequired = errors.New("cloudstore: session index requires explicit historical resolution")
+var ErrMutationChunkBackfillStalePlan = errors.New("cloudstore: mutation chunk backfill plan is stale; retry backfill")
 
 func New(cfg cloud.Config) (*CloudStore, error) {
 	return NewContext(context.Background(), cfg)
@@ -855,6 +856,7 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			END IF;
 		END $$`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS cloud_chunks_project_chunk_uidx ON cloud_chunks (project_name, chunk_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_chunks_project_created_at ON cloud_chunks (project_name, created_at)`,
 		`CREATE TABLE IF NOT EXISTS cloud_session_authority (
 			session_id TEXT PRIMARY KEY,
 			owner_project TEXT NOT NULL,
@@ -1029,6 +1031,16 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		}
 	}()
 
+	if len(chunks) > 0 {
+		projects := make([]string, 0, len(chunks))
+		for _, chunk := range chunks {
+			projects = append(projects, chunk.project)
+		}
+		if err := lockMutationChunkOrder(ctx, tx, projects); err != nil {
+			return nil, err
+		}
+	}
+
 	seqs := make([]int64, 0, len(batch))
 	for batchIndex, entry := range batch {
 		project := strings.TrimSpace(entry.Project)
@@ -1057,13 +1069,6 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		seqs = append(seqs, seq)
 	}
 	if len(chunks) > 0 {
-		projects := make([]string, 0, len(chunks))
-		for _, chunk := range chunks {
-			projects = append(projects, chunk.project)
-		}
-		if err := lockMutationChunkOrder(ctx, tx, projects); err != nil {
-			return nil, err
-		}
 		var batchNow time.Time
 		if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&batchNow); err != nil {
 			return nil, fmt.Errorf("cloudstore: read mutation batch database clock: %w", err)
@@ -1181,12 +1186,20 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 	}
 
 	report := MutationChunkBackfillReport{Project: project, Applied: apply}
+	var planState mutationChunkProjectState
+	if apply {
+		var err error
+		planState, err = mutationChunkProjectStateOf(ctx, cs.db, project)
+		if err != nil {
+			return MutationChunkBackfillReport{}, err
+		}
+	}
 	materialized, err := existingChunkMutationSignaturesWith(ctx, cs.db, project, progress)
 	if err != nil {
 		return MutationChunkBackfillReport{}, err
 	}
 
-	missing, err := readMutationChunkBackfillCandidates(ctx, cs.db, project, materialized, &report, progress)
+	missing, err := readMutationChunkBackfillCandidatesForRepair(ctx, cs.db, project, materialized, &report, progress)
 	if err != nil {
 		return MutationChunkBackfillReport{}, err
 	}
@@ -1234,6 +1247,13 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 	if err := lockMutationChunkOrder(ctx, tx, []string{project}); err != nil {
 		return MutationChunkBackfillReport{}, err
 	}
+	currentState, err := mutationChunkProjectStateOf(ctx, tx, project)
+	if err != nil {
+		return MutationChunkBackfillReport{}, err
+	}
+	if !currentState.equal(planState) {
+		return MutationChunkBackfillReport{}, fmt.Errorf("%w: project %q changed while planning", ErrMutationChunkBackfillStalePlan, project)
+	}
 	var backfillBase time.Time
 	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&backfillBase); err != nil {
 		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: read mutation chunk backfill database clock: %w", err)
@@ -1273,9 +1293,53 @@ type mutationChunkQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+type mutationChunkProjectState struct {
+	chunks int64
+	latest time.Time
+}
+
+func (s mutationChunkProjectState) equal(other mutationChunkProjectState) bool {
+	return s.chunks == other.chunks && s.latest.Equal(other.latest)
+}
+
+// mutationChunkProjectStateOf fingerprints the project's stored chunks so a
+// repair plan built before the project lock can detect an intervening write.
+func mutationChunkProjectStateOf(ctx context.Context, query mutationChunkQueryer, project string) (mutationChunkProjectState, error) {
+	rows, err := query.QueryContext(ctx, `SELECT COUNT(*), MAX(created_at) FROM cloud_chunks WHERE project_name = $1`, project)
+	if err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: %w", project, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: %w", project, err)
+		}
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: empty result", project)
+	}
+	var state mutationChunkProjectState
+	var latest sql.NullTime
+	if err := rows.Scan(&state.chunks, &latest); err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: scan mutation chunk project state for %q: %w", project, err)
+	}
+	if latest.Valid {
+		state.latest = latest.Time.UTC()
+	}
+	if err := rows.Err(); err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: iterate mutation chunk project state for %q: %w", project, err)
+	}
+	return state, nil
+}
+
+type mutationChunkJournalCandidate struct {
+	seq        int64
+	entry      MutationEntry
+	signature  string
+	versionKey string
+}
+
+func readMutationChunkBackfillJournal(ctx context.Context, query mutationChunkQueryer, project string, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]mutationChunkJournalCandidate, error) {
 	rows, err := query.QueryContext(ctx, `
-		SELECT project, entity, entity_key, op, payload::text
+		SELECT seq, project, entity, entity_key, op, payload::text
 		FROM cloud_mutations
 		WHERE project = $1
 		ORDER BY seq ASC`, project)
@@ -1284,12 +1348,13 @@ func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChun
 	}
 	defer func() { _ = rows.Close() }()
 
-	missing := make([]MutationEntry, 0)
+	candidates := make([]mutationChunkJournalCandidate, 0)
 	var scanned int
 	for rows.Next() {
+		var seq int64
 		var entry MutationEntry
 		var payload string
-		if err := rows.Scan(&entry.Project, &entry.Entity, &entry.EntityKey, &entry.Op, &payload); err != nil {
+		if err := rows.Scan(&seq, &entry.Project, &entry.Entity, &entry.EntityKey, &entry.Op, &payload); err != nil {
 			return nil, fmt.Errorf("cloudstore: scan mutation chunk backfill candidate: %w", err)
 		}
 		if progress != nil {
@@ -1306,14 +1371,65 @@ func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChun
 			report.InvalidMutations++
 			continue
 		}
-		if _, ok := materialized[sig]; ok {
-			report.AlreadyMaterialized++
-			continue
-		}
-		missing = append(missing, entry)
+		entity := strings.TrimSpace(entry.Entity)
+		candidates = append(candidates, mutationChunkJournalCandidate{
+			seq:        seq,
+			entry:      entry,
+			signature:  sig,
+			versionKey: entity + "\x00" + mutationEntityKey(entity, entry.EntityKey),
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("cloudstore: iterate mutation chunk backfill candidates: %w", err)
+	}
+	return candidates, nil
+}
+
+func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+	candidates, err := readMutationChunkBackfillJournal(ctx, query, project, report, progress)
+	if err != nil {
+		return nil, err
+	}
+	missing := make([]MutationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; ok {
+			report.AlreadyMaterialized++
+			continue
+		}
+		missing = append(missing, candidate.entry)
+	}
+	return missing, nil
+}
+
+// readMutationChunkBackfillCandidatesForRepair excludes journal mutations that
+// a newer materialized mutation for the same entity already superseded; replaying
+// an older version after that newer chunk would regress the entity. When a newer
+// mutation is still unmaterialized it stays in the plan in seq order.
+func readMutationChunkBackfillCandidatesForRepair(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+	candidates, err := readMutationChunkBackfillJournal(ctx, query, project, report, progress)
+	if err != nil {
+		return nil, err
+	}
+	latestMaterializedSeq := make(map[string]int64)
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; !ok {
+			continue
+		}
+		if seq, ok := latestMaterializedSeq[candidate.versionKey]; !ok || candidate.seq > seq {
+			latestMaterializedSeq[candidate.versionKey] = candidate.seq
+		}
+	}
+	missing := make([]MutationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; ok {
+			report.AlreadyMaterialized++
+			continue
+		}
+		if latestSeq, ok := latestMaterializedSeq[candidate.versionKey]; ok && candidate.seq < latestSeq {
+			report.AlreadyMaterialized++
+			continue
+		}
+		missing = append(missing, candidate.entry)
 	}
 	return missing, nil
 }
