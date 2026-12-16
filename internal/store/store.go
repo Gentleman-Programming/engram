@@ -80,6 +80,10 @@ var (
 	ErrInvalidSessionOwnershipMode = errors.New("invalid session ownership mode")
 	ErrSessionOwnershipMismatch    = errors.New("session ownership does not match write project")
 	ErrProjectRescueInvalidRequest = errors.New("project rescue request is invalid")
+	// ErrProjectMergeInvalid marks merge requests the store rejects before it
+	// touches any row, so transports can map them to a client error without
+	// matching error text.
+	ErrProjectMergeInvalid = errors.New("project merge request is invalid")
 	// ErrProjectOwnershipAmbiguous is returned when an unowned session cannot
 	// adopt a write's project because it already parents records owned by a
 	// different one. Guessing there would split a record from its session.
@@ -10507,22 +10511,22 @@ func (s *Store) PreviewExplicitProjectMerge(source, canonical string) (*Explicit
 func (s *Store) mergeProjects(sources []string, canonical string, explicit bool) (*MergeResult, error) {
 	canonical, _ = NormalizeProject(canonical)
 	if canonical == "" {
-		return nil, fmt.Errorf("canonical project name must not be empty")
+		return nil, fmt.Errorf("%w: canonical project name must not be empty", ErrProjectMergeInvalid)
 	}
 	if canonical == ReservedInboxProjectName {
-		return nil, fmt.Errorf("reserved inbox project cannot be a merge destination")
+		return nil, fmt.Errorf("%w: reserved inbox project cannot be a merge destination", ErrProjectMergeInvalid)
 	}
 	validatedSources := make([]string, len(sources))
 	for i, source := range sources {
 		normalizedSource, _ := NormalizeProject(source)
 		if normalizedSource == "" {
-			return nil, fmt.Errorf("source project name must not be empty")
+			return nil, fmt.Errorf("%w: source project name must not be empty", ErrProjectMergeInvalid)
 		}
 		if !mergeProjectEligible(normalizedSource, canonical, explicit) {
 			if explicit {
-				return nil, fmt.Errorf("source project %q must normalize to canonical project %q or differ only by ASCII spaces, '-' and '_' separators", source, canonical)
+				return nil, fmt.Errorf("%w: source project %q must normalize to canonical project %q or differ only by ASCII spaces, '-' and '_' separators", ErrProjectMergeInvalid, source, canonical)
 			}
-			return nil, fmt.Errorf("source project %q must normalize to canonical project %q", source, canonical)
+			return nil, fmt.Errorf("%w: source project %q must normalize to canonical project %q", ErrProjectMergeInvalid, source, canonical)
 		}
 		validatedSources[i] = normalizedSource
 	}
