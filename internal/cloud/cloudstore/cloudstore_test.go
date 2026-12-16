@@ -2330,6 +2330,18 @@ func TestBackfillMutationChunksStalePlanDoesNotOverwriteLiveTitle(t *testing.T) 
 	state.disableClockRendezvous = true
 	state.pauseFirstBegin()
 	t.Cleanup(state.releaseFirstBegin)
+	// Materialized parent session (already present in a chunk, as in the
+	// reverse-history importer test) so the real SQLite importer below can
+	// apply the live observation instead of deferring it for a missing parent.
+	sessionPayload := `{"id":"sess-1","directory":"/work","started_at":"2026-05-04T01:45:00Z"}`
+	sessionEntry := MutationEntry{Project: project, Entity: store.SyncEntitySession, EntityKey: "sess-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(sessionPayload)}
+	existingPayload, _, err := materializedMutationBatchChunk([]MutationEntry{sessionEntry})
+	if err != nil {
+		t.Fatalf("materialize existing session chunk: %v", err)
+	}
+	state.maxByProject[project] = start
+	state.chunks = append(state.chunks, backfillOrderChunk{project: project, createdBy: "live-writer", stamp: start, payload: existingPayload})
+	state.entries = append(state.entries, []driver.Value{project, store.SyncEntitySession, "sess-1", store.SyncOpUpsert, sessionPayload})
 	oldPayload := `{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Old title","content":"Old content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`
 	state.entries = append(state.entries, []driver.Value{project, store.SyncEntityObservation, "obs-1", store.SyncOpUpsert, oldPayload})
 	db := sql.OpenDB(state)
@@ -2399,20 +2411,32 @@ func TestBackfillMutationChunksStalePlanDoesNotOverwriteLiveTitle(t *testing.T) 
 		}
 		return strings.Compare(chunkIDFromPayload(a.payload), chunkIDFromPayload(b.payload))
 	})
-	importedTitle := ""
+	// Timestamps and the stale-plan assertions above are not enough: run the
+	// same manifest through the real SQLite importer and check the persisted
+	// title, so a stale repair chunk applying after the live chunk would be
+	// caught in stored state (thread 4950213169, planning-window case).
+	transport := newCaptureTransport()
+	transport.manifest = &engramsync.Manifest{Version: 2, Chunks: make([]engramsync.ChunkEntry, 0, len(chunks))}
 	for _, chunk := range chunks {
-		var data engramsync.ChunkData
-		if err := json.Unmarshal(chunk.payload, &data); err != nil {
-			t.Fatalf("decode manifest chunk: %v", err)
-		}
-		for _, observation := range data.Observations {
-			if observation.SyncID == "obs-1" {
-				importedTitle = observation.Title
-			}
-		}
+		id := chunkIDFromPayload(chunk.payload)
+		transport.manifest.Chunks = append(transport.manifest.Chunks, engramsync.ChunkEntry{
+			ID: id, CreatedBy: chunk.createdBy, CreatedAt: chunk.stamp.UTC().Format(time.RFC3339Nano),
+		})
+		transport.chunks[id] = chunk.payload
 	}
-	if importedTitle != "Live title" {
-		t.Fatalf("imported observation title = %q, want live title %q", importedTitle, "Live title")
+	local := newPropagationTestStore(t)
+	if err := local.EnrollProject(project); err != nil {
+		t.Fatalf("enroll project: %v", err)
+	}
+	if _, err := engramsync.NewCloudWithTransport(local, transport, project).Import(); err != nil {
+		t.Fatalf("import repaired manifest through SQLite: %v", err)
+	}
+	stored, err := local.GetObservationBySyncID("obs-1")
+	if err != nil {
+		t.Fatalf("stored observation lookup: %v", err)
+	}
+	if stored.Title != "Live title" {
+		t.Fatalf("stored observation title = %q, want live title %q; stale repair plan overwrote the concurrent live write", stored.Title, "Live title")
 	}
 }
 
