@@ -1153,8 +1153,13 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 	// shares the transaction's NOW() stamp, so the manifest (ORDER BY
 	// created_at, chunk_id) and the dashboard fold list backfill chunks in
 	// chunk-hash order and a fresh import applies observations/prompts
-	// before their sessions. Stamp each chunk monotonically in seq order.
-	backfillBase := time.Now().UTC()
+	// before their sessions. Stamp each chunk monotonically in seq order
+	// using the database clock so a lagging application clock cannot place
+	// repaired updates before older chunks and apply stale mutations last.
+	var backfillBase time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&backfillBase); err != nil {
+		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: read mutation chunk backfill database clock: %w", err)
+	}
 	for i, chunk := range chunks {
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count)

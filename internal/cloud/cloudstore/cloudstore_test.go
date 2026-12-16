@@ -1376,7 +1376,7 @@ func TestBackfillMutationChunksIsIdempotent(t *testing.T) {
 // distinct, and strictly increasing in chunk (seq) order.
 func TestBackfillMutationChunksAssignsMonotonicCreatedAt(t *testing.T) {
 	const project = "proj-backfill-created-at"
-	state := &backfillStampDriver{}
+	state := &backfillStampDriver{dbNow: time.Now().UTC()}
 	for i := 0; i < 205; i++ {
 		syncID := fmt.Sprintf("obs-%03d", i)
 		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
@@ -1427,6 +1427,58 @@ func TestBackfillMutationChunksAssignsMonotonicCreatedAt(t *testing.T) {
 	}
 }
 
+// Issue #2506 review: the shared repair base must come from the database
+// clock inside the repair transaction, not the application clock. When the
+// application clock lags PostgreSQL, an app-clock base can sort repaired
+// updates before older chunks (for example, an existing observation chunk
+// stamped at database time), so the stale mutation applies last on import.
+func TestBackfillMutationChunksUsesDatabaseClockBase(t *testing.T) {
+	const project = "proj-backfill-db-clock-base"
+	dbNow := time.Now().UTC().Add(time.Hour).Truncate(mutationBackfillCreatedAtStep)
+	olderChunkCreatedAt := dbNow.Add(-10 * time.Second)
+	state := &backfillStampDriver{dbNow: dbNow}
+	for i := 0; i < 205; i++ {
+		syncID := fmt.Sprintf("obs-%03d", i)
+		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
+		state.entries = append(state.entries, []driver.Value{project, store.SyncEntityObservation, syncID, store.SyncOpUpsert, payload})
+	}
+	db := sql.OpenDB(state)
+	t.Cleanup(func() { _ = db.Close() })
+
+	report, err := (&CloudStore{db: db}).BackfillMutationChunks(context.Background(), project, true)
+	if err != nil {
+		t.Fatalf("BackfillMutationChunks: %v", err)
+	}
+	if report.ChunksPlanned != 3 || report.ChunksInserted != 3 {
+		t.Fatalf("expected 3 planned/inserted backfill chunks, got %+v", report)
+	}
+	if state.clockQueries != 1 {
+		t.Fatalf("expected one database clock read inside the repair transaction, got %d", state.clockQueries)
+	}
+	if len(state.chunkInserts) != 3 {
+		t.Fatalf("expected 3 chunk inserts, got %d", len(state.chunkInserts))
+	}
+	for i, insert := range state.chunkInserts {
+		var stamp time.Time
+		found := false
+		for _, arg := range insert.args {
+			if ts, ok := arg.(time.Time); ok {
+				stamp, found = ts, true
+			}
+		}
+		if !found {
+			t.Fatalf("chunk insert %d carries no explicit created_at timestamp arg: %v", i, insert.args)
+		}
+		want := mutationBackfillChunkCreatedAt(dbNow, i)
+		if !stamp.Equal(want) {
+			t.Fatalf("chunk insert %d created_at = %v, want database-clock base %v", i, stamp, want)
+		}
+		if !stamp.After(olderChunkCreatedAt) {
+			t.Fatalf("chunk insert %d created_at %v does not sort after existing chunk %v", i, stamp, olderChunkCreatedAt)
+		}
+	}
+}
+
 type backfillChunkInsertRecord struct {
 	query string
 	args  []any
@@ -1436,6 +1488,9 @@ type backfillStampDriver struct {
 	entries      [][]driver.Value
 	chunkInserts []backfillChunkInsertRecord
 	committed    bool
+	dbNow        time.Time
+	clockQueries int
+	inTx         bool
 }
 
 func (d *backfillStampDriver) Open(string) (driver.Conn, error) {
@@ -1451,10 +1506,17 @@ func (c *backfillStampConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *backfillStampConn) Close() error { return nil }
 func (c *backfillStampConn) Begin() (driver.Tx, error) {
+	c.state.inTx = true
 	return &backfillStampTx{state: c.state}, nil
 }
 func (c *backfillStampConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	switch {
+	case strings.Contains(query, "SELECT NOW()"):
+		if !c.state.inTx {
+			return nil, fmt.Errorf("database clock query outside transaction: %s", query)
+		}
+		c.state.clockQueries++
+		return &backfillStampRows{columns: []string{"now"}, values: [][]driver.Value{{c.state.dbNow}}}, nil
 	case strings.Contains(query, "SELECT payload FROM cloud_chunks WHERE project_name"):
 		return &backfillStampRows{columns: []string{"payload"}}, nil
 	case strings.Contains(query, "FROM cloud_mutations"):
@@ -1484,8 +1546,15 @@ func (c *backfillStampConn) ExecContext(_ context.Context, query string, args []
 
 type backfillStampTx struct{ state *backfillStampDriver }
 
-func (tx *backfillStampTx) Commit() error   { tx.state.committed = true; return nil }
-func (tx *backfillStampTx) Rollback() error { return nil }
+func (tx *backfillStampTx) Commit() error {
+	tx.state.committed = true
+	tx.state.inTx = false
+	return nil
+}
+func (tx *backfillStampTx) Rollback() error {
+	tx.state.inTx = false
+	return nil
+}
 
 type backfillStampRows struct {
 	columns []string
