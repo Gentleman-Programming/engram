@@ -2059,7 +2059,8 @@ func handleDelete(s *store.Store) server.ToolHandlerFunc {
 		if _, err := store.ValidateExpectedProject(expected); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		id, present, err := observationIDArg(s, req.GetArguments())
+		hardDelete := boolArg(req, "hard_delete", false)
+		id, present, err := observationIDArgIncludingDeleted(s, req.GetArguments(), hardDelete)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -2067,7 +2068,6 @@ func handleDelete(s *store.Store) server.ToolHandlerFunc {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
-		hardDelete := boolArg(req, "hard_delete", false)
 		if err := s.DeleteObservationForProject(id, expected, hardDelete); err != nil {
 			return mcp.NewToolResultError("Failed to delete memory: " + err.Error()), nil
 		}
@@ -4128,8 +4128,9 @@ func idProperty(name, description string) mcp.ToolOption {
 
 // resolveObservationIDValue reads one id spelling: a JSON number (whole,
 // in int64 range, exactly as int64Arg requires), numeric text with or
-// without a leading #, or a sync id resolved through the store.
-func resolveObservationIDValue(s *store.Store, key string, raw any) (int64, error) {
+// without a leading #, or a sync id resolved through the store. Live-only
+// unless includeDeleted is set for an explicit destructive path.
+func resolveObservationIDValue(s *store.Store, key string, raw any, includeDeleted bool) (int64, error) {
 	switch v := raw.(type) {
 	case float64:
 		if math.Trunc(v) != v || v >= 0x1p63 || v < -0x1p63 {
@@ -4142,7 +4143,14 @@ func resolveObservationIDValue(s *store.Store, key string, raw any) (int64, erro
 			return numeric, nil
 		}
 		if s != nil && text != "" {
-			if obs, err := s.GetObservationBySyncID(text); err == nil {
+			var obs *store.Observation
+			var err error
+			if includeDeleted {
+				obs, err = s.GetObservationBySyncIDIncludingDeleted(text)
+			} else {
+				obs, err = s.GetObservationBySyncID(text)
+			}
+			if err == nil {
 				return obs.ID, nil
 			}
 		}
@@ -4156,6 +4164,13 @@ func resolveObservationIDValue(s *store.Store, key string, raw any) (int64, erro
 // observation address. When both are present they must resolve to the same
 // observation; conflicting spellings are an error, never a guess (#2524).
 func observationIDArg(s *store.Store, args map[string]any) (int64, bool, error) {
+	return observationIDArgIncludingDeleted(s, args, false)
+}
+
+// observationIDArgIncludingDeleted resolves an observation address with
+// soft-deleted rows included only when includeDeleted is set for an explicit
+// destructive path (hard deletion); other tools stay live-only.
+func observationIDArgIncludingDeleted(s *store.Store, args map[string]any, includeDeleted bool) (int64, bool, error) {
 	var resolved int64
 	present := false
 	for _, key := range []string{"id", "observation_id"} {
@@ -4163,7 +4178,7 @@ func observationIDArg(s *store.Store, args map[string]any) (int64, bool, error) 
 		if !ok || raw == nil {
 			continue
 		}
-		value, err := resolveObservationIDValue(s, key, raw)
+		value, err := resolveObservationIDValue(s, key, raw, includeDeleted)
 		if err != nil {
 			return 0, false, err
 		}
@@ -4263,7 +4278,9 @@ func sessionSummaryContent(args map[string]any) (string, error) {
 	var sections []string
 	for _, key := range sessionSummarySectionKeys {
 		if value, ok := args[key].(string); ok {
-			sections = append(sections, "## "+key+"\n"+strings.TrimSpace(value))
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				sections = append(sections, "## "+key+"\n"+trimmed)
+			}
 		}
 	}
 	if len(sections) > 0 {

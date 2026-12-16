@@ -725,7 +725,7 @@ func removeApprovedNearMissDelta(live map[string]mcpToolSchema) error {
 			if err != nil {
 				return err
 			}
-			if f.Items == nil || slices.Contains(f.Required, "relation") {
+			if f.Items == nil || slices.Contains(f.Items.Required, "relation") {
 				return fmt.Errorf("mem_judge_many %s items must not require relation (verdict/judgment aliases): %#v", field, f)
 			}
 			for _, itemField := range []string{"verdict", "judgment", "rationale", "reasoning", "note"} {
@@ -791,6 +791,33 @@ func removeApprovedNearMissDelta(live map[string]mcpToolSchema) error {
 		live["mem_capture_passive"] = tool
 	}
 	return nil
+}
+
+func TestApprovedNearMissDeltaRejectsRequiredItemRelation(t *testing.T) {
+	for _, field := range []string{"judgments", "candidates"} {
+		t.Run(field+" items requiring relation rejected", func(t *testing.T) {
+			s := newMCPTestStore(t)
+			live, err := observeMCPToolContract(NewServer(s).ListTools())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool, ok := live["mem_judge_many"]
+			if !ok {
+				t.Fatal("mem_judge_many is missing")
+			}
+			fieldSchema, ok := tool.Properties[field]
+			if !ok || fieldSchema.Items == nil {
+				t.Fatalf("mem_judge_many %s must publish an item schema: %#v", field, fieldSchema)
+			}
+			fieldSchema.Items.Required = append(fieldSchema.Items.Required, "relation")
+			slices.Sort(fieldSchema.Items.Required)
+			tool.Properties[field] = fieldSchema
+			live["mem_judge_many"] = tool
+			if err := removeApprovedNearMissDelta(live); err == nil || !strings.Contains(err.Error(), field+" items must not require relation") {
+				t.Fatalf("error = %v, want %s items must not require relation", err, field)
+			}
+		})
+	}
 }
 
 // removeApprovedExpectedProjectDelta applies only the two approved v1 breaks.

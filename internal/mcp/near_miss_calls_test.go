@@ -187,6 +187,68 @@ func TestNearMissUpdateDeletePinIDForms(t *testing.T) {
 	})
 }
 
+func TestNearMissHardDeleteResolvesSoftDeletedSyncID(t *testing.T) {
+	s := newMCPTestStore(t)
+	id, syncID := nearMissSeed(t, s, "SoftDeleted")
+	res := nearMissCall(t, handleDelete(s), map[string]any{
+		"observation_id": syncID, "expected_project": "engram",
+	})
+	if res.IsError {
+		t.Fatalf("soft delete via sync id must succeed: %s", textOf(res))
+	}
+	if _, err := s.GetObservation(id); err == nil {
+		t.Fatal("observation must be soft-deleted")
+	}
+
+	res = nearMissCall(t, handleDelete(s), map[string]any{
+		"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+	})
+	if res.IsError {
+		t.Fatalf("hard delete via sync id of a soft-deleted observation must succeed: %s", textOf(res))
+	}
+	anyState, err := s.HasObservationBySyncIDAnyState(syncID)
+	if err != nil {
+		t.Fatalf("check observation any state: %v", err)
+	}
+	if anyState {
+		t.Fatal("hard delete must remove the observation row")
+	}
+}
+
+func TestNearMissLiveOnlySyncIDResolutionPreserved(t *testing.T) {
+	s := newMCPTestStore(t)
+	id, syncID := nearMissSeed(t, s, "LiveOnly")
+	if err := s.DeleteObservation(id, false); err != nil {
+		t.Fatalf("soft delete observation: %v", err)
+	}
+	cases := []struct {
+		name string
+		h    func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error)
+		args map[string]any
+	}{
+		{"mem_get_observation", handleGetObservation(s, MCPConfig{}), map[string]any{"id": syncID}},
+		{"mem_update", handleUpdate(s, MCPConfig{}), map[string]any{"observation_id": syncID, "expected_project": "engram", "title": "Changed"}},
+		{"mem_delete soft", handleDelete(s), map[string]any{"observation_id": syncID, "expected_project": "engram"}},
+		{"mem_pin", handlePin(s, true), map[string]any{"id": syncID}},
+		{"mem_unpin", handlePin(s, false), map[string]any{"id": syncID}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := nearMissCall(t, tc.h, tc.args)
+			if !res.IsError {
+				t.Fatalf("soft-deleted sync id must stay unresolvable for %s, got %q", tc.name, textOf(res))
+			}
+		})
+	}
+	anyState, err := s.HasObservationBySyncIDAnyState(syncID)
+	if err != nil {
+		t.Fatalf("check observation any state: %v", err)
+	}
+	if !anyState {
+		t.Fatal("rejected calls must not remove the soft-deleted row")
+	}
+}
+
 func TestNearMissJudgeAliases(t *testing.T) {
 	activity := NewSessionActivity(10 * time.Minute)
 
@@ -390,6 +452,75 @@ func TestNearMissSessionSummarySections(t *testing.T) {
 		})
 		if !res.IsError || !strings.Contains(textOf(res), "content is required") {
 			t.Fatalf("empty summary must keep the content-required error, got %q", textOf(res))
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		args   map[string]any
+	}{
+		{"empty-string section is rejected", map[string]any{"project": "engram", "Goal": ""}},
+		{"whitespace-only section is rejected", map[string]any{"project": "engram", "Goal": " \t "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestStore(t)
+			res := nearMissCall(t, handleSessionSummary(s, MCPConfig{}, activity), tc.args)
+			if !res.IsError || !strings.Contains(textOf(res), "content is required") {
+				t.Fatalf("blank-only sections must keep the content-required error, got error=%v %q", res.IsError, textOf(res))
+			}
+		})
+	}
+
+	t.Run("blank sections are skipped while populated sections stay", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		res := nearMissCall(t, handleSessionSummary(s, MCPConfig{}, activity), map[string]any{
+			"project": "engram", "Goal": " \t ", "Discoveries": "- found",
+		})
+		if res.IsError {
+			t.Fatalf("populated section with a blank section must save: %s", textOf(res))
+		}
+		var envelope map[string]any
+		if err := json.Unmarshal([]byte(textOf(res)), &envelope); err != nil {
+			t.Fatalf("bad envelope: %v", err)
+		}
+		savedID, ok := envelope["id"].(float64)
+		if !ok {
+			t.Fatalf("envelope must carry saved id: %v", envelope)
+		}
+		obs, err := s.GetObservation(int64(savedID))
+		if err != nil {
+			t.Fatalf("load saved summary: %v", err)
+		}
+		if !strings.Contains(obs.Content, "## Discoveries\n- found") {
+			t.Fatalf("saved content missing populated section:\n%s", obs.Content)
+		}
+		if strings.Contains(obs.Content, "## Goal") {
+			t.Fatalf("blank section must not generate a heading:\n%s", obs.Content)
+		}
+	})
+
+	t.Run("canonical content still saves unchanged", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		res := nearMissCall(t, handleSessionSummary(s, MCPConfig{}, activity), map[string]any{
+			"project": "engram", "content": "## Goal\nexplicit",
+		})
+		if res.IsError {
+			t.Fatalf("canonical content must save: %s", textOf(res))
+		}
+		var envelope map[string]any
+		if err := json.Unmarshal([]byte(textOf(res)), &envelope); err != nil {
+			t.Fatalf("bad envelope: %v", err)
+		}
+		savedID, ok := envelope["id"].(float64)
+		if !ok {
+			t.Fatalf("envelope must carry saved id: %v", envelope)
+		}
+		obs, err := s.GetObservation(int64(savedID))
+		if err != nil {
+			t.Fatalf("load saved summary: %v", err)
+		}
+		if obs.Content != "## Goal\nexplicit" {
+			t.Fatalf("canonical content changed: %q", obs.Content)
 		}
 	})
 }
