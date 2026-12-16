@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1479,6 +1480,82 @@ func TestBackfillMutationChunksUsesDatabaseClockBase(t *testing.T) {
 	}
 }
 
+// Issue #2506 review: the repair transaction reads one database clock value
+// before inserting any chunk. If that clock read fails the repair must surface
+// the wrapped error, roll back the transaction, and insert no chunks.
+func TestBackfillMutationChunksClockReadErrorRollsBack(t *testing.T) {
+	const project = "proj-backfill-clock-error"
+	clockErr := errors.New("database clock unavailable")
+	state := &backfillStampDriver{dbNow: time.Now().UTC(), clockErr: clockErr}
+	payload := `{"sync_id":"obs-001","session_id":"sess-1","type":"decision","title":"Title","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`
+	state.entries = append(state.entries, []driver.Value{project, store.SyncEntityObservation, "obs-001", store.SyncOpUpsert, payload})
+	db := sql.OpenDB(state)
+	t.Cleanup(func() { _ = db.Close() })
+
+	report, err := (&CloudStore{db: db}).BackfillMutationChunks(context.Background(), project, true)
+	if err == nil {
+		t.Fatalf("expected clock-read error, got report %+v", report)
+	}
+	if !errors.Is(err, clockErr) {
+		t.Fatalf("clock-read error = %v, want wrapped %v", err, clockErr)
+	}
+	if !strings.Contains(err.Error(), "cloudstore: read mutation chunk backfill database clock") {
+		t.Fatalf("clock-read error = %q, want clock-read context", err)
+	}
+	if state.committed {
+		t.Fatal("clock-read failure must not commit the repair transaction")
+	}
+	if !state.rolledBack {
+		t.Fatal("clock-read failure must roll back the repair transaction")
+	}
+	if state.clockQueries != 1 {
+		t.Fatalf("clock read attempts = %d, want 1", state.clockQueries)
+	}
+	if len(state.chunkInserts) != 0 {
+		t.Fatalf("clock-read failure recorded %d chunk inserts, want 0", len(state.chunkInserts))
+	}
+}
+
+// Issue #2506 review: a live chunk write must sort after every already stored
+// chunk for its project even when the database clock lags a repaired chunk.
+func TestWriteChunkCreatedAtAdvancesPastExistingChunks(t *testing.T) {
+	const project = "proj-write-chunk-created-at"
+	dbNow := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	maxExisting := dbNow.Add(time.Second)
+	state := &backfillStampDriver{dbNow: dbNow, maxCreatedAt: &maxExisting}
+	db := sql.OpenDB(state)
+	t.Cleanup(func() { _ = db.Close() })
+	payload := []byte(`{"sessions":[{"id":"s-1"}]}`)
+
+	if err := (&CloudStore{db: db}).WriteChunk(context.Background(), project, chunkIDFromPayload(payload), "tester", "", payload); err != nil {
+		t.Fatalf("WriteChunk: %v", err)
+	}
+	if len(state.chunkInserts) != 1 {
+		t.Fatalf("expected 1 chunk insert, got %d", len(state.chunkInserts))
+	}
+	insert := state.chunkInserts[0]
+	if !strings.Contains(insert.query, "created_at") {
+		t.Fatalf("chunk insert does not set created_at explicitly: %s", insert.query)
+	}
+	var stamp time.Time
+	found := false
+	for _, arg := range insert.args {
+		if ts, ok := arg.(time.Time); ok {
+			stamp, found = ts, true
+		}
+	}
+	if !found {
+		t.Fatalf("chunk insert carries no explicit created_at timestamp arg: %v", insert.args)
+	}
+	want := maxExisting.Add(mutationBackfillCreatedAtStep)
+	if !stamp.Equal(want) {
+		t.Fatalf("WriteChunk created_at = %v, want advancing past existing chunk to %v", stamp, want)
+	}
+	if !state.committed {
+		t.Fatal("expected successful WriteChunk to commit its transaction")
+	}
+}
+
 type backfillChunkInsertRecord struct {
 	query string
 	args  []any
@@ -1488,8 +1565,11 @@ type backfillStampDriver struct {
 	entries      [][]driver.Value
 	chunkInserts []backfillChunkInsertRecord
 	committed    bool
+	rolledBack   bool
 	dbNow        time.Time
+	maxCreatedAt *time.Time
 	clockQueries int
+	clockErr     error
 	inTx         bool
 }
 
@@ -1516,8 +1596,19 @@ func (c *backfillStampConn) QueryContext(_ context.Context, query string, _ []dr
 			return nil, fmt.Errorf("database clock query outside transaction: %s", query)
 		}
 		c.state.clockQueries++
+		if c.state.clockErr != nil {
+			return nil, c.state.clockErr
+		}
 		return &backfillStampRows{columns: []string{"now"}, values: [][]driver.Value{{c.state.dbNow}}}, nil
+	case strings.Contains(query, "SELECT MAX(created_at) FROM cloud_chunks"):
+		var value any
+		if c.state.maxCreatedAt != nil {
+			value = *c.state.maxCreatedAt
+		}
+		return &backfillStampRows{columns: []string{"max"}, values: [][]driver.Value{{value}}}, nil
 	case strings.Contains(query, "SELECT payload FROM cloud_chunks WHERE project_name"):
+		return &backfillStampRows{columns: []string{"payload"}}, nil
+	case strings.Contains(query, "SELECT payload::text FROM cloud_chunks WHERE project_name"):
 		return &backfillStampRows{columns: []string{"payload"}}, nil
 	case strings.Contains(query, "FROM cloud_mutations"):
 		return &backfillStampRows{
@@ -1530,6 +1621,8 @@ func (c *backfillStampConn) QueryContext(_ context.Context, query string, _ []dr
 }
 func (c *backfillStampConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	switch {
+	case strings.Contains(query, "pg_advisory_xact_lock"):
+		return driver.RowsAffected(0), nil
 	case strings.Contains(query, "INSERT INTO cloud_chunks"):
 		values := make([]any, 0, len(args))
 		for _, arg := range args {
@@ -1538,6 +1631,8 @@ func (c *backfillStampConn) ExecContext(_ context.Context, query string, args []
 		c.state.chunkInserts = append(c.state.chunkInserts, backfillChunkInsertRecord{query: query, args: values})
 		return driver.RowsAffected(1), nil
 	case strings.Contains(query, "INSERT INTO cloud_project_sessions"):
+		return driver.RowsAffected(1), nil
+	case strings.Contains(query, "INSERT INTO cloud_mutations"):
 		return driver.RowsAffected(1), nil
 	default:
 		return nil, fmt.Errorf("unexpected exec: %s", query)
@@ -1553,6 +1648,313 @@ func (tx *backfillStampTx) Commit() error {
 }
 func (tx *backfillStampTx) Rollback() error {
 	tx.state.inTx = false
+	tx.state.rolledBack = true
+	return nil
+}
+
+// Issue #2506 review: a concurrent live mutation batch must never sort before
+// a repair chunk planned in the same window. The repair holds the project
+// manifest-order advisory lock from before its clock read through its chunk
+// inserts, and both writers stamp chunks past the latest stored timestamp, so a
+// live batch that starts after the repair clock read sorts after every repaired
+// chunk.
+func TestBackfillMutationChunksConcurrentLiveBatchSortsAfterRepair(t *testing.T) {
+	const project = "proj-backfill-live-order"
+	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	state := newBackfillOrderDriver(start)
+	for i := 0; i < 205; i++ {
+		syncID := fmt.Sprintf("obs-%03d", i)
+		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
+		state.entries = append(state.entries, []driver.Value{project, store.SyncEntityObservation, syncID, store.SyncOpUpsert, payload})
+	}
+	db := sql.OpenDB(state)
+	t.Cleanup(func() { _ = db.Close() })
+	cs := &CloudStore{db: db}
+
+	type repairResult struct {
+		report MutationChunkBackfillReport
+		err    error
+	}
+	repairDone := make(chan repairResult, 1)
+	go func() {
+		report, err := cs.BackfillMutationChunks(context.Background(), project, true)
+		repairDone <- repairResult{report: report, err: err}
+	}()
+
+	select {
+	case <-state.clockRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for repair database clock read")
+	}
+
+	livePayload := `{"sync_id":"obs-204","session_id":"sess-1","type":"decision","title":"Live title","content":"Live content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`
+	liveDone := make(chan error, 1)
+	go func() {
+		_, err := cs.InsertMutationBatch(context.Background(), []MutationEntry{{
+			Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-204",
+			Op: store.SyncOpUpsert, Payload: json.RawMessage(livePayload), CreatedBy: "live-writer",
+		}})
+		liveDone <- err
+	}()
+
+	select {
+	case <-state.waitsStarted:
+		// The live batch is serialized behind the repair transaction.
+	case <-state.liveInserted:
+		// Pre-fix behavior: the live batch inserted while the repair was still
+		// between its clock read and its chunk inserts.
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for live batch to reach the repair window")
+	}
+	close(state.proceedRepair)
+
+	repairRes := <-repairDone
+	if repairRes.err != nil {
+		t.Fatalf("BackfillMutationChunks: %v", repairRes.err)
+	}
+	if repairRes.report.ChunksPlanned != 3 || repairRes.report.ChunksInserted != 3 {
+		t.Fatalf("expected 3 planned/inserted repair chunks, got %+v", repairRes.report)
+	}
+	if err := <-liveDone; err != nil {
+		t.Fatalf("InsertMutationBatch: %v", err)
+	}
+
+	state.mu.Lock()
+	chunks := append([]backfillOrderChunk(nil), state.chunks...)
+	state.mu.Unlock()
+
+	repairStamps := make([]time.Time, 0, 3)
+	var liveStamps []time.Time
+	for _, chunk := range chunks {
+		if chunk.createdBy == "mutation-backfill" {
+			repairStamps = append(repairStamps, chunk.stamp)
+		} else {
+			liveStamps = append(liveStamps, chunk.stamp)
+		}
+	}
+	if len(repairStamps) != 3 || len(liveStamps) != 1 {
+		t.Fatalf("recorded chunks repair=%d live=%d, want repair=3 live=1", len(repairStamps), len(liveStamps))
+	}
+	for i := 1; i < len(repairStamps); i++ {
+		if !repairStamps[i].After(repairStamps[i-1]) {
+			t.Fatalf("repair created_at not strictly increasing at %d: %v after %v", i, repairStamps[i], repairStamps[i-1])
+		}
+	}
+	if !repairStamps[len(repairStamps)-1].Before(liveStamps[0]) {
+		t.Fatalf("concurrent live chunk created_at %v sorts before repair chunk %v; repair would apply after live", liveStamps[0], repairStamps[len(repairStamps)-1])
+	}
+}
+
+type backfillOrderChunk struct {
+	project   string
+	createdBy string
+	stamp     time.Time
+}
+
+type backfillOrderTx struct {
+	state        *backfillOrderDriver
+	conn         *backfillOrderConn
+	now          time.Time
+	lockProjects []string
+	committed    bool
+	rolledBack   bool
+}
+
+type backfillOrderDriver struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+
+	entries [][]driver.Value
+
+	logicalNow   time.Time
+	chunks       []backfillOrderChunk
+	maxByProject map[string]time.Time
+	locks        map[string]*backfillOrderTx
+	seq          int64
+
+	waitsStarted  chan struct{}
+	waitsOnce     sync.Once
+	clockRead     chan struct{}
+	proceedRepair chan struct{}
+	clockSignaled bool
+	liveInserted  chan struct{}
+	liveOnce      sync.Once
+}
+
+func newBackfillOrderDriver(start time.Time) *backfillOrderDriver {
+	d := &backfillOrderDriver{
+		logicalNow:    start,
+		maxByProject:  make(map[string]time.Time),
+		locks:         make(map[string]*backfillOrderTx),
+		waitsStarted:  make(chan struct{}),
+		clockRead:     make(chan struct{}),
+		proceedRepair: make(chan struct{}),
+		liveInserted:  make(chan struct{}),
+	}
+	d.cond = sync.NewCond(&d.mu)
+	return d
+}
+
+func (d *backfillOrderDriver) Open(string) (driver.Conn, error) {
+	return &backfillOrderConn{state: d}, nil
+}
+func (d *backfillOrderDriver) Connect(context.Context) (driver.Conn, error) {
+	return d.Open("")
+}
+func (d *backfillOrderDriver) Driver() driver.Driver { return d }
+
+type backfillOrderConn struct {
+	state *backfillOrderDriver
+	tx    *backfillOrderTx
+}
+
+func (c *backfillOrderConn) Prepare(string) (driver.Stmt, error) {
+	return nil, driver.ErrSkip
+}
+func (c *backfillOrderConn) Close() error { return nil }
+func (c *backfillOrderConn) Begin() (driver.Tx, error) {
+	d := c.state
+	d.mu.Lock()
+	txNow := d.logicalNow
+	d.logicalNow = d.logicalNow.Add(mutationBackfillCreatedAtStep)
+	tx := &backfillOrderTx{state: d, conn: c, now: txNow}
+	d.mu.Unlock()
+	c.tx = tx
+	return tx, nil
+}
+func (c *backfillOrderConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	d := c.state
+	switch {
+	case strings.Contains(query, "SELECT NOW()"):
+		if c.tx == nil {
+			return nil, fmt.Errorf("database clock query outside transaction: %s", query)
+		}
+		d.mu.Lock()
+		now := c.tx.now
+		first := !d.clockSignaled
+		if first {
+			d.clockSignaled = true
+		}
+		d.mu.Unlock()
+		if first {
+			close(d.clockRead)
+			select {
+			case <-d.proceedRepair:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &backfillStampRows{columns: []string{"now"}, values: [][]driver.Value{{now}}}, nil
+	case strings.Contains(query, "SELECT MAX(created_at) FROM cloud_chunks"):
+		project, _ := args[0].Value.(string)
+		d.mu.Lock()
+		maxAt, ok := d.maxByProject[project]
+		d.mu.Unlock()
+		var value any
+		if ok {
+			value = maxAt
+		}
+		return &backfillStampRows{columns: []string{"max"}, values: [][]driver.Value{{value}}}, nil
+	case strings.Contains(query, "INSERT INTO cloud_mutations"):
+		d.mu.Lock()
+		d.seq++
+		seq := d.seq
+		d.mu.Unlock()
+		return &backfillStampRows{columns: []string{"seq"}, values: [][]driver.Value{{seq}}}, nil
+	case strings.Contains(query, "SELECT payload FROM cloud_chunks WHERE project_name"):
+		return &backfillStampRows{columns: []string{"payload"}}, nil
+	case strings.Contains(query, "FROM cloud_mutations"):
+		return &backfillStampRows{
+			columns: []string{"project", "entity", "entity_key", "op", "payload"},
+			values:  c.state.entries,
+		}, nil
+	default:
+		return nil, fmt.Errorf("unexpected query: %s", query)
+	}
+}
+func (c *backfillOrderConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	d := c.state
+	switch {
+	case strings.Contains(query, "pg_advisory_xact_lock"):
+		if c.tx == nil {
+			return nil, fmt.Errorf("advisory lock outside transaction: %s", query)
+		}
+		project := ""
+		if len(args) > 0 {
+			if value, ok := args[0].Value.(string); ok {
+				project = value
+			}
+		}
+		d.mu.Lock()
+		for d.locks[project] != nil && d.locks[project] != c.tx {
+			d.waitsOnce.Do(func() { close(d.waitsStarted) })
+			d.cond.Wait()
+		}
+		d.locks[project] = c.tx
+		c.tx.lockProjects = append(c.tx.lockProjects, project)
+		d.mu.Unlock()
+		return driver.RowsAffected(0), nil
+	case strings.Contains(query, "INSERT INTO cloud_chunks"):
+		project, _ := args[0].Value.(string)
+		createdBy := ""
+		if len(args) > 2 {
+			createdBy, _ = args[2].Value.(string)
+		}
+		var stamp time.Time
+		hasExplicit := false
+		for _, arg := range args {
+			if ts, ok := arg.Value.(time.Time); ok {
+				stamp = ts
+				hasExplicit = true
+			}
+		}
+		d.mu.Lock()
+		if !hasExplicit {
+			if c.tx != nil {
+				stamp = c.tx.now
+			} else {
+				stamp = d.logicalNow
+			}
+		}
+		if current, ok := d.maxByProject[project]; !ok || stamp.After(current) {
+			d.maxByProject[project] = stamp
+		}
+		d.chunks = append(d.chunks, backfillOrderChunk{project: project, createdBy: createdBy, stamp: stamp})
+		d.mu.Unlock()
+		if createdBy != "mutation-backfill" {
+			d.liveOnce.Do(func() { close(d.liveInserted) })
+		}
+		return driver.RowsAffected(1), nil
+	case strings.Contains(query, "INSERT INTO cloud_project_sessions"):
+		return driver.RowsAffected(1), nil
+	default:
+		return nil, fmt.Errorf("unexpected exec: %s", query)
+	}
+}
+
+func (tx *backfillOrderTx) releaseLocksLocked() {
+	for _, project := range tx.lockProjects {
+		if tx.state.locks[project] == tx {
+			delete(tx.state.locks, project)
+		}
+	}
+	tx.lockProjects = nil
+	tx.state.cond.Broadcast()
+}
+func (tx *backfillOrderTx) Commit() error {
+	d := tx.state
+	d.mu.Lock()
+	tx.committed = true
+	tx.releaseLocksLocked()
+	d.mu.Unlock()
+	return nil
+}
+func (tx *backfillOrderTx) Rollback() error {
+	d := tx.state
+	d.mu.Lock()
+	tx.rolledBack = true
+	tx.releaseLocksLocked()
+	d.mu.Unlock()
 	return nil
 }
 

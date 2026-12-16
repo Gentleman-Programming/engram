@@ -279,11 +279,22 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 		}
 	}()
 
+	if err := lockMutationChunkOrder(ctx, tx, []string{project}); err != nil {
+		return err
+	}
+	var writeNow time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&writeNow); err != nil {
+		return fmt.Errorf("cloudstore: read chunk write database clock: %w", err)
+	}
+	writeBase, err := mutationChunkCreatedAtBase(ctx, tx, project, writeNow)
+	if err != nil {
+		return err
+	}
 	counts := summarizeChunk(payload)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
+		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), mutationBackfillChunkCreatedAt(writeBase, 0), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
 	if err != nil {
 		if isUniqueViolation(err) {
 			conflictErr := cs.resolveChunkConflict(ctx, project, chunkID, payload)
@@ -1045,21 +1056,38 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		}
 		seqs = append(seqs, seq)
 	}
-	for _, chunk := range chunks {
-		createdBy := strings.TrimSpace(chunk.createdBy)
-		if createdBy == "" {
-			createdBy = "unknown"
+	if len(chunks) > 0 {
+		projects := make([]string, 0, len(chunks))
+		for _, chunk := range chunks {
+			projects = append(projects, chunk.project)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (project_name, chunk_id) DO NOTHING`,
-			chunk.project, chunk.id, createdBy, chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts, managedChunkSubmitter(ctx),
-		); err != nil {
-			return nil, fmt.Errorf("cloudstore: materialize mutation batch chunk: %w", err)
-		}
-		if err := cs.indexChunkSessionsWith(ctx, tx, chunk.project, chunk.payload); err != nil {
+		if err := lockMutationChunkOrder(ctx, tx, projects); err != nil {
 			return nil, err
+		}
+		var batchNow time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&batchNow); err != nil {
+			return nil, fmt.Errorf("cloudstore: read mutation batch database clock: %w", err)
+		}
+		for _, chunk := range chunks {
+			createdBy := strings.TrimSpace(chunk.createdBy)
+			if createdBy == "" {
+				createdBy = "unknown"
+			}
+			base, err := mutationChunkCreatedAtBase(ctx, tx, chunk.project, batchNow)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				ON CONFLICT (project_name, chunk_id) DO NOTHING`,
+				chunk.project, chunk.id, createdBy, mutationBackfillChunkCreatedAt(base, 0), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts, managedChunkSubmitter(ctx),
+			); err != nil {
+				return nil, fmt.Errorf("cloudstore: materialize mutation batch chunk: %w", err)
+			}
+			if err := cs.indexChunkSessionsWith(ctx, tx, chunk.project, chunk.payload); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1092,6 +1120,49 @@ const mutationBackfillCreatedAtStep = time.Microsecond
 // preserves that order in every created_at-ordered consumer.
 func mutationBackfillChunkCreatedAt(base time.Time, index int) time.Time {
 	return base.UTC().Truncate(mutationBackfillCreatedAtStep).Add(time.Duration(index) * mutationBackfillCreatedAtStep)
+}
+
+// lockMutationChunkOrder serializes the chunk writers for each project so
+// timestamp allocation cannot race between repair and live writes. Projects are
+// locked in sorted order to avoid deadlocks between multi-project batches.
+func lockMutationChunkOrder(ctx context.Context, tx *sql.Tx, projects []string) error {
+	unique := make([]string, 0, len(projects))
+	seen := make(map[string]struct{}, len(projects))
+	for _, project := range projects {
+		project = strings.TrimSpace(project)
+		if _, ok := seen[project]; ok {
+			continue
+		}
+		seen[project] = struct{}{}
+		unique = append(unique, project)
+	}
+	sort.Strings(unique)
+	for _, project := range unique {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_mutation_chunk_order'), hashtext($1))`, project); err != nil {
+			return fmt.Errorf("cloudstore: lock mutation chunk order for project %q: %w", project, err)
+		}
+	}
+	return nil
+}
+
+// mutationChunkCreatedAtBase returns the first created_at this transaction may
+// assign to a chunk for project after the project's order lock is held. It
+// starts at the database clock and advances past the latest stored chunk so a
+// repair or live write never sorts behind an already existing chunk for the
+// project.
+func mutationChunkCreatedAtBase(ctx context.Context, tx *sql.Tx, project string, dbNow time.Time) (time.Time, error) {
+	base := dbNow.UTC().Truncate(mutationBackfillCreatedAtStep)
+	var maxExisting sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM cloud_chunks WHERE project_name = $1`, project).Scan(&maxExisting); err != nil {
+		return time.Time{}, fmt.Errorf("cloudstore: read latest mutation chunk created_at for project %q: %w", project, err)
+	}
+	if maxExisting.Valid {
+		floor := maxExisting.Time.UTC().Truncate(mutationBackfillCreatedAtStep)
+		if !base.After(floor) {
+			base = floor.Add(mutationBackfillCreatedAtStep)
+		}
+	}
+	return base, nil
 }
 
 func (cs *CloudStore) BackfillMutationChunks(ctx context.Context, project string, apply bool) (MutationChunkBackfillReport, error) {
@@ -1156,16 +1227,27 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 	// before their sessions. Stamp each chunk monotonically in seq order
 	// using the database clock so a lagging application clock cannot place
 	// repaired updates before older chunks and apply stale mutations last.
+	// Hold the project's manifest-order lock across the clock read and all
+	// chunk inserts, and advance past the latest stored timestamp, so a live
+	// mutation batch can never land inside the repair stamp window and sort
+	// before a repaired chunk.
+	if err := lockMutationChunkOrder(ctx, tx, []string{project}); err != nil {
+		return MutationChunkBackfillReport{}, err
+	}
 	var backfillBase time.Time
 	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&backfillBase); err != nil {
 		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: read mutation chunk backfill database clock: %w", err)
+	}
+	createdBase, err := mutationChunkCreatedAtBase(ctx, tx, project, backfillBase)
+	if err != nil {
+		return MutationChunkBackfillReport{}, err
 	}
 	for i, chunk := range chunks {
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (project_name, chunk_id) DO NOTHING`,
-			chunk.project, chunk.id, "mutation-backfill", mutationBackfillChunkCreatedAt(backfillBase, i), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
+			chunk.project, chunk.id, "mutation-backfill", mutationBackfillChunkCreatedAt(createdBase, i), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
 		)
 		if err != nil {
 			return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: insert mutation chunk backfill: %w", err)
