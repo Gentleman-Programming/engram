@@ -2181,6 +2181,10 @@ func TestBackfillMutationChunksConcurrentLiveBatchSortsAfterRepair(t *testing.T)
 	const project = "proj-backfill-live-order"
 	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	state := newBackfillOrderDriver(start)
+	// Materialized parent session, repaired in the first chunk, so the real
+	// SQLite importer below can apply the observations instead of deferring them.
+	sessionPayload := `{"id":"sess-1","directory":"/work","started_at":"2026-05-04T01:45:00Z"}`
+	state.entries = append(state.entries, []driver.Value{project, store.SyncEntitySession, "sess-1", store.SyncOpUpsert, sessionPayload})
 	for i := 0; i < 205; i++ {
 		syncID := fmt.Sprintf("obs-%03d", i)
 		payload := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-1","type":"decision","title":"Title %03d","content":"Content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`, syncID, i)
@@ -2272,6 +2276,50 @@ func TestBackfillMutationChunksConcurrentLiveBatchSortsAfterRepair(t *testing.T)
 	}
 	if !repairStamps[len(repairStamps)-1].Before(liveStamps[0]) {
 		t.Fatalf("concurrent live chunk created_at %v sorts before repair chunk %v; repair would apply after live", liveStamps[0], repairStamps[len(repairStamps)-1])
+	}
+
+	// Timestamp order alone is a simulated fold; run the repaired manifest
+	// through the real SQLite importer and check the persisted title. The live
+	// chunk for obs-204 must apply after the repair chunk carrying "Title 204",
+	// so the stored title stays the live one (thread 4950213169).
+	slices.SortFunc(chunks, func(a, b backfillOrderChunk) int {
+		if !a.stamp.Equal(b.stamp) {
+			if a.stamp.Before(b.stamp) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(chunkIDFromPayload(a.payload), chunkIDFromPayload(b.payload))
+	})
+	transport := newCaptureTransport()
+	transport.manifest = &engramsync.Manifest{Version: 2, Chunks: make([]engramsync.ChunkEntry, 0, len(chunks))}
+	for _, chunk := range chunks {
+		id := chunkIDFromPayload(chunk.payload)
+		transport.manifest.Chunks = append(transport.manifest.Chunks, engramsync.ChunkEntry{
+			ID: id, CreatedBy: chunk.createdBy, CreatedAt: chunk.stamp.UTC().Format(time.RFC3339Nano),
+		})
+		transport.chunks[id] = chunk.payload
+	}
+	local := newPropagationTestStore(t)
+	if err := local.EnrollProject(project); err != nil {
+		t.Fatalf("enroll project: %v", err)
+	}
+	if _, err := engramsync.NewCloudWithTransport(local, transport, project).Import(); err != nil {
+		t.Fatalf("import repaired manifest through SQLite: %v", err)
+	}
+	first, err := local.GetObservationBySyncID("obs-000")
+	if err != nil {
+		t.Fatalf("stored repair observation lookup: %v", err)
+	}
+	if first.Title != "Title 000" {
+		t.Fatalf("stored repair observation title = %q, want %q (repair chunks must be imported)", first.Title, "Title 000")
+	}
+	live, err := local.GetObservationBySyncID("obs-204")
+	if err != nil {
+		t.Fatalf("stored concurrent observation lookup: %v", err)
+	}
+	if live.Title != "Live title" {
+		t.Fatalf("stored concurrent observation title = %q, want live title %q; repair chunk overwrote the concurrent live write", live.Title, "Live title")
 	}
 }
 
