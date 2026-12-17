@@ -25,6 +25,7 @@ var destructiveEndpoints = []authCase{
 	{http.MethodGet, "/export", ""},
 	{http.MethodPost, "/import", `{}`},
 	{http.MethodPost, "/projects/migrate", `{"old_project":"a","new_project":"b"}`},
+	{http.MethodPost, "/projects/merge", `{"from":["a"],"to":"b","confirmed":true}`},
 }
 
 // safeEndpoints are read-only routes that must never require auth, even when

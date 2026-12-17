@@ -13952,6 +13952,29 @@ func TestMergeProjectsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMergeProjectsMarksValidationErrorsInvalid(t *testing.T) {
+	s := newTestStore(t)
+
+	cases := []struct {
+		name      string
+		sources   []string
+		canonical string
+	}{
+		{"empty canonical", []string{"engram"}, " "},
+		{"reserved inbox", []string{"ENGRAM"}, "inbox"},
+		{"empty source", []string{"engram", " "}, "engram"},
+		{"non-normalizing source", []string{"other"}, "engram"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := s.MergeProjects(tc.sources, tc.canonical)
+			if !errors.Is(err, ErrProjectMergeInvalid) {
+				t.Fatalf("MergeProjects(%v, %q) error = %v, want ErrProjectMergeInvalid", tc.sources, tc.canonical, err)
+			}
+		})
+	}
+}
+
 func TestMergeProjectsCanonicalInSources(t *testing.T) {
 	s := newTestStore(t)
 

@@ -570,6 +570,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /projects/rescue-ownership", requireConfiguredAuth(s.handleRescueProjectOwnership))
 	// Deprecated compatibility alias for older clients.
 	s.mux.HandleFunc("POST /projects/migrate", requireConfiguredAuth(s.handleRescueProjectOwnership))
+	// Administrative transport parity for Store.MergeProjects (MCP mem_merge_projects).
+	s.mux.HandleFunc("POST /projects/merge", requireConfiguredAuth(s.handleMergeProjects))
 
 	// Sync status (degraded-state visibility for autosync)
 	s.mux.HandleFunc("GET /sync/status", s.handleSyncStatus)
@@ -1956,6 +1958,66 @@ func (s *Server) handleRescueProjectOwnership(w http.ResponseWriter, r *http.Req
 		"journaled_local":       result.Journaled,
 		"reconciliation_status": "local journal pending autosync",
 	})
+}
+
+// handleMergeProjects is the authenticated HTTP transport for
+// Store.MergeProjects. It validates only transport-level concerns (payload
+// size, confirmation, required fields); normalization, source eligibility,
+// atomicity and sync migration stay authoritative in the store.
+func (s *Server) handleMergeProjects(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10) // 8 KB max
+	var body struct {
+		From      []string `json:"from"`
+		To        string   `json:"to"`
+		Confirmed bool     `json:"confirmed"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&body); err != nil {
+		jsonError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	// Decode stops after the first JSON value, so require EOF as well: trailing
+	// garbage, or trailing whitespace past the 8 KiB cap, is not a valid body.
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		jsonError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if !body.Confirmed {
+		jsonError(w, http.StatusBadRequest, "confirmed must be true")
+		return
+	}
+	if strings.TrimSpace(body.To) == "" {
+		jsonError(w, http.StatusBadRequest, "to is required")
+		return
+	}
+	hasSource := false
+	for _, source := range body.From {
+		if strings.TrimSpace(source) != "" {
+			hasSource = true
+			break
+		}
+	}
+	if !hasSource {
+		jsonError(w, http.StatusBadRequest, "at least one source project is required in from")
+		return
+	}
+	result, err := s.store.MergeProjects(body.From, body.To)
+	if err != nil {
+		if errors.Is(err, store.ErrProjectMergeInvalid) {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("[engram] project merge failed: %v", err)
+		jsonError(w, http.StatusInternalServerError, "project merge is temporarily unavailable")
+		return
+	}
+	// A merge can move records, journal rows, or sync enrollment independently
+	// of the counters, so autosync is notified for every successful request.
+	s.notifyWrite()
+	if result.SourcesMerged == nil {
+		result.SourcesMerged = []string{}
+	}
+	jsonResponse(w, http.StatusOK, result)
 }
 
 // ─── Conflicts ───────────────────────────────────────────────────────────────
