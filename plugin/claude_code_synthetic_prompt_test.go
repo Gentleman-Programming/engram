@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,11 @@ import (
 func TestClaudeCodeSyntheticPromptCapture(t *testing.T) {
 	for _, route := range []string{"jq", "no-jq", "powershell"} {
 		t.Run(route, func(t *testing.T) {
+			// Each route owns its loopback servers, sessions, and per-case state.
+			// Keep each route's cases serial and bound concurrency to three hooks.
+			if runtime.GOOS == "windows" {
+				t.Parallel()
+			}
 			if route != "powershell" {
 				requireHookBinaries(t)
 			}
