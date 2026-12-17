@@ -4769,3 +4769,58 @@ test("a new plugin instance starts with deferred memory tools after another inst
     else process.env.ENGRAM_URL = originalUrl;
   }
 });
+
+// Issue #2525: the protocol did not name the one tool that produces a canonical `topic_key`.
+// Deriving a key inside the save was rejected, not deferred: core upserts an existing
+// (project, scope, topic_key) topic in place, so an invented key that collides would rewrite an
+// unrelated observation, and the save transport sequence is contract-tested end to end.
+// This pins the decision: a keyless save stays keyless and issues no derivation request.
+test("mem_save never invents a topic_key and issues no derivation request", async () => {
+  const keys = ["ENGRAM_URL", "ENGRAM_PROJECT", "GENTLE_PI_AGENTS_CHILD"];
+  const originalEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  process.env.ENGRAM_URL = "http://127.0.0.1:17437";
+  delete process.env.ENGRAM_PROJECT;
+  delete process.env.GENTLE_PI_AGENTS_CHILD;
+  const { calls, fetchStub } = recordingFetch([
+    { method: "GET", path: "/health", body: { capabilities: { isolated_session_registration: true } } },
+    { method: "GET", path: "/project/current", body: { project: "engram" } },
+    { method: "POST", path: "/sessions", body: {} },
+    { method: "POST", path: "/topic-keys/suggest", body: { topic_key: "bug/verified-fix-for-parser-crash" } },
+    { method: "POST", path: "/observations", status: 201, body: { id: 7, status: "saved" } },
+  ]);
+  globalThis.fetch = fetchStub;
+  try {
+    await withPluginSandbox("engram-pi-topic-key-contract-", async ({ sandbox }) => {
+      const { eventHandlers, registeredTools } = await loadPluginHarness(sandbox);
+      const ctx = runtimeContext("topic-key-contract");
+      await eventHandlers.get("session_start")({}, ctx);
+      const save = async (params = {}) => {
+        const result = await registeredTools.get("mem_save").execute(
+          "topic-key",
+          { title: "Verified fix for parser crash", content: "Root cause: trailing separator.", ...params },
+          undefined,
+          undefined,
+          ctx,
+        );
+        assert.equal(result.isError, undefined, JSON.stringify(result));
+        return result;
+      };
+
+      const derived = await save();
+      const saved = calls.filter(({ method, path }) => method === "POST" && path === "/observations");
+      assert.equal(saved.length, 1, "a keyless save posts the observation once");
+      assert.equal(Object.hasOwn(saved[0].body, "topic_key"), false, "an unkeyed save stays keyless");
+      assert.equal(calls.filter(({ path }) => path === "/topic-keys/suggest").length, 0, "a save never asks for a derivation");
+      assert.equal(Object.hasOwn(derived.details.data, "suggested_topic_key"), false, "the save result reports only what core saved");
+
+      const explicit = await save({ topic_key: "bug/parser-crash-root-cause" });
+      assert.equal(calls.filter(({ method, path }) => method === "POST" && path === "/observations").at(-1).body.topic_key, "bug/parser-crash-root-cause", "an explicit topic_key is forwarded verbatim");
+      assert.equal(explicit.details.data.id, 7);
+      assert.equal(calls.filter(({ path }) => path === "/topic-keys/suggest").length, 0);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of keys) { if (originalEnv[key] === undefined) delete process.env[key]; else process.env[key] = originalEnv[key]; }
+  }
+});
