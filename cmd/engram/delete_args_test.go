@@ -73,7 +73,7 @@ type deleteRoute struct {
 var deleteRoutes = []deleteRoute{
 	{
 		name:  "observation",
-		usage: "engram delete <observation_id> [--hard]",
+		usage: "engram delete <observation_id>... [--hard]",
 		seed: func(t *testing.T) (store.Config, []string, []rowCount) {
 			cfg := testConfig(t)
 			id := mustSeedObservation(t, cfg, "sess-strict-obs", "proj-strict-obs", "decision", "strict", "must survive", "project")
