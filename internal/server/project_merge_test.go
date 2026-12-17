@@ -123,6 +123,15 @@ func TestHandleMergeProjectsSuccessAndIdempotent(t *testing.T) {
 	if n := atomic.LoadInt32(&writes); n != 2 {
 		t.Fatalf("notifyWrite calls = %d, want 2", n)
 	}
+
+	// Trailing whitespace inside the 8 KiB cap is still a valid body.
+	rec = mergeRequest(h, "Bearer "+mergeTestToken, body+" \n")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("merge with trailing whitespace returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if n := atomic.LoadInt32(&writes); n != 3 {
+		t.Fatalf("notifyWrite calls = %d, want 3", n)
+	}
 }
 
 func TestHandleMergeProjectsRejections(t *testing.T) {
@@ -141,7 +150,9 @@ func TestHandleMergeProjectsRejections(t *testing.T) {
 		{"missing confirmation", mergeTestToken, validCredential, `{"from":["Engram"],"to":"engram"}`, http.StatusBadRequest, "confirmed must be true"},
 		{"false confirmation", mergeTestToken, validCredential, `{"from":["Engram"],"to":"engram","confirmed":false}`, http.StatusBadRequest, "confirmed must be true"},
 		{"invalid JSON", mergeTestToken, validCredential, `{`, http.StatusBadRequest, "invalid JSON"},
+		{"trailing garbage", mergeTestToken, validCredential, `{"from":["Engram"],"to":"engram","confirmed":true} trailing`, http.StatusBadRequest, "invalid JSON"},
 		{"oversized payload", mergeTestToken, validCredential, `{"from":["Engram"],"to":"engram","confirmed":true,"pad":"` + strings.Repeat("x", 9<<10) + `"}`, http.StatusBadRequest, "invalid JSON"},
+		{"oversized trailing whitespace", mergeTestToken, validCredential, `{"from":["Engram"],"to":"engram","confirmed":true}` + strings.Repeat(" ", 9<<10), http.StatusBadRequest, "invalid JSON"},
 		{"missing target", mergeTestToken, validCredential, `{"from":["Engram"],"confirmed":true}`, http.StatusBadRequest, "to is required"},
 		{"blank target", mergeTestToken, validCredential, `{"from":["Engram"],"to":"   ","confirmed":true}`, http.StatusBadRequest, "to is required"},
 		{"empty source list", mergeTestToken, validCredential, `{"from":[],"to":"engram","confirmed":true}`, http.StatusBadRequest, "at least one source project is required in from"},

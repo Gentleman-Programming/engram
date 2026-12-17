@@ -1971,7 +1971,14 @@ func (s *Server) handleMergeProjects(w http.ResponseWriter, r *http.Request) {
 		To        string   `json:"to"`
 		Confirmed bool     `json:"confirmed"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&body); err != nil {
+		jsonError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	// Decode stops after the first JSON value, so require EOF as well: trailing
+	// garbage, or trailing whitespace past the 8 KiB cap, is not a valid body.
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		jsonError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
