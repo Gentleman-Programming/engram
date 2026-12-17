@@ -1053,6 +1053,7 @@ Potentially recoverable retry-cap relations are excluded from both age pruning a
 - `engram cloud upgrade status --project <project>` — show upgrade stage/class/reason
 - `engram cloud upgrade rollback --project <project>` — restore pre-upgrade local snapshot before `bootstrap_verified`; blocked afterwards
 - `engram cloud repair materialize-mutations --project <project> (--dry-run|--apply)` — explicit server-side Postgres repair that backfills existing `cloud_mutations` into compatible `cloud_chunks` without deleting remote data
+- `engram cloud repair drop-unenrolled-mutations [--project <project>] (--dry-run|--apply)` — explicit drop operation for the legacy foreign-target backlog (issue #1013): pending mutations of unenrolled sync targets move to the reserved inbox target acknowledged as `discarded` with an audit reason (journal rows are never deleted), and foreign `sync_state` rows with nothing pending are removed. Mutations whose project is enrolled are never dropped; run the `sync_target_closed_space` doctor repair first to retarget them
 - `engram cloud bootstrap admin --username <name> [--email <email>] [--grant-project <project>]... [--issue-token [name]]` — create the first managed admin (see [Managed users, tokens, and CLI bootstrap](#managed-users-tokens-and-cli-bootstrap))
 - `engram cloud bootstrap recover-token [--name <name>] [--revoke-existing]` — recover the stranded managed admin token state described below
 
