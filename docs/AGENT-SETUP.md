@@ -266,7 +266,7 @@ The first write fails with an error like:
 }
 ```
 
-Ask the user to choose exactly one value from `available_projects`. For ambiguous-project recovery, retry `mem_save` with BOTH fields:
+Ask the user to choose exactly one value from `available_projects`, which lists every child Git repository of the ambiguous folder (up to 100). For ambiguous-project recovery, retry `mem_save` with BOTH fields:
 
 ```json
 {
