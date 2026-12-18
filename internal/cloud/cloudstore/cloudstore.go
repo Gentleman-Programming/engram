@@ -40,6 +40,13 @@ var ErrChunkConflict = errors.New("cloudstore: chunk id conflict")
 var ErrSessionIndexHistoricalResolutionRequired = errors.New("cloudstore: session index requires explicit historical resolution")
 var ErrMutationChunkBackfillStalePlan = errors.New("cloudstore: mutation chunk backfill plan is stale; retry backfill")
 
+// ErrMutationChunkBackfillIncompleteCoverage reports a journal mutation that
+// repair cannot prove replay-preserved by the newer materialized mutation
+// that supersedes it. Repair fails explicitly instead of counting the row as
+// materialized, so receipt preparation cannot later refuse coverage that a
+// successful repair appeared to leave (thread 4951731160).
+var ErrMutationChunkBackfillIncompleteCoverage = errors.New("cloudstore: mutation chunk backfill coverage incomplete for superseded mutation")
+
 func New(cfg cloud.Config) (*CloudStore, error) {
 	return NewContext(context.Background(), cfg)
 }
@@ -1447,18 +1454,28 @@ func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChun
 // a newer materialized mutation for the same entity already superseded; replaying
 // an older version after that newer chunk would regress the entity. When a newer
 // mutation is still unmaterialized it stays in the plan in seq order.
+//
+// A superseded row is skipped only when the superseding mutation provably
+// preserves its replay effects (supersededSkipPreservesReplay). Otherwise the
+// repair fails with ErrMutationChunkBackfillIncompleteCoverage instead of
+// counting the row as materialized: a session delete superseded by a session
+// recreation would lose its prompt cascade on a fresh import, and an upsert
+// whose review_after the superseding upsert omits would lose the dated value
+// to the importer's derived default (thread 4951731160). Failing explicitly
+// also keeps a successful repair from leaving receipt coverage that
+// preparation can never verify for the skipped signature.
 func readMutationChunkBackfillCandidatesForRepair(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
 	candidates, err := readMutationChunkBackfillJournal(ctx, query, project, report, progress)
 	if err != nil {
 		return nil, err
 	}
-	latestMaterializedSeq := make(map[string]int64)
+	latestMaterialized := make(map[string]mutationChunkJournalCandidate)
 	for _, candidate := range candidates {
 		if _, ok := materialized[candidate.signature]; !ok {
 			continue
 		}
-		if seq, ok := latestMaterializedSeq[candidate.versionKey]; !ok || candidate.seq > seq {
-			latestMaterializedSeq[candidate.versionKey] = candidate.seq
+		if latest, ok := latestMaterialized[candidate.versionKey]; !ok || candidate.seq > latest.seq {
+			latestMaterialized[candidate.versionKey] = candidate
 		}
 	}
 	missing := make([]MutationEntry, 0, len(candidates))
@@ -1467,13 +1484,87 @@ func readMutationChunkBackfillCandidatesForRepair(ctx context.Context, query mut
 			report.AlreadyMaterialized++
 			continue
 		}
-		if latestSeq, ok := latestMaterializedSeq[candidate.versionKey]; ok && candidate.seq < latestSeq {
+		if latest, ok := latestMaterialized[candidate.versionKey]; ok && candidate.seq < latest.seq {
+			if !supersededSkipPreservesReplay(candidate, latest) {
+				return nil, fmt.Errorf("%w: seq %d %s/%s op %s superseded by materialized seq %d op %s", ErrMutationChunkBackfillIncompleteCoverage, candidate.seq, strings.TrimSpace(candidate.entry.Entity), mutationEntityKey(candidate.entry.Entity, candidate.entry.EntityKey), strings.TrimSpace(candidate.entry.Op), latest.seq, strings.TrimSpace(latest.entry.Op))
+			}
 			report.AlreadyMaterialized++
 			continue
 		}
 		missing = append(missing, candidate.entry)
 	}
 	return missing, nil
+}
+
+// mutationIsDelete reports whether a journal candidate deletes its entity,
+// including session upserts that carry a delete payload (the importer treats
+// both representations as a session delete, prompts included).
+func mutationIsDelete(candidate mutationChunkJournalCandidate) bool {
+	if strings.TrimSpace(candidate.entry.Op) == store.SyncOpDelete {
+		return true
+	}
+	if strings.TrimSpace(candidate.entry.Entity) != store.SyncEntitySession {
+		return false
+	}
+	var payload struct {
+		Deleted    bool    `json:"deleted"`
+		HardDelete bool    `json:"hard_delete"`
+		DeletedAt  *string `json:"deleted_at"`
+	}
+	if err := json.Unmarshal(candidate.entry.Payload, &payload); err != nil {
+		return false
+	}
+	return payload.Deleted || payload.HardDelete || (payload.DeletedAt != nil && strings.TrimSpace(*payload.DeletedAt) != "")
+}
+
+// supersededSkipPreservesReplay reports whether dropping older in favor of the
+// newer materialized mutation leaves a fresh manifest import with the same
+// final state as replaying both in seq order:
+//   - a superseding delete wins outright (the entity ends deleted either way);
+//   - an older delete superseded by a recreation keeps its effect except for
+//     sessions, whose delete also removes prompts the recreation does not
+//     restore — that cascade cannot be preserved by skipping, so it fails;
+//   - two upserts preserve only when every payload field the older upsert
+//     sets is also set by the newer one; an omitted field (review_after)
+//     would fall back to the importer's insert-time default instead of the
+//     older value, so omission is not preservation.
+func supersededSkipPreservesReplay(older, newer mutationChunkJournalCandidate) bool {
+	if mutationIsDelete(newer) {
+		return true
+	}
+	if mutationIsDelete(older) {
+		return strings.TrimSpace(older.entry.Entity) != store.SyncEntitySession
+	}
+	olderKeys, err := mutationPayloadKeys(older.entry.Payload)
+	if err != nil {
+		return false
+	}
+	newerKeys, err := mutationPayloadKeys(newer.entry.Payload)
+	if err != nil {
+		return false
+	}
+	for key := range olderKeys {
+		if _, ok := newerKeys[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func mutationPayloadKeys(payload json.RawMessage) (map[string]struct{}, error) {
+	trimmed := strings.TrimSpace(string(payload))
+	if trimmed == "" || trimmed == "null" {
+		return map[string]struct{}{}, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &object); err != nil {
+		return nil, err
+	}
+	keys := make(map[string]struct{}, len(object))
+	for key := range object {
+		keys[key] = struct{}{}
+	}
+	return keys, nil
 }
 
 func existingChunkMutationSignaturesWith(ctx context.Context, query mutationChunkQueryer, project string, progress func(phase string, rows int)) (map[string]struct{}, error) {

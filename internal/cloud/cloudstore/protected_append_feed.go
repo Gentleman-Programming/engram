@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -39,8 +40,18 @@ func captureProtectedReceipt(ctx context.Context, db *sql.DB, projects []string)
 		if err != nil {
 			return protectedReceipt{}, err
 		}
+		// Coverage is proven when every journal row is exact-materialized or
+		// superseded by a materialized mutation that provably preserves its
+		// replay effects (the same reader repair uses). A superseded row that
+		// cannot be proven preserved stays explicitly unproven here instead of
+		// blocking every later receipt preparation after a repair that
+		// reported success (thread 4951731160); the sequence order alone never
+		// proves coverage.
 		var report MutationChunkBackfillReport
-		missing, err := readMutationChunkBackfillCandidates(ctx, tx, project, signatures, &report, nil)
+		missing, err := readMutationChunkBackfillCandidatesForRepair(ctx, tx, project, signatures, &report, nil)
+		if errors.Is(err, ErrMutationChunkBackfillIncompleteCoverage) {
+			return protectedReceipt{}, fmt.Errorf("%w: %v", errReceiptAppendUnproven, err)
+		}
 		if err != nil {
 			return protectedReceipt{}, err
 		}
