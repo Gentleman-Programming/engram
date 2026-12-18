@@ -4151,6 +4151,20 @@ func resolveObservationIDValue(s *store.Store, key string, raw any, includeDelet
 				obs, err = s.GetObservationBySyncID(text)
 			}
 			if err == nil {
+				if includeDeleted {
+					// A sync id shared by several rows does not name one
+					// destructive target: reads pick the newest live row
+					// while this lookup picks the newest row overall, so
+					// the two can select different observations. Require
+					// the numeric row id when the sync id is not unique.
+					count, countErr := s.CountObservationsBySyncID(text)
+					if countErr != nil {
+						return 0, fmt.Errorf("%s %q could not be resolved unambiguously: %v", key, v, countErr)
+					}
+					if count > 1 {
+						return 0, fmt.Errorf("%s %q is ambiguous: %d observations share this sync id; use the numeric id", key, v, count)
+					}
+				}
 				return obs.ID, nil
 			}
 		}
@@ -4247,12 +4261,25 @@ func judgmentBatchArgs(args map[string]any) (map[string]any, error) {
 	if hasJudgments && hasCandidates && judgments != nil && candidates != nil && !reflect.DeepEqual(judgments, candidates) {
 		return nil, fmt.Errorf("conflicting judgments and candidates arguments: send the list under one key")
 	}
+	// A list envelope plus a single top-level judgment are competing forms:
+	// the list would win and the top-level judgment would be silently
+	// dropped without an outcome. Reject the combination by presence,
+	// before any item is processed (#2524).
+	singleKeys := []string{"judgment_id", "relation", "verdict", "judgment"}
+	listPresent := (hasJudgments && judgments != nil) || (hasCandidates && candidates != nil)
+	if listPresent {
+		for _, key := range singleKeys {
+			if _, present := args[key]; present {
+				return nil, fmt.Errorf("conflicting mem_judge_many arguments: send the judgments list or a single top-level judgment, not both")
+			}
+		}
+	}
 	if hasCandidates && candidates != nil && (!hasJudgments || judgments == nil) {
 		out["judgments"] = candidates
 	}
 	delete(out, "candidates")
 	if _, ok := out["judgments"]; !ok {
-		for _, key := range []string{"judgment_id", "relation", "verdict", "judgment"} {
+		for _, key := range singleKeys {
 			if _, present := args[key]; present {
 				item := make(map[string]any, len(args))
 				for key, value := range args {

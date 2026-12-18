@@ -215,6 +215,62 @@ func TestNearMissHardDeleteResolvesSoftDeletedSyncID(t *testing.T) {
 	}
 }
 
+func TestNearMissHardDeleteRejectsAmbiguousSyncID(t *testing.T) {
+	s := newMCPTestStore(t)
+	liveID, syncID := nearMissSeed(t, s, "LiveRow")
+	// Legacy duplicate: a newer soft-deleted row sharing the same sync ID.
+	res, err := s.DB().Exec(`INSERT INTO observations (sync_id, session_id, type, title, content, project, scope, normalized_hash) VALUES (?, 's-near-miss', 'discovery', 'SoftDuplicate', 'content of SoftDuplicate', 'engram', 'project', 'dup-soft-hash')`, syncID)
+	if err != nil {
+		t.Fatalf("insert duplicate sync row: %v", err)
+	}
+	dupID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("duplicate row id: %v", err)
+	}
+	if _, err := s.DB().Exec(`UPDATE observations SET deleted_at = datetime('now') WHERE id = ?`, dupID); err != nil {
+		t.Fatalf("soft-delete duplicate row: %v", err)
+	}
+
+	read := nearMissCall(t, handleGetObservation(s, MCPConfig{}), map[string]any{"id": syncID})
+	if read.IsError || !strings.Contains(textOf(read), "content of LiveRow") {
+		t.Fatalf("sync read must return the live row, got error=%v text=%q", read.IsError, textOf(read))
+	}
+
+	del := nearMissCall(t, handleDelete(s), map[string]any{
+		"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+	})
+	if !del.IsError || !strings.Contains(textOf(del), "ambiguous") {
+		t.Fatalf("hard delete via ambiguous sync id must be rejected, got error=%v text=%q", del.IsError, textOf(del))
+	}
+	var count int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM observations WHERE sync_id = ?`, syncID).Scan(&count); err != nil {
+		t.Fatalf("count sync rows: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("rejected hard delete must not remove any row, got %d rows for sync id", count)
+	}
+	if _, err := s.GetObservation(liveID); err != nil {
+		t.Fatalf("live row must remain after rejected hard delete: %v", err)
+	}
+
+	// The numeric ID still addresses the exact soft-deleted row.
+	numeric := nearMissCall(t, handleDelete(s), map[string]any{
+		"id": float64(dupID), "expected_project": "engram", "hard_delete": true,
+	})
+	if numeric.IsError {
+		t.Fatalf("hard delete via numeric id must succeed: %s", textOf(numeric))
+	}
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM observations WHERE sync_id = ?`, syncID).Scan(&count); err != nil {
+		t.Fatalf("count sync rows after numeric delete: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("numeric hard delete must remove only the named row, got %d rows", count)
+	}
+	if _, err := s.GetObservation(liveID); err != nil {
+		t.Fatalf("live row must remain after numeric hard delete of duplicate: %v", err)
+	}
+}
+
 func TestNearMissLiveOnlySyncIDResolutionPreserved(t *testing.T) {
 	s := newMCPTestStore(t)
 	id, syncID := nearMissSeed(t, s, "LiveOnly")
@@ -383,6 +439,38 @@ func TestNearMissJudgeManyAliases(t *testing.T) {
 		})
 		if !res.IsError {
 			t.Fatalf("conflicting batch spellings must error, got %q", textOf(res))
+		}
+	})
+
+	t.Run("candidates list plus competing top-level judgment errors before any write", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		judgmentID, _, _ := seedJudgeFixture(t, s)
+		res := nearMissCall(t, handleJudgeMany(s, activity), map[string]any{
+			"candidates": []any{map[string]any{"judgment_id": judgmentID, "relation": "related"}},
+			"relation":   "conflicts_with",
+		})
+		if !res.IsError || !strings.Contains(textOf(res), "conflicting") {
+			t.Fatalf("list plus top-level judgment must error, got error=%v %q", res.IsError, textOf(res))
+		}
+		var relation, status string
+		if err := s.DB().QueryRow(`SELECT relation, judgment_status FROM memory_relations WHERE sync_id = ?`, judgmentID).Scan(&relation, &status); err != nil {
+			t.Fatalf("read relation after rejected batch: %v", err)
+		}
+		if relation != "pending" || status != "pending" {
+			t.Fatalf("rejected batch must not write, got relation=%q status=%q", relation, status)
+		}
+	})
+
+	t.Run("judgments list plus competing top-level judgment_id errors", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		judgmentID, _, _ := seedJudgeFixture(t, s)
+		res := nearMissCall(t, handleJudgeMany(s, activity), map[string]any{
+			"judgments":    []any{map[string]any{"judgment_id": judgmentID, "relation": "related"}},
+			"judgment_id":  judgmentID,
+			"verdict":      "related",
+		})
+		if !res.IsError || !strings.Contains(textOf(res), "conflicting") {
+			t.Fatalf("list plus top-level single judgment must error, got error=%v %q", res.IsError, textOf(res))
 		}
 	})
 
