@@ -1527,7 +1527,12 @@ func mutationIsDelete(candidate mutationChunkJournalCandidate) bool {
 //   - two upserts preserve only when every payload field the older upsert
 //     sets is also set by the newer one; an omitted field (review_after)
 //     would fall back to the importer's insert-time default instead of the
-//     older value, so omission is not preservation.
+//     older value, so omission is not preservation. An explicit null in the
+//     newer payload is not preservation either when the older value is
+//     non-null: null decodes to nil for the importer's pointer fields (org,
+//     last_seen_at, session ended_at/summary, ...), and its update path
+//     keeps the existing value, so replaying both rows keeps the older
+//     value while skipping imports NULL instead.
 func supersededSkipPreservesReplay(older, newer mutationChunkJournalCandidate) bool {
 	if mutationIsDelete(newer) {
 		return true
@@ -1535,36 +1540,36 @@ func supersededSkipPreservesReplay(older, newer mutationChunkJournalCandidate) b
 	if mutationIsDelete(older) {
 		return strings.TrimSpace(older.entry.Entity) != store.SyncEntitySession
 	}
-	olderKeys, err := mutationPayloadKeys(older.entry.Payload)
+	olderFields, err := mutationPayloadFields(older.entry.Payload)
 	if err != nil {
 		return false
 	}
-	newerKeys, err := mutationPayloadKeys(newer.entry.Payload)
+	newerFields, err := mutationPayloadFields(newer.entry.Payload)
 	if err != nil {
 		return false
 	}
-	for key := range olderKeys {
-		if _, ok := newerKeys[key]; !ok {
+	for key, olderValue := range olderFields {
+		newerValue, ok := newerFields[key]
+		if !ok {
+			return false
+		}
+		if strings.TrimSpace(string(newerValue)) == "null" && strings.TrimSpace(string(olderValue)) != "null" {
 			return false
 		}
 	}
 	return true
 }
 
-func mutationPayloadKeys(payload json.RawMessage) (map[string]struct{}, error) {
+func mutationPayloadFields(payload json.RawMessage) (map[string]json.RawMessage, error) {
 	trimmed := strings.TrimSpace(string(payload))
 	if trimmed == "" || trimmed == "null" {
-		return map[string]struct{}{}, nil
+		return map[string]json.RawMessage{}, nil
 	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &object); err != nil {
 		return nil, err
 	}
-	keys := make(map[string]struct{}, len(object))
-	for key := range object {
-		keys[key] = struct{}{}
-	}
-	return keys, nil
+	return object, nil
 }
 
 func existingChunkMutationSignaturesWith(ctx context.Context, query mutationChunkQueryer, project string, progress func(phase string, rows int)) (map[string]struct{}, error) {

@@ -63,6 +63,45 @@ func TestBackfillSupersededReviewAfterOmissionReportsIncompleteCoverage(t *testi
 	}
 }
 
+// Thread 4951731160 follow-up: an explicit null in the superseding upsert
+// must not count as preserving an older non-null value. Null decodes to nil
+// for the importer's pointer fields and its update path keeps the existing
+// value, so replaying both rows keeps the older value while skipping the
+// older row imports NULL instead. Pinned directly for org (the reported
+// example) and end-to-end through backfill repair for org and
+// last_seen_at, both of which canonical signatures retain.
+func TestSupersededSkipPreservesReplayNullOrg(t *testing.T) {
+	older := mutationChunkJournalCandidate{entry: MutationEntry{Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","org":"team"}`)}}
+	newer := mutationChunkJournalCandidate{entry: MutationEntry{Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","org":null}`)}}
+	if supersededSkipPreservesReplay(older, newer) {
+		t.Fatal("org=null in superseding upsert preserves org=team: replaying both rows keeps team (null decodes to nil and the importer keeps the existing org), skipping imports NULL")
+	}
+}
+
+func TestBackfillSupersededNullLastSeenAtReportsIncompleteCoverage(t *testing.T) {
+	const project = "proj-backfill-null-last-seen"
+	olderEntry := MutationEntry{Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Title","content":"Body","scope":"project","last_seen_at":"2026-05-04T02:00:00Z","created_at":"2026-05-04T01:49:52Z"}`)}
+	newerEntry := MutationEntry{Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Title","content":"Body","scope":"project","last_seen_at":null,"created_at":"2026-05-04T01:49:52Z"}`)}
+	cs := seedBackfillSupersededStore(t, project, []MutationEntry{olderEntry, newerEntry}, []MutationEntry{newerEntry})
+
+	report, err := cs.BackfillMutationChunks(context.Background(), project, false)
+	if !errors.Is(err, ErrMutationChunkBackfillIncompleteCoverage) {
+		t.Fatalf("last_seen_at null in superseding upsert: err = %v (report %+v), want wrapped ErrMutationChunkBackfillIncompleteCoverage; replaying both rows preserves last_seen_at (null decodes to nil and the importer keeps the existing value), while skipping the older row imports NULL", err, report)
+	}
+}
+
+func TestBackfillSupersededNullOrgReportsIncompleteCoverage(t *testing.T) {
+	const project = "proj-backfill-null-org"
+	olderEntry := MutationEntry{Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Title","content":"Body","scope":"project","org":"team","created_at":"2026-05-04T01:49:52Z"}`)}
+	newerEntry := MutationEntry{Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Title","content":"Body","scope":"project","org":null,"created_at":"2026-05-04T01:49:52Z"}`)}
+	cs := seedBackfillSupersededStore(t, project, []MutationEntry{olderEntry, newerEntry}, []MutationEntry{newerEntry})
+
+	report, err := cs.BackfillMutationChunks(context.Background(), project, false)
+	if !errors.Is(err, ErrMutationChunkBackfillIncompleteCoverage) {
+		t.Fatalf("org null in superseding upsert: err = %v (report %+v), want wrapped ErrMutationChunkBackfillIncompleteCoverage; replaying both rows preserves org=team (null decodes to nil and the importer keeps the existing org), while skipping the older row imports org as NULL", err, report)
+	}
+}
+
 func TestBackfillSupersededPreservingSkipStillCountsMaterialized(t *testing.T) {
 	const project = "proj-backfill-superseded-safe"
 	oldEntry := MutationEntry{Project: project, Entity: store.SyncEntityObservation, EntityKey: "obs-1", Op: store.SyncOpUpsert, Payload: json.RawMessage(`{"sync_id":"obs-1","session_id":"sess-1","type":"decision","title":"Old title","content":"Old content","scope":"project","created_at":"2026-05-04T01:49:52Z"}`)}
