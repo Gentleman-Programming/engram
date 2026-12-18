@@ -1,6 +1,6 @@
 {
   "contract_id": "engram.agent-contract/v1",
-  "digest": "96341a7066409d29857b2c65a459cd54fe625f93e2619bb07200a4d0e3fa0d15",
+  "digest": "0d2e5069050e9b8336957f3d5d38ff8a636c9db1d2a3764899169d1b876c4bd7",
   "operations": {
     "mem_capture_passive": {
       "annotations": {
@@ -14,7 +14,11 @@
       "input_schema": {
         "properties": {
           "content": {
-            "description": "The text output containing a '## Key Learnings:' section with numbered or bulleted items",
+            "description": "The text output containing a '## Key Learnings:' section with numbered or bulleted items. The key input is accepted as an alias.",
+            "type": "string"
+          },
+          "input": {
+            "description": "Alias for content: text output containing a '## Key Learnings:' section",
             "type": "string"
           },
           "session_id": {
@@ -26,9 +30,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "content"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -331,21 +333,29 @@
             "type": "number"
           },
           "id": {
-            "description": "The observation ID to retrieve",
-            "type": "number"
+            "description": "The observation ID to retrieve: a number, that number as text (with or without a leading #), or a sync id",
+            "type": [
+              "number",
+              "string"
+            ]
           },
           "include_history": {
             "description": "When true, render the observation's bounded version history: the 50 most recent prior title/content snapshots, oldest first, with version_count set to the total stored count in the envelope. When older versions are omitted, the envelope also carries history_truncated, history_from_version, and a history_cursor continuation value. Omit for the historical default output.",
             "type": "boolean"
+          },
+          "observation_id": {
+            "description": "Alias for id, in the same number, text, or sync-id forms",
+            "type": [
+              "number",
+              "string"
+            ]
           },
           "project": {
             "description": "Optional project for response context, validated against known projects. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership.",
             "type": "string"
           }
         },
-        "required": [
-          "id"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -371,7 +381,7 @@
         "readOnlyHint": false,
         "title": "Judge Memory Conflict"
       },
-      "description": "Record a verdict on a pending memory conflict surfaced by mem_save.\n\nWHEN TO CALL: After mem_save returns judgment_required=true, iterate candidates[] and call mem_judge once per entry using that entry's judgment_id.\n\nPARAMS:\n  judgment_id (required) — from candidates[].judgment_id in the mem_save response\n  relation    (required) — one of: related, compatible, scoped, conflicts_with, supersedes, not_conflict\n  reason      (optional) — free-text explanation of the verdict\n  evidence    (optional) — JSON or text supporting the verdict\n  confidence  (optional) — float 0..1; default 1.0\n\nWHEN TO ASK USER:\n  - confidence \u003c 0.7: surface to user before judging\n  - relation in {supersedes, conflicts_with} AND type in {architecture, policy, decision}: ask user\n  - otherwise: resolve silently\n\nSUCCESS: Returns the updated relation row with judgment_status=\"judged\".\nERROR: Returns IsError=true if judgment_id is unknown or relation verb is invalid. Row is NOT mutated on error.\n\nRe-judging an already-judged ID overwrites the verdict (deliberate revision).",
+      "description": "Record a verdict on a pending memory conflict surfaced by mem_save.\n\nWHEN TO CALL: After mem_save returns judgment_required=true, iterate candidates[] and call mem_judge once per entry using that entry's judgment_id.\n\nPARAMS:\n  judgment_id (required) — from candidates[].judgment_id in the mem_save response\n  relation    (required) — one of: related, compatible, scoped, conflicts_with, supersedes, not_conflict; the keys verdict and judgment are accepted aliases\n  reason      (optional) — free-text explanation of the verdict; rationale, reasoning and note are accepted aliases\n  evidence    (optional) — JSON or text supporting the verdict\n  confidence  (optional) — float 0..1; default 1.0\n\nWHEN TO ASK USER:\n  - confidence \u003c 0.7: surface to user before judging\n  - relation in {supersedes, conflicts_with} AND type in {architecture, policy, decision}: ask user\n  - otherwise: resolve silently\n\nSUCCESS: Returns the updated relation row with judgment_status=\"judged\".\nERROR: Returns IsError=true if judgment_id is unknown or relation verb is invalid. Row is NOT mutated on error.\n\nRe-judging an already-judged ID overwrites the verdict (deliberate revision).",
       "input_schema": {
         "properties": {
           "confidence": {
@@ -382,26 +392,45 @@
             "description": "Supporting evidence (JSON or free text)",
             "type": "string"
           },
+          "judgment": {
+            "description": "Alias for relation (the verdict)",
+            "type": "string"
+          },
           "judgment_id": {
             "description": "The judgment_id from candidates[] in the mem_save response (format: rel-\u003chex\u003e)",
+            "type": "string"
+          },
+          "note": {
+            "description": "Alias for reason",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Alias for reason",
             "type": "string"
           },
           "reason": {
             "description": "Free-text explanation of the verdict",
             "type": "string"
           },
+          "reasoning": {
+            "description": "Alias for reason",
+            "type": "string"
+          },
           "relation": {
-            "description": "Verdict: related | compatible | scoped | conflicts_with | supersedes | not_conflict",
+            "description": "Verdict: related | compatible | scoped | conflicts_with | supersedes | not_conflict. Required unless verdict or judgment carries it.",
             "type": "string"
           },
           "session_id": {
             "description": "Session ID for provenance (default: auto)",
             "type": "string"
+          },
+          "verdict": {
+            "description": "Alias for relation (the verdict)",
+            "type": "string"
           }
         },
         "required": [
-          "judgment_id",
-          "relation"
+          "judgment_id"
         ],
         "type": "object"
       },
@@ -429,9 +458,51 @@
         "readOnlyHint": false,
         "title": "Judge Memory Relations in Batch"
       },
-      "description": "Record 1..32 caller-authored judgments in submitted order. Each item requires judgment_id and relation; optional reason/evidence strings and confidence 0..1. Returns ordered outcomes with index, judgment_id, status and relation or error. Item errors do not stop later items. Retries converge verdicts but refresh existing sync mutations; not exactly-once.",
+      "description": "Record 1..32 caller-authored judgments in submitted order. Send the list as judgments or candidates. Each item requires judgment_id and a verdict (relation, verdict, or judgment); optional reason/evidence strings (rationale, reasoning, note alias reason) and confidence 0..1. Returns ordered outcomes with index, judgment_id, status and relation or error. Item errors do not stop later items. Retries converge verdicts but refresh existing sync mutations; not exactly-once.",
       "input_schema": {
         "properties": {
+          "candidates": {
+            "description": "Alias for judgments: the list of judgment items",
+            "items": {
+              "properties": {
+                "confidence": {
+                  "type": "number"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "judgment": {
+                  "type": "string"
+                },
+                "judgment_id": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "rationale": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "reasoning": {
+                  "type": "string"
+                },
+                "relation": {
+                  "type": "string"
+                },
+                "verdict": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "judgment_id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "judgments": {
             "items": {
               "properties": {
@@ -441,19 +512,33 @@
                 "evidence": {
                   "type": "string"
                 },
+                "judgment": {
+                  "type": "string"
+                },
                 "judgment_id": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "rationale": {
                   "type": "string"
                 },
                 "reason": {
                   "type": "string"
                 },
+                "reasoning": {
+                  "type": "string"
+                },
                 "relation": {
+                  "type": "string"
+                },
+                "verdict": {
                   "type": "string"
                 }
               },
               "required": [
-                "judgment_id",
-                "relation"
+                "judgment_id"
               ],
               "type": "object"
             },
@@ -464,9 +549,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "judgments"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -530,13 +613,21 @@
       "input_schema": {
         "properties": {
           "id": {
-            "description": "Observation ID to pin",
-            "type": "number"
+            "description": "Observation ID to pin: a number, that number as text (with or without a leading #), or a sync id",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "observation_id": {
+            "description": "Alias for id, in the same number, text, or sync-id forms",
+            "type": [
+              "number",
+              "string"
+            ]
           }
         },
-        "required": [
-          "id"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -1032,8 +1123,32 @@
       "description": "Save a comprehensive end-of-session summary. Call this when a session is ending or when significant work is complete. This creates a structured summary that future sessions will use to understand what happened.\n\nFORMAT — use this exact structure in the content field:\n\n## Goal\n[One sentence: what were we building/working on in this session]\n\n## Instructions\n[User preferences, constraints, or context discovered during this session. Things a future agent needs to know about HOW the user wants things done. Skip if nothing notable.]\n\n## Discoveries\n- [Technical finding, gotcha, or learning 1]\n- [Technical finding 2]\n- [Important API behavior, config quirk, etc.]\n\n## Accomplished\n- ✅ [Completed task 1 — with key implementation details]\n- ✅ [Completed task 2 — mention files changed]\n- 🔲 [Identified but not yet done — for next session]\n\n## Next Steps\n- [What remains to be done — for the next session]\n\n## Relevant Files\n- path/to/file.ts — [what it does or what changed]\n- path/to/other.go — [role in the architecture]\n\nGUIDELINES:\n- Be CONCISE but don't lose important details (file paths, error messages, decisions)\n- Focus on WHAT and WHY, not HOW (the code itself is in the repo)\n- Include things that would save a future agent time\n- The Discoveries section is the most valuable — capture gotchas and non-obvious learnings\n- Relevant Files should only include files that were significantly changed or are important for context",
       "input_schema": {
         "properties": {
+          "Accomplished": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
+          "Discoveries": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
+          "Goal": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
+          "Instructions": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
+          "Next Steps": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
+          "Relevant Files": {
+            "description": "Session summary section; alternative to content",
+            "type": "string"
+          },
           "content": {
-            "description": "Full session summary using the Goal/Instructions/Discoveries/Accomplished/Next Steps/Relevant Files format",
+            "description": "Full session summary using the Goal/Instructions/Discoveries/Accomplished/Next Steps/Relevant Files format. Alternatively send the six sections as their own keys (Goal, Instructions, Discoveries, Accomplished, Next Steps, Relevant Files) instead of content.",
             "type": "string"
           },
           "project": {
@@ -1053,9 +1168,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "content"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -1131,13 +1244,21 @@
       "input_schema": {
         "properties": {
           "id": {
-            "description": "Observation ID to unpin",
-            "type": "number"
+            "description": "Observation ID to unpin: a number, that number as text (with or without a leading #), or a sync id",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "observation_id": {
+            "description": "Alias for id, in the same number, text, or sync-id forms",
+            "type": [
+              "number",
+              "string"
+            ]
           }
         },
-        "required": [
-          "id"
-        ],
+        "required": [],
         "type": "object"
       },
       "semantics": {
@@ -1175,8 +1296,18 @@
             "type": "string"
           },
           "id": {
-            "description": "Observation ID to update",
-            "type": "number"
+            "description": "Observation ID to update: a number, that number as text (with or without a leading #), or a sync id",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "observation_id": {
+            "description": "Alias for id, in the same number, text, or sync-id forms",
+            "type": [
+              "number",
+              "string"
+            ]
           },
           "replace": {
             "description": "Literal replacement text; requires find",
@@ -1200,7 +1331,6 @@
           }
         },
         "required": [
-          "id",
           "expected_project"
         ],
         "type": "object"

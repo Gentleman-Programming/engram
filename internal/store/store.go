@@ -9536,6 +9536,35 @@ func (s *Store) GetObservationBySyncID(syncID string) (*Observation, error) {
 	return &o, nil
 }
 
+// GetObservationBySyncIDIncludingDeleted resolves a sync id across live and
+// soft-deleted rows. It is reserved for explicit destructive paths such as
+// hard deletion; every ordinary read must use GetObservationBySyncID so
+// soft-deleted rows stay hidden.
+func (s *Store) GetObservationBySyncIDIncludingDeleted(syncID string) (*Observation, error) {
+	var obs *Observation
+	err := s.withReadTx(func(tx *sql.Tx) error {
+		var err error
+		obs, err = s.getObservationBySyncIDTx(tx, syncID, true)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return obs, nil
+}
+
+// CountObservationsBySyncID counts observation rows carrying the given
+// sync_id across every deletion state. Sync ids are not DB-unique (legacy
+// stores can hold duplicates), so destructive sync-id addressing uses this
+// count to reject rows it cannot pick between.
+func (s *Store) CountObservationsBySyncID(syncID string) (int, error) {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM observations WHERE sync_id = ?`, syncID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count observations by sync_id %s: %w", syncID, err)
+	}
+	return count, nil
+}
+
 // HasObservationBySyncIDAnyState reports whether an observation with the given
 // sync_id exists locally in any deletion state, tombstones included. It mirrors
 // the tombstone-inclusive relation FK precondition (getObservationBySyncIDTx

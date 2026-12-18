@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -651,10 +652,8 @@ Examples:
 				mcp.WithDestructiveHintAnnotation(false),
 				mcp.WithIdempotentHintAnnotation(false),
 				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id",
-					mcp.Required(),
-					mcp.Description("Observation ID to update"),
-				),
+				idProperty("id", "Observation ID to update: a number, that number as text (with or without a leading #), or a sync id"),
+				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 				mcp.WithString("expected_project", mcp.Required(), mcp.Description("Required expected owner, checked atomically against the observation; independent of the server's current project")),
 				mcp.WithString("title",
 					mcp.Description("New title"),
@@ -732,21 +731,20 @@ Examples:
 	if shouldRegister("mem_delete", allowlist) {
 		srv.AddTool(
 			mcp.NewTool("mem_delete",
-				mcp.WithDescription("Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion."),
+				mcp.WithDescription("Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion. A hard delete addressed by sync id must also carry expected_id, the exact numeric observation id of the instance to delete."),
 				mcp.WithDeferLoading(true),
 				mcp.WithTitleAnnotation("Delete Memory"),
 				mcp.WithReadOnlyHintAnnotation(false),
 				mcp.WithDestructiveHintAnnotation(true),
 				mcp.WithIdempotentHintAnnotation(false),
 				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id",
-					mcp.Required(),
-					mcp.Description("Observation ID to delete"),
-				),
+				idProperty("id", "Observation ID to delete: a number, that number as text (with or without a leading #), or a sync id"),
+				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 				mcp.WithString("expected_project", mcp.Required(), mcp.Description("Explicit expected owner of the observation")),
 				mcp.WithBoolean("hard_delete",
-					mcp.Description("If true, permanently deletes the observation"),
+					mcp.Description("If true, permanently deletes the observation. When the address is a sync id, expected_id is required and must match the resolved numeric instance"),
 				),
+				idProperty("expected_id", "Instance precondition for a sync-id hard delete: the exact numeric observation ID (number or numeric text) of the instance to permanently delete. Required when hard_delete addresses by sync id; when supplied it must match the resolved row"),
 			),
 			queuedWriteHandler(writeQueue, handleDelete(s)),
 		)
@@ -800,7 +798,8 @@ Examples:
 				mcp.WithDestructiveHintAnnotation(false),
 				mcp.WithIdempotentHintAnnotation(true),
 				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id", mcp.Required(), mcp.Description("Observation ID to pin")),
+				idProperty("id", "Observation ID to pin: a number, that number as text (with or without a leading #), or a sync id"),
+				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 			),
 			handlePin(s, true),
 		)
@@ -815,7 +814,8 @@ Examples:
 				mcp.WithDestructiveHintAnnotation(false),
 				mcp.WithIdempotentHintAnnotation(true),
 				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id", mcp.Required(), mcp.Description("Observation ID to unpin")),
+				idProperty("id", "Observation ID to unpin: a number, that number as text (with or without a leading #), or a sync id"),
+				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 			),
 			handlePin(s, false),
 		)
@@ -912,10 +912,8 @@ Examples:
 				mcp.WithDestructiveHintAnnotation(false),
 				mcp.WithIdempotentHintAnnotation(true),
 				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id",
-					mcp.Required(),
-					mcp.Description("The observation ID to retrieve"),
-				),
+				idProperty("id", "The observation ID to retrieve: a number, that number as text (with or without a leading #), or a sync id"),
+				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 				mcp.WithBoolean("include_history",
 					mcp.Description("When true, render the observation's bounded version history: the 50 most recent prior title/content snapshots, oldest first, with version_count set to the total stored count in the envelope. When older versions are omitted, the envelope also carries history_truncated, history_from_version, and a history_cursor continuation value. Omit for the historical default output."),
 				),
@@ -973,9 +971,14 @@ GUIDELINES:
 - The Discoveries section is the most valuable — capture gotchas and non-obvious learnings
 - Relevant Files should only include files that were significantly changed or are important for context`),
 				mcp.WithString("content",
-					mcp.Required(),
-					mcp.Description("Full session summary using the Goal/Instructions/Discoveries/Accomplished/Next Steps/Relevant Files format"),
+					mcp.Description("Full session summary using the Goal/Instructions/Discoveries/Accomplished/Next Steps/Relevant Files format. Alternatively send the six sections as their own keys (Goal, Instructions, Discoveries, Accomplished, Next Steps, Relevant Files) instead of content."),
 				),
+				mcp.WithString("Goal", mcp.Description("Session summary section; alternative to content")),
+				mcp.WithString("Instructions", mcp.Description("Session summary section; alternative to content")),
+				mcp.WithString("Discoveries", mcp.Description("Session summary section; alternative to content")),
+				mcp.WithString("Accomplished", mcp.Description("Session summary section; alternative to content")),
+				mcp.WithString("Next Steps", mcp.Description("Session summary section; alternative to content")),
+				mcp.WithString("Relevant Files", mcp.Description("Session summary section; alternative to content")),
 				mcp.WithString("session_id",
 					mcp.Description(sessionIDPropertyDescription),
 				),
@@ -1059,8 +1062,10 @@ The tool looks for sections like "## Key Learnings:" or "## Aprendizajes Clave:"
 
 Duplicates are automatically detected and skipped — safe to call multiple times with the same content.`),
 				mcp.WithString("content",
-					mcp.Required(),
-					mcp.Description("The text output containing a '## Key Learnings:' section with numbered or bulleted items"),
+					mcp.Description("The text output containing a '## Key Learnings:' section with numbered or bulleted items. The key input is accepted as an alias."),
+				),
+				mcp.WithString("input",
+					mcp.Description("Alias for content: text output containing a '## Key Learnings:' section"),
 				),
 				mcp.WithString("session_id",
 					mcp.Description(sessionIDPropertyDescription),
@@ -1164,8 +1169,8 @@ WHEN TO CALL: After mem_save returns judgment_required=true, iterate candidates[
 
 PARAMS:
   judgment_id (required) — from candidates[].judgment_id in the mem_save response
-  relation    (required) — one of: related, compatible, scoped, conflicts_with, supersedes, not_conflict
-  reason      (optional) — free-text explanation of the verdict
+  relation    (required) — one of: related, compatible, scoped, conflicts_with, supersedes, not_conflict; the keys verdict and judgment are accepted aliases
+  reason      (optional) — free-text explanation of the verdict; rationale, reasoning and note are accepted aliases
   evidence    (optional) — JSON or text supporting the verdict
   confidence  (optional) — float 0..1; default 1.0
 
@@ -1188,12 +1193,16 @@ Re-judging an already-judged ID overwrites the verdict (deliberate revision).`),
 					mcp.Description("The judgment_id from candidates[] in the mem_save response (format: rel-<hex>)"),
 				),
 				mcp.WithString("relation",
-					mcp.Required(),
-					mcp.Description("Verdict: related | compatible | scoped | conflicts_with | supersedes | not_conflict"),
+					mcp.Description("Verdict: related | compatible | scoped | conflicts_with | supersedes | not_conflict. Required unless verdict or judgment carries it."),
 				),
+				mcp.WithString("verdict", mcp.Description("Alias for relation (the verdict)")),
+				mcp.WithString("judgment", mcp.Description("Alias for relation (the verdict)")),
 				mcp.WithString("reason",
 					mcp.Description("Free-text explanation of the verdict"),
 				),
+				mcp.WithString("rationale", mcp.Description("Alias for reason")),
+				mcp.WithString("reasoning", mcp.Description("Alias for reason")),
+				mcp.WithString("note", mcp.Description("Alias for reason")),
 				mcp.WithString("evidence",
 					mcp.Description("Supporting evidence (JSON or free text)"),
 				),
@@ -1209,18 +1218,23 @@ Re-judging an already-judged ID overwrites the verdict (deliberate revision).`),
 	}
 
 	if shouldRegister("mem_judge_many", allowlist) {
+		judgmentItems := map[string]any{"type": "object", "properties": map[string]any{
+			"judgment_id": map[string]any{"type": "string"}, "relation": map[string]any{"type": "string"},
+			"verdict": map[string]any{"type": "string"}, "judgment": map[string]any{"type": "string"},
+			"reason": map[string]any{"type": "string"}, "rationale": map[string]any{"type": "string"},
+			"reasoning": map[string]any{"type": "string"}, "note": map[string]any{"type": "string"},
+			"evidence": map[string]any{"type": "string"}, "confidence": map[string]any{"type": "number"},
+		}, "required": []string{"judgment_id"}}
 		srv.AddTool(mcp.NewTool("mem_judge_many",
 			mcp.WithTitleAnnotation("Judge Memory Relations in Batch"),
-			mcp.WithDescription("Record 1..32 caller-authored judgments in submitted order. Each item requires judgment_id and relation; optional reason/evidence strings and confidence 0..1. Returns ordered outcomes with index, judgment_id, status and relation or error. Item errors do not stop later items. Retries converge verdicts but refresh existing sync mutations; not exactly-once."),
+			mcp.WithDescription("Record 1..32 caller-authored judgments in submitted order. Send the list as judgments or candidates. Each item requires judgment_id and a verdict (relation, verdict, or judgment); optional reason/evidence strings (rationale, reasoning, note alias reason) and confidence 0..1. Returns ordered outcomes with index, judgment_id, status and relation or error. Item errors do not stop later items. Retries converge verdicts but refresh existing sync mutations; not exactly-once."),
 			mcp.WithDeferLoading(true),
 			mcp.WithReadOnlyHintAnnotation(false),
 			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithIdempotentHintAnnotation(false),
 			mcp.WithOpenWorldHintAnnotation(false),
-			mcp.WithArray("judgments", mcp.Required(), mcp.Items(map[string]any{"type": "object", "properties": map[string]any{
-				"judgment_id": map[string]any{"type": "string"}, "relation": map[string]any{"type": "string"},
-				"reason": map[string]any{"type": "string"}, "evidence": map[string]any{"type": "string"}, "confidence": map[string]any{"type": "number"},
-			}, "required": []string{"judgment_id", "relation"}})),
+			mcp.WithArray("judgments", mcp.Items(judgmentItems)),
+			mcp.WithArray("candidates", mcp.Description("Alias for judgments: the list of judgment items"), mcp.Items(judgmentItems)),
 			mcp.WithString("session_id", mcp.Description("Optional shared session provenance, as in mem_judge")),
 		), queuedWriteHandler(writeQueue, handleJudgeMany(s, activity)))
 	}
@@ -1557,11 +1571,11 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 
 func handlePin(s *store.Store, pinned bool) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id, err := int64Arg(req, "id", 0)
+		id, present, err := observationIDArg(s, req.GetArguments())
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if id == 0 {
+		if !present || id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
@@ -1871,11 +1885,11 @@ func handleUpdate(s *store.Store, _ MCPConfig) server.ToolHandlerFunc {
 		if _, err := store.ValidateExpectedProject(expected); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		id, err := int64Arg(req, "id", 0)
+		id, present, err := observationIDArg(s, req.GetArguments())
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if id == 0 {
+		if !present || id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
@@ -2046,15 +2060,37 @@ func handleDelete(s *store.Store) server.ToolHandlerFunc {
 		if _, err := store.ValidateExpectedProject(expected); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		id, err := int64Arg(req, "id", 0)
+		hardDelete := boolArg(req, "hard_delete", false)
+		id, present, err := observationIDArgIncludingDeleted(s, req.GetArguments(), hardDelete)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if id == 0 {
+		if !present || id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
-		hardDelete := boolArg(req, "hard_delete", false)
+		if hardDelete {
+			// A sync id names the logical observation across instances: a
+			// row hard-deleted and later restored under the same sync id
+			// carries a fresh numeric id. A sync-addressed hard delete
+			// must therefore carry expected_id, the exact numeric
+			// instance it was issued against (the expected_project
+			// precondition idiom, for the instance instead of the owner);
+			// without it, a delayed or retried request could delete a
+			// restored instance that did not exist when it was issued.
+			if raw, ok := req.GetArguments()["expected_id"]; ok && raw != nil {
+				expectedID, err := expectedIDArg(raw)
+				if err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+				if expectedID != id {
+					return mcp.NewToolResultError(fmt.Sprintf("conflicting expected_id arguments: expected_id %d does not match the observation instance %d resolved for this sync id; nothing deleted", expectedID, id)), nil
+				}
+			} else if observationAddressedBySyncID(req.GetArguments()) {
+				return mcp.NewToolResultError("hard_delete by sync id requires expected_id: send the exact numeric observation id as the instance precondition"), nil
+			}
+		}
+
 		if err := s.DeleteObservationForProject(id, expected, hardDelete); err != nil {
 			return mcp.NewToolResultError("Failed to delete memory: " + err.Error()), nil
 		}
@@ -2470,11 +2506,11 @@ func handleTimeline(s *store.Store, cfg MCPConfig, activities ...*SessionActivit
 func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionActivity) server.ToolHandlerFunc {
 	activity := recoveryActivity(activities)
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		id, err := int64Arg(req, "id", 0)
+		id, present, err := observationIDArg(s, req.GetArguments())
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if id == 0 {
+		if !present || id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
 		}
 
@@ -2578,7 +2614,10 @@ func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionA
 // the precedence of mem_save.
 func handleSessionSummary(s *store.Store, cfg MCPConfig, activity *SessionActivity) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		content, _ := req.GetArguments()["content"].(string)
+		content, contentErr := sessionSummaryContent(req.GetArguments())
+		if contentErr != nil {
+			return mcp.NewToolResultError(contentErr.Error()), nil
+		}
 		sessionID, _ := req.GetArguments()["session_id"].(string)
 		projectChoice, _ := req.GetArguments()["project"].(string)
 
@@ -2736,7 +2775,10 @@ func handleSessionEnd(s *store.Store, cfg MCPConfig, activity *SessionActivity) 
 
 func handleCapturePassive(s *store.Store, cfg MCPConfig, activity *SessionActivity) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		content, _ := req.GetArguments()["content"].(string)
+		content, contentErr := capturePassiveContent(req.GetArguments())
+		if contentErr != nil {
+			return mcp.NewToolResultError(contentErr.Error()), nil
+		}
 		sessionID, _ := req.GetArguments()["session_id"].(string)
 		source, _ := req.GetArguments()["source"].(string)
 		// project field intentionally not read — auto-detect only (REQ-308)
@@ -2800,7 +2842,11 @@ func handleCapturePassive(s *store.Store, cfg MCPConfig, activity *SessionActivi
 func handleJudgeMany(s *store.Store, activity *SessionActivity) server.ToolHandlerFunc {
 	judge := handleJudge(s, activity)
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		items, session, batchErr := agentops.JudgmentBatch(req.GetArguments())
+		batchArgs, batchErr := judgmentBatchArgs(req.GetArguments())
+		if batchErr != nil {
+			return mcp.NewToolResultError(batchErr.Error()), nil
+		}
+		items, session, batchErr := agentops.JudgmentBatch(batchArgs)
 		if batchErr != nil {
 			return mcp.NewToolResultError(batchErr.Error()), nil
 		}
@@ -2809,6 +2855,15 @@ func handleJudgeMany(s *store.Store, activity *SessionActivity) server.ToolHandl
 			out := map[string]any{"index": index, "judgment_id": nil, "status": "error"}
 			args, valid := raw.(map[string]any)
 			message := agentops.JudgmentItemError(raw)
+			if valid && message == "" {
+				normalized, normErr := normalizeJudgeArgs(args)
+				if normErr != nil {
+					message = normErr.Error()
+				} else {
+					args = normalized
+					message = agentops.JudgmentItemError(args)
+				}
+			}
 			if valid {
 				if id, ok := args["judgment_id"].(string); ok {
 					out["judgment_id"] = id
@@ -2858,7 +2913,11 @@ func handleJudgeMany(s *store.Store, activity *SessionActivity) server.ToolHandl
 
 func handleJudge(s *store.Store, activity *SessionActivity) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		params, err := agentops.JudgeParams(req.GetArguments())
+		normalized, normErr := normalizeJudgeArgs(req.GetArguments())
+		if normErr != nil {
+			return mcp.NewToolResultError(normErr.Error()), nil
+		}
+		params, err := agentops.JudgeParams(normalized)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -4077,6 +4136,284 @@ func int64Arg(req mcp.CallToolRequest, key string, defaultVal int64) (int64, err
 		return 0, fmt.Errorf("%s must be an integer", key)
 	}
 	return int64(f), nil
+}
+
+// idProperty publishes an observation-id argument accepted as a number or a
+// string (numeric text, with or without a leading #, or a sync id). The
+// property is optional in the schema because the observation_id alias may
+// carry the value instead; handlers require exactly one resolved spelling.
+func idProperty(name, description string) mcp.ToolOption {
+	return mcp.WithAny(name,
+		mcp.Description(description),
+		func(schema map[string]any) { schema["type"] = []string{"number", "string"} },
+	)
+}
+
+// resolveObservationIDValue reads one id spelling: a JSON number (whole,
+// in int64 range, exactly as int64Arg requires), numeric text with or
+// without a leading #, or a sync id resolved through the store. Live-only
+// unless includeDeleted is set for an explicit destructive path.
+func resolveObservationIDValue(s *store.Store, key string, raw any, includeDeleted bool) (int64, error) {
+	switch v := raw.(type) {
+	case float64:
+		if math.Trunc(v) != v || v >= 0x1p63 || v < -0x1p63 {
+			return 0, fmt.Errorf("%s must be an integer", key)
+		}
+		return int64(v), nil
+	case string:
+		text := strings.TrimSpace(v)
+		if numeric, err := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64); err == nil {
+			return numeric, nil
+		}
+		if s != nil && text != "" {
+			var obs *store.Observation
+			var err error
+			if includeDeleted {
+				obs, err = s.GetObservationBySyncIDIncludingDeleted(text)
+			} else {
+				obs, err = s.GetObservationBySyncID(text)
+			}
+			if err == nil {
+				if includeDeleted {
+					// A sync id shared by several rows does not name one
+					// destructive target: reads pick the newest live row
+					// while this lookup picks the newest row overall, so
+					// the two can select different observations. Require
+					// the numeric row id when the sync id is not unique.
+					count, countErr := s.CountObservationsBySyncID(text)
+					if countErr != nil {
+						return 0, fmt.Errorf("%s %q could not be resolved unambiguously: %v", key, v, countErr)
+					}
+					if count > 1 {
+						return 0, fmt.Errorf("%s %q is ambiguous: %d observations share this sync id; use the numeric id", key, v, count)
+					}
+				}
+				return obs.ID, nil
+			}
+		}
+		return 0, fmt.Errorf("%s %q does not name an observation", key, v)
+	default:
+		return 0, fmt.Errorf("%s must be an integer", key)
+	}
+}
+
+// observationAddressedBySyncID reports whether any id spelling carries a
+// sync id rather than a numeric row id. Numeric text (with or without a
+// leading #) is a numeric address, exactly as resolveObservationIDValue
+// parses it.
+func observationAddressedBySyncID(args map[string]any) bool {
+	for _, key := range []string{"id", "observation_id"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		text, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		if _, err := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// expectedIDArg parses the expected_id instance precondition: a whole
+// JSON number or numeric text (with or without a leading #), exactly as
+// the numeric id forms resolve. Sync ids are never accepted here: the
+// precondition must name the numeric instance itself.
+func expectedIDArg(raw any) (int64, error) {
+	switch v := raw.(type) {
+	case float64:
+		if math.Trunc(v) != v || v >= 0x1p63 || v < -0x1p63 {
+			return 0, fmt.Errorf("expected_id must be an integer")
+		}
+		return int64(v), nil
+	case string:
+		if numeric, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(v), "#"), 10, 64); err == nil {
+			return numeric, nil
+		}
+		return 0, fmt.Errorf("expected_id must be an integer")
+	default:
+		return 0, fmt.Errorf("expected_id must be an integer")
+	}
+}
+
+// observationIDArg resolves the id and observation_id spellings of an
+// observation address. When both are present they must resolve to the same
+// observation; conflicting spellings are an error, never a guess (#2524).
+func observationIDArg(s *store.Store, args map[string]any) (int64, bool, error) {
+	return observationIDArgIncludingDeleted(s, args, false)
+}
+
+// observationIDArgIncludingDeleted resolves an observation address with
+// soft-deleted rows included only when includeDeleted is set for an explicit
+// destructive path (hard deletion); other tools stay live-only.
+func observationIDArgIncludingDeleted(s *store.Store, args map[string]any, includeDeleted bool) (int64, bool, error) {
+	var resolved int64
+	present := false
+	for _, key := range []string{"id", "observation_id"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		value, err := resolveObservationIDValue(s, key, raw, includeDeleted)
+		if err != nil {
+			return 0, false, err
+		}
+		if present && value != resolved {
+			return 0, false, fmt.Errorf("conflicting id arguments: id and observation_id name different observations; send only one")
+		}
+		resolved, present = value, true
+	}
+	return resolved, present, nil
+}
+
+// normalizeJudgeArgs folds the verdict spellings (relation, verdict,
+// judgment) and reason spellings (reason, rationale, reasoning, note) into
+// the canonical keys JudgeParams reads. Two spellings carrying different
+// values are an error, never a guess (#2524).
+func normalizeJudgeArgs(args map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(args))
+	for key, value := range args {
+		out[key] = value
+	}
+	fold := func(canonical string, aliases ...string) error {
+		keys := append([]string{canonical}, aliases...)
+		var value string
+		seen := false
+		for _, key := range keys {
+			raw, ok := out[key]
+			if !ok || raw == nil {
+				continue
+			}
+			text, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", canonical)
+			}
+			if seen && text != value {
+				return fmt.Errorf("conflicting %s arguments: %s and its aliases name different values; send only one", canonical, canonical)
+			}
+			value, seen = text, true
+		}
+		if seen {
+			out[canonical] = value
+		}
+		for _, alias := range aliases {
+			delete(out, alias)
+		}
+		return nil
+	}
+	if err := fold("relation", "verdict", "judgment"); err != nil {
+		return nil, err
+	}
+	if err := fold("reason", "rationale", "reasoning", "note"); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// judgmentBatchArgs resolves the judgments/candidates list spellings (and a
+// single judgment sent at the top level) into the canonical judgments key
+// JudgmentBatch reads. Conflicting list spellings are an error (#2524).
+func judgmentBatchArgs(args map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(args))
+	for key, value := range args {
+		out[key] = value
+	}
+	judgments, hasJudgments := args["judgments"]
+	candidates, hasCandidates := args["candidates"]
+	if hasJudgments && hasCandidates && judgments != nil && candidates != nil && !reflect.DeepEqual(judgments, candidates) {
+		return nil, fmt.Errorf("conflicting judgments and candidates arguments: send the list under one key")
+	}
+	// A list envelope plus a single top-level judgment are competing forms:
+	// the list would win and the top-level judgment would be silently
+	// dropped without an outcome. Reject the combination by presence,
+	// before any item is processed (#2524).
+	singleKeys := []string{"judgment_id", "relation", "verdict", "judgment"}
+	listPresent := (hasJudgments && judgments != nil) || (hasCandidates && candidates != nil)
+	if listPresent {
+		for _, key := range singleKeys {
+			if _, present := args[key]; present {
+				return nil, fmt.Errorf("conflicting mem_judge_many arguments: send the judgments list or a single top-level judgment, not both")
+			}
+		}
+	}
+	if hasCandidates && candidates != nil && (!hasJudgments || judgments == nil) {
+		out["judgments"] = candidates
+	}
+	delete(out, "candidates")
+	if _, ok := out["judgments"]; !ok {
+		for _, key := range singleKeys {
+			if _, present := args[key]; present {
+				item := make(map[string]any, len(args))
+				for key, value := range args {
+					if key != "session_id" {
+						item[key] = value
+					}
+				}
+				out["judgments"] = []any{item}
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+var sessionSummarySectionKeys = []string{"Goal", "Instructions", "Discoveries", "Accomplished", "Next Steps", "Relevant Files"}
+
+// sessionSummaryContent reads mem_session_summary content either from the
+// canonical content key or assembled from the six section keys. Sending
+// both is a conflict, never a guess (#2524): presence of the content key
+// conflicts even when its text is blank (same presence idiom as
+// capturePassiveContent).
+func sessionSummaryContent(args map[string]any) (string, error) {
+	content, _ := args["content"].(string)
+	_, hasContent := args["content"]
+	var sections []string
+	for _, key := range sessionSummarySectionKeys {
+		if value, ok := args[key].(string); ok {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				sections = append(sections, "## "+key+"\n"+trimmed)
+			}
+		}
+	}
+	if len(sections) > 0 {
+		if hasContent {
+			return "", fmt.Errorf("conflicting mem_session_summary arguments: send content or the six section keys (Goal, Instructions, Discoveries, Accomplished, Next Steps, Relevant Files), not both")
+		}
+		return strings.Join(sections, "\n\n"), nil
+	}
+	return content, nil
+}
+
+// capturePassiveContent reads mem_capture_passive content from content or
+// its input alias. Sending both is a conflict, never a guess (#2524):
+// presence of the content key conflicts whenever input is populated,
+// even when the content text is blank or identical (same presence idiom
+// as sessionSummaryContent).
+func capturePassiveContent(args map[string]any) (string, error) {
+	content, hasContent := args["content"]
+	input, hasInput := args["input"]
+	contentText, contentIsString := content.(string)
+	inputText, inputIsString := input.(string)
+	if hasContent && hasInput && inputIsString && strings.TrimSpace(inputText) != "" {
+		return "", fmt.Errorf("conflicting content and input arguments: send the text under one key")
+	}
+	if hasContent && hasInput && contentIsString && inputIsString && contentText != inputText {
+		return "", fmt.Errorf("conflicting content and input arguments: send the text under one key")
+	}
+	if contentIsString && contentText != "" {
+		return contentText, nil
+	}
+	if inputIsString {
+		return inputText, nil
+	}
+	return contentText, nil
 }
 
 func boolArg(req mcp.CallToolRequest, key string, defaultVal bool) bool {
