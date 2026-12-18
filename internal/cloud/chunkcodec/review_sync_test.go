@@ -44,3 +44,46 @@ func TestCanonicalizePreservesReviewAfterPresence(t *testing.T) {
 		})
 	}
 }
+
+// Org must survive canonicalization so mutation signatures distinguish
+// org="team" from org=null/absent: the importer keeps the existing org when
+// the newer payload's org is nil, so dropping the field makes a null
+// supersession signature-equal to the older org row (thread 4951731160).
+func TestCanonicalizePreservesObservationOrg(t *testing.T) {
+	canonicalPayload := func(t *testing.T, field string) string {
+		t.Helper()
+		payload := `{"sync_id":"obs-org","session_id":"session","type":"decision","title":"decision","content":"content","scope":"project"` + field + `}`
+		raw, err := json.Marshal(map[string]any{"mutations": []store.SyncMutation{{Entity: store.SyncEntityObservation, EntityKey: "obs-org", Op: store.SyncOpUpsert, Payload: payload}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := CanonicalizeForProject(raw, "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chunk struct {
+			Mutations []store.SyncMutation `json:"mutations"`
+		}
+		if err := json.Unmarshal(canonical, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		return chunk.Mutations[0].Payload
+	}
+	team := canonicalPayload(t, `,"org":"team"`)
+	var teamFields map[string]any
+	if err := json.Unmarshal([]byte(team), &teamFields); err != nil {
+		t.Fatal(err)
+	}
+	if teamFields["org"] != "team" {
+		t.Fatalf("canonical payload dropped org: %s", team)
+	}
+	// Null and absent both decode to a nil *string in the importer (update
+	// preserves the existing org), so canonical forms may coincide — but
+	// neither may coincide with the dated "team" form.
+	if nullForm := canonicalPayload(t, `,"org":null`); nullForm == team {
+		t.Fatalf("org=null canonicalized identically to org=team: %s", nullForm)
+	}
+	if absentForm := canonicalPayload(t, ``); absentForm == team {
+		t.Fatalf("absent org canonicalized identically to org=team: %s", absentForm)
+	}
+}

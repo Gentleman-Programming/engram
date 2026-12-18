@@ -243,6 +243,7 @@ type mutationObservationPayload struct {
 	ToolName           *string         `json:"tool_name,omitempty"`
 	Project            *string         `json:"project,omitempty"`
 	Scope              string          `json:"scope"`
+	Org                *string         `json:"org,omitempty"`
 	TopicKey           *string         `json:"topic_key,omitempty"`
 	RevisionCount      int             `json:"revision_count,omitempty"`
 	DuplicateCount     int             `json:"duplicate_count,omitempty"`
