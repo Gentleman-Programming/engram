@@ -133,6 +133,22 @@ func TestPiInputProjectionAccountsForMCPOnlyForms(t *testing.T) {
 		}
 	})
 
+	t.Run("mem_judge_many-candidates-description-ignored", func(t *testing.T) {
+		// description annotations are excluded from the shape comparison,
+		// so a description-only drift on the deleted alias still projects.
+		s := piSource(t, "mem_judge_many")
+		propsOf := s["properties"].(map[string]any)
+		propsOf["candidates"].(map[string]any)["description"] = "alias annotation"
+		p, err := piInputProjection("mem_judge_many", s)
+		if err != nil {
+			t.Fatalf("projection for mem_judge_many: %v", err)
+		}
+		absent(t, props(t, p), "candidates")
+		if !requiredHas(p, "judgments") {
+			t.Errorf("required = %#v; want judgments required", p["required"])
+		}
+	})
+
 	t.Run("mem_session_summary", func(t *testing.T) {
 		p := projected(t, "mem_session_summary")
 		pr := props(t, p)
@@ -155,6 +171,17 @@ func TestPiInputProjectionAccountsForMCPOnlyForms(t *testing.T) {
 }
 
 func TestPiInputSourceDrift(t *testing.T) {
+	propsOf := func(s map[string]any) map[string]any {
+		return s["properties"].(map[string]any)
+	}
+	fieldOf := func(s map[string]any, key string) map[string]any {
+		return propsOf(s)[key].(map[string]any)
+	}
+	require := func(s map[string]any, keys ...string) {
+		for _, k := range keys {
+			s["required"] = append(s["required"].([]any), k)
+		}
+	}
 	for _, tc := range []struct {
 		name, tool string
 		mutate     func(map[string]any)
@@ -175,6 +202,29 @@ func TestPiInputSourceDrift(t *testing.T) {
 		{"missing-properties", "mem_save", func(s map[string]any) { delete(s, "properties") }},
 		{"omitted-field-drift", "mem_save", func(s map[string]any) {
 			s["properties"].(map[string]any)["session_id"].(map[string]any)["minLength"] = json.Number("2")
+		}},
+		// Rejection branches added with the MCP-only projection forms
+		// (#2524): removing any of these guards must fail here.
+		{"canonical-id-required", "mem_get_observation", func(s map[string]any) { require(s, "id") }},
+		{"canonical-observation-id-required", "mem_get_observation", func(s map[string]any) { require(s, "observation_id") }},
+		{"canonical-relation-required", "mem_judge", func(s map[string]any) { require(s, "relation") }},
+		{"canonical-content-required", "mem_capture_passive", func(s map[string]any) { require(s, "content") }},
+		{"alias-observation-id-constrained", "mem_get_observation", func(s map[string]any) {
+			fieldOf(s, "observation_id")["minLength"] = json.Number("1")
+		}},
+		{"alias-verdict-constrained", "mem_judge", func(s map[string]any) {
+			fieldOf(s, "verdict")["minLength"] = json.Number("1")
+		}},
+		{"alias-input-constrained", "mem_capture_passive", func(s map[string]any) {
+			fieldOf(s, "input")["minLength"] = json.Number("1")
+		}},
+		{"candidates-items-mismatch", "mem_judge_many", func(s map[string]any) {
+			items := fieldOf(s, "candidates")["items"].(map[string]any)
+			items["properties"].(map[string]any)["confidence"].(map[string]any)["type"] = "string"
+		}},
+		{"candidates-required", "mem_judge_many", func(s map[string]any) { require(s, "candidates") }},
+		{"candidates-max-items", "mem_judge_many", func(s map[string]any) {
+			fieldOf(s, "candidates")["maxItems"] = json.Number("1")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

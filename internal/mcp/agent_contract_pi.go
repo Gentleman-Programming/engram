@@ -255,6 +255,12 @@ func piInputProjection(name string, source map[string]any) (map[string]any, erro
 		if !reflect.DeepEqual(candidates["items"], f["items"]) {
 			bad = true
 		}
+		// candidates is deleted below, so an array-level constraint on it
+		// (maxItems, minItems, ...) would vanish undetected: only type and
+		// items may remain, with description excluded by the shape.
+		if len(piInputShape(candidates, true).(map[string]any)) != 2 {
+			bad = true
+		}
 		for _, r := range required {
 			if r == "candidates" {
 				bad = true
