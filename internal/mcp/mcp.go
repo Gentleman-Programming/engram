@@ -4272,9 +4272,12 @@ var sessionSummarySectionKeys = []string{"Goal", "Instructions", "Discoveries", 
 
 // sessionSummaryContent reads mem_session_summary content either from the
 // canonical content key or assembled from the six section keys. Sending
-// both is a conflict, never a guess (#2524).
+// both is a conflict, never a guess (#2524): presence of the content key
+// conflicts even when its text is blank (same presence idiom as
+// capturePassiveContent).
 func sessionSummaryContent(args map[string]any) (string, error) {
 	content, _ := args["content"].(string)
+	_, hasContent := args["content"]
 	var sections []string
 	for _, key := range sessionSummarySectionKeys {
 		if value, ok := args[key].(string); ok {
@@ -4284,7 +4287,7 @@ func sessionSummaryContent(args map[string]any) (string, error) {
 		}
 	}
 	if len(sections) > 0 {
-		if strings.TrimSpace(content) != "" {
+		if hasContent {
 			return "", fmt.Errorf("conflicting mem_session_summary arguments: send content or the six section keys (Goal, Instructions, Discoveries, Accomplished, Next Steps, Relevant Files), not both")
 		}
 		return strings.Join(sections, "\n\n"), nil
@@ -4293,12 +4296,18 @@ func sessionSummaryContent(args map[string]any) (string, error) {
 }
 
 // capturePassiveContent reads mem_capture_passive content from content or
-// its input alias. Both keys carrying different text is a conflict (#2524).
+// its input alias. Sending both is a conflict, never a guess (#2524):
+// presence of the content key conflicts whenever input is populated,
+// even when the content text is blank or identical (same presence idiom
+// as sessionSummaryContent).
 func capturePassiveContent(args map[string]any) (string, error) {
 	content, hasContent := args["content"]
 	input, hasInput := args["input"]
 	contentText, contentIsString := content.(string)
 	inputText, inputIsString := input.(string)
+	if hasContent && hasInput && inputIsString && strings.TrimSpace(inputText) != "" {
+		return "", fmt.Errorf("conflicting content and input arguments: send the text under one key")
+	}
 	if hasContent && hasInput && contentIsString && inputIsString && contentText != inputText {
 		return "", fmt.Errorf("conflicting content and input arguments: send the text under one key")
 	}

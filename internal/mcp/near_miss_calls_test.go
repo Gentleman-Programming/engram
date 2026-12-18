@@ -445,6 +445,29 @@ func TestNearMissSessionSummarySections(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+	}{
+		{"blank content plus populated section conflicts", map[string]any{"project": "engram", "content": "", "Goal": "ship the fix"}},
+		{"whitespace content plus populated section conflicts", map[string]any{"project": "engram", "content": " \t ", "Discoveries": "- found"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestStore(t)
+			res := nearMissCall(t, handleSessionSummary(s, MCPConfig{}, activity), tc.args)
+			if !res.IsError || !strings.Contains(textOf(res), "conflicting mem_session_summary arguments") {
+				t.Fatalf("supplied blank content plus sections must conflict, got error=%v %q", res.IsError, textOf(res))
+			}
+			var saved int
+			if err := s.DB().QueryRow(`SELECT COUNT(*) FROM observations WHERE type = 'session_summary'`).Scan(&saved); err != nil {
+				t.Fatalf("count session summaries: %v", err)
+			}
+			if saved != 0 {
+				t.Fatalf("conflicting summary must not persist, got %d session_summary rows", saved)
+			}
+		})
+	}
+
 	t.Run("neither content nor sections still errors", func(t *testing.T) {
 		s := newMCPTestStore(t)
 		res := nearMissCall(t, handleSessionSummary(s, MCPConfig{}, activity), map[string]any{
@@ -548,6 +571,31 @@ func TestNearMissCapturePassiveInput(t *testing.T) {
 			t.Fatalf("conflicting content/input must error, got %q", textOf(res))
 		}
 	})
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"blank content plus populated input conflicts", map[string]any{"project": "engram", "content": "", "input": learnings}},
+		{"whitespace content plus populated input conflicts", map[string]any{"project": "engram", "content": " \t ", "input": learnings}},
+		{"identical populated content and input conflicts", map[string]any{"project": "engram", "content": learnings, "input": learnings}},
+		{"non-string content plus populated input conflicts", map[string]any{"project": "engram", "content": 7, "input": learnings}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestStore(t)
+			res := nearMissCall(t, handleCapturePassive(s, MCPConfig{}, activity), tc.args)
+			if !res.IsError || !strings.Contains(textOf(res), "conflicting content and input") {
+				t.Fatalf("supplied content plus populated input must conflict, got error=%v %q", res.IsError, textOf(res))
+			}
+			var saved int
+			if err := s.DB().QueryRow(`SELECT COUNT(*) FROM observations`).Scan(&saved); err != nil {
+				t.Fatalf("count observations: %v", err)
+			}
+			if saved != 0 {
+				t.Fatalf("conflicting capture must not persist, got %d observation rows", saved)
+			}
+		})
+	}
 }
 
 func TestNearMissPublishedSchemasAcceptAliases(t *testing.T) {
