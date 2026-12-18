@@ -41,6 +41,119 @@ func piDecode(t *testing.T, raw []byte) map[string]any {
 	return s
 }
 
+// The MCP-only widened forms (#2524) must be accounted for by the Pi
+// projection: Pi keeps its canonical required numeric/string inputs
+// (plugin/pi/index.ts MEMORY_TOOL_SCHEMAS) and declares none of the MCP
+// alias spellings. Verified against the live MCP source schemas.
+func TestPiInputProjectionAccountsForMCPOnlyForms(t *testing.T) {
+	projected := func(t *testing.T, name string) map[string]any {
+		t.Helper()
+		s := piSource(t, name)
+		p, err := piInputProjection(name, s)
+		if err != nil {
+			t.Fatalf("projection for %s: %v", name, err)
+		}
+		return p
+	}
+	props := func(t *testing.T, s map[string]any) map[string]any {
+		t.Helper()
+		p, ok := s["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("properties missing or not an object: %#v", s["properties"])
+		}
+		return p
+	}
+	requiredHas := func(s map[string]any, key string) bool {
+		for _, r := range s["required"].([]any) {
+			if r == key {
+				return true
+			}
+		}
+		return false
+	}
+	absent := func(t *testing.T, p map[string]any, keys ...string) {
+		t.Helper()
+		for _, k := range keys {
+			if _, ok := p[k]; ok {
+				t.Errorf("property %q must not survive the Pi projection", k)
+			}
+		}
+	}
+
+	for _, name := range []string{"mem_get_observation", "mem_update", "mem_pin", "mem_unpin"} {
+		t.Run(name+"-id", func(t *testing.T) {
+			p := projected(t, name)
+			pr := props(t, p)
+			absent(t, pr, "observation_id")
+			id, ok := pr["id"].(map[string]any)
+			if !ok || id["type"] != "number" {
+				t.Errorf("id = %#v; want required numeric id", pr["id"])
+			}
+			if !requiredHas(p, "id") {
+				t.Errorf("required = %#v; want id required as in Pi canonical input", p["required"])
+			}
+		})
+	}
+
+	t.Run("mem_get_observation-project", func(t *testing.T) {
+		absent(t, props(t, projected(t, "mem_get_observation")), "project")
+	})
+
+	t.Run("mem_judge", func(t *testing.T) {
+		p := projected(t, "mem_judge")
+		pr := props(t, p)
+		absent(t, pr, "verdict", "judgment", "rationale", "reasoning", "note")
+		if !requiredHas(p, "relation") || !requiredHas(p, "judgment_id") {
+			t.Errorf("required = %#v; want relation and judgment_id", p["required"])
+		}
+	})
+
+	t.Run("mem_judge_many", func(t *testing.T) {
+		p := projected(t, "mem_judge_many")
+		pr := props(t, p)
+		absent(t, pr, "candidates")
+		if !requiredHas(p, "judgments") {
+			t.Errorf("required = %#v; want judgments required as in Pi canonical input", p["required"])
+		}
+		judgments := pr["judgments"].(map[string]any)
+		if judgments["minItems"] == nil || judgments["maxItems"] == nil {
+			t.Errorf("judgments bounds lost: %#v", judgments)
+		}
+		items := judgments["items"].(map[string]any)
+		absent(t, items["properties"].(map[string]any), "verdict", "judgment", "rationale", "reasoning", "note")
+		itemReq := items["required"].([]any)
+		hasRelation := false
+		for _, r := range itemReq {
+			if r == "relation" {
+				hasRelation = true
+			}
+		}
+		if !hasRelation {
+			t.Errorf("item required = %#v; want relation required as in Pi canonical input", itemReq)
+		}
+	})
+
+	t.Run("mem_session_summary", func(t *testing.T) {
+		p := projected(t, "mem_session_summary")
+		pr := props(t, p)
+		absent(t, pr, "Goal", "Instructions", "Discoveries", "Accomplished", "Next Steps", "Relevant Files", "session_id", "project_choice_reason", "recovery_token")
+		if _, ok := pr["cwd"]; !ok {
+			t.Error("cwd projection lost")
+		}
+		if !requiredHas(p, "content") {
+			t.Errorf("required = %#v; want content required as in Pi canonical input", p["required"])
+		}
+	})
+
+	t.Run("mem_capture_passive", func(t *testing.T) {
+		p := projected(t, "mem_capture_passive")
+		absent(t, props(t, p), "input", "session_id")
+		if !requiredHas(p, "content") {
+			t.Errorf("required = %#v; want content required as in Pi canonical input", p["required"])
+		}
+	})
+}
+
 func TestPiInputSourceDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool string

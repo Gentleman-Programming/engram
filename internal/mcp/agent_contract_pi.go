@@ -143,6 +143,42 @@ func piInputProjection(name string, source map[string]any) (map[string]any, erro
 			delete(p, key)
 		}
 	}
+	// requireCanonical makes key required in the Pi projection. The MCP
+	// source must not already require it: the widened MCP forms (#2524) make
+	// the canonical spelling optional because an alias may carry the value,
+	// so a source that already requires it is drift, not a match.
+	requireCanonical := func(key string) {
+		for _, r := range required {
+			if r == key {
+				bad = true
+			}
+		}
+		required = append(required, key)
+	}
+	// canonicalID collapses the MCP-only id spellings (#2524): MCP publishes
+	// optional number-or-string id plus observation_id, while Pi declares
+	// only a required numeric id (plugin/pi/index.ts MEMORY_TOOL_SCHEMAS).
+	canonicalID := func() {
+		for _, key := range []string{"id", "observation_id"} {
+			f := object(p[key])
+			if !reflect.DeepEqual(f["type"], []any{"number", "string"}) {
+				bad = true
+			}
+			if len(piInputShape(f, true).(map[string]any)) != 1 {
+				bad = true
+			}
+			for _, r := range required {
+				if r == key {
+					bad = true
+				}
+			}
+		}
+		delete(p, "observation_id")
+		if f, ok := p["id"].(map[string]any); ok {
+			f["type"] = "number"
+		}
+		requireCanonical("id")
+	}
 	switch name {
 	case "mem_save", "mem_save_prompt", "mem_session_summary", "mem_session_finalize":
 		// agent_contract.go:199-230; session_finalize.go:24-28,44-46: host-owned
@@ -166,10 +202,32 @@ func piInputProjection(name string, source map[string]any) (map[string]any, erro
 		if name == "mem_session_finalize" {
 			add(field(p, "summary", "string"), "minLength", json.Number("1"))
 		}
+		if name == "mem_session_summary" {
+			// MCP accepts the six sections as an alternative to content
+			// (#2524); Pi declares only the required content string.
+			omit("Goal", "Instructions", "Discoveries", "Accomplished", "Next Steps", "Relevant Files")
+			field(p, "content", "string")
+			requireCanonical("content")
+		}
 	case "mem_capture_passive":
 		omit("session_id") // agent_contract.go:226-230
+		// MCP accepts input as an alias for content (#2524); Pi declares
+		// only the required content string.
+		omit("input")
+		field(p, "content", "string")
+		requireCanonical("content")
 	case "mem_get_observation":
 		omit("project") // agent_contract.go:172-176
+		canonicalID()
+	case "mem_update", "mem_pin", "mem_unpin":
+		canonicalID()
+	case "mem_judge":
+		// MCP accepts verdict/judgment for relation and rationale/
+		// reasoning/note for reason (#2524); Pi declares only the
+		// canonical relation (required) and reason spellings.
+		omit("verdict", "judgment", "rationale", "reasoning", "note")
+		field(p, "relation", "string")
+		requireCanonical("relation")
 	case "mem_current_project":
 		omit("directory") // agent_contract.go:178-182
 	case "mem_context":
@@ -191,6 +249,38 @@ func piInputProjection(name string, source map[string]any) (map[string]any, erro
 	case "mem_judge_many":
 		// agentops/judgments.go:12-14,40-43: envelope size and finite confidence.
 		f := field(p, "judgments", "array")
+		// MCP accepts candidates as an alias for judgments (#2524) with
+		// the identical item schema; Pi declares only judgments.
+		candidates := field(p, "candidates", "array")
+		if !reflect.DeepEqual(candidates["items"], f["items"]) {
+			bad = true
+		}
+		for _, r := range required {
+			if r == "candidates" {
+				bad = true
+			}
+		}
+		delete(p, "candidates")
+		requireCanonical("judgments")
+		items := field(f, "items", "object")
+		itemProps := object(items["properties"])
+		for _, key := range []string{"verdict", "judgment", "rationale", "reasoning", "note"} {
+			af := field(itemProps, key, "string")
+			if len(piInputShape(af, true).(map[string]any)) != 1 {
+				bad = true
+			}
+			delete(itemProps, key)
+		}
+		itemRequired, ok := items["required"].([]any)
+		if !ok {
+			bad = true
+		}
+		for _, r := range itemRequired {
+			if r == "relation" {
+				bad = true
+			}
+		}
+		items["required"] = append(append([]any{}, itemRequired...), "relation")
 		add(f, "minItems", json.Number("1"))
 		add(f, "maxItems", json.Number("32"))
 		confidence := field(object(field(f, "items", "object")["properties"]), "confidence", "number")
