@@ -201,10 +201,10 @@ func TestNearMissHardDeleteResolvesSoftDeletedSyncID(t *testing.T) {
 	}
 
 	res = nearMissCall(t, handleDelete(s), map[string]any{
-		"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+		"observation_id": syncID, "expected_project": "engram", "hard_delete": true, "expected_id": float64(id),
 	})
 	if res.IsError {
-		t.Fatalf("hard delete via sync id of a soft-deleted observation must succeed: %s", textOf(res))
+		t.Fatalf("hard delete via sync id with matching expected_id of a soft-deleted observation must succeed: %s", textOf(res))
 	}
 	anyState, err := s.HasObservationBySyncIDAnyState(syncID)
 	if err != nil {
@@ -269,6 +269,89 @@ func TestNearMissHardDeleteRejectsAmbiguousSyncID(t *testing.T) {
 	if _, err := s.GetObservation(liveID); err != nil {
 		t.Fatalf("live row must remain after numeric hard delete of duplicate: %v", err)
 	}
+}
+
+func TestNearMissHardDeleteSyncIDRequiresInstancePrecondition(t *testing.T) {
+	t.Run("sync hard delete without expected_id is rejected and row survives", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		id, syncID := nearMissSeed(t, s, "NeedsPrecondition")
+		res := nearMissCall(t, handleDelete(s), map[string]any{
+			"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+		})
+		if !res.IsError || !strings.Contains(textOf(res), "expected_id") {
+			t.Fatalf("sync-addressed hard delete without expected_id must be rejected, got error=%v text=%q", res.IsError, textOf(res))
+		}
+		if _, err := s.GetObservation(id); err != nil {
+			t.Fatalf("rejected hard delete must not remove the row: %v", err)
+		}
+	})
+
+	t.Run("stale instance cannot hard delete a restored row under the same sync id", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		originalID, syncID := nearMissSeed(t, s, "Original")
+		res := nearMissCall(t, handleDelete(s), map[string]any{
+			"id": float64(originalID), "expected_project": "engram", "hard_delete": true,
+		})
+		if res.IsError {
+			t.Fatalf("numeric hard delete of original must succeed: %s", textOf(res))
+		}
+		// Operator restores the observation: same sync ID, fresh numeric ID.
+		ins, err := s.DB().Exec(`INSERT INTO observations (sync_id, session_id, type, title, content, project, scope, normalized_hash) VALUES (?, 's-near-miss', 'discovery', 'Restored', 'content of Restored', 'engram', 'project', 'restored-hash')`, syncID)
+		if err != nil {
+			t.Fatalf("restore row under same sync id: %v", err)
+		}
+		restoredID, err := ins.LastInsertId()
+		if err != nil {
+			t.Fatalf("restored row id: %v", err)
+		}
+		if restoredID == originalID {
+			t.Fatal("restored row must carry a fresh numeric id")
+		}
+		// The pending request was issued against the original instance.
+		res = nearMissCall(t, handleDelete(s), map[string]any{
+			"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+			"expected_id": float64(originalID),
+		})
+		if !res.IsError || !strings.Contains(textOf(res), "conflicting expected_id") {
+			t.Fatalf("stale instance precondition must conflict, got error=%v text=%q", res.IsError, textOf(res))
+		}
+		obs, err := s.GetObservation(restoredID)
+		if err != nil {
+			t.Fatalf("restored row must survive stale hard delete: %v", err)
+		}
+		if obs.Title != "Restored" {
+			t.Fatalf("restored row title = %q, want Restored", obs.Title)
+		}
+	})
+
+	t.Run("sync hard delete with matching expected_id proceeds", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		id, syncID := nearMissSeed(t, s, "MatchingInstance")
+		res := nearMissCall(t, handleDelete(s), map[string]any{
+			"observation_id": syncID, "expected_project": "engram", "hard_delete": true,
+			"expected_id": float64(id),
+		})
+		if res.IsError {
+			t.Fatalf("sync hard delete with matching expected_id must succeed: %s", textOf(res))
+		}
+		if _, err := s.GetObservation(id); err == nil {
+			t.Fatal("matching-instance hard delete must remove the row")
+		}
+	})
+
+	t.Run("numeric hard delete without expected_id still works", func(t *testing.T) {
+		s := newMCPTestStore(t)
+		id, _ := nearMissSeed(t, s, "NumericOnly")
+		res := nearMissCall(t, handleDelete(s), map[string]any{
+			"id": float64(id), "expected_project": "engram", "hard_delete": true,
+		})
+		if res.IsError {
+			t.Fatalf("numeric hard delete needs no precondition: %s", textOf(res))
+		}
+		if _, err := s.GetObservation(id); err == nil {
+			t.Fatal("numeric hard delete must remove the row")
+		}
+	})
 }
 
 func TestNearMissLiveOnlySyncIDResolutionPreserved(t *testing.T) {
@@ -757,4 +840,5 @@ func TestNearMissPublishedSchemasAcceptAliases(t *testing.T) {
 	}
 	notRequired("mem_capture_passive", "content")
 	hasProp("mem_capture_passive", "input")
+	hasProp("mem_delete", "expected_id")
 }

@@ -731,7 +731,7 @@ Examples:
 	if shouldRegister("mem_delete", allowlist) {
 		srv.AddTool(
 			mcp.NewTool("mem_delete",
-				mcp.WithDescription("Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion."),
+				mcp.WithDescription("Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion. A hard delete addressed by sync id must also carry expected_id, the exact numeric observation id of the instance to delete."),
 				mcp.WithDeferLoading(true),
 				mcp.WithTitleAnnotation("Delete Memory"),
 				mcp.WithReadOnlyHintAnnotation(false),
@@ -742,8 +742,9 @@ Examples:
 				idProperty("observation_id", "Alias for id, in the same number, text, or sync-id forms"),
 				mcp.WithString("expected_project", mcp.Required(), mcp.Description("Explicit expected owner of the observation")),
 				mcp.WithBoolean("hard_delete",
-					mcp.Description("If true, permanently deletes the observation"),
+					mcp.Description("If true, permanently deletes the observation. When the address is a sync id, expected_id is required and must match the resolved numeric instance"),
 				),
+				idProperty("expected_id", "Instance precondition for a sync-id hard delete: the exact numeric observation ID (number or numeric text) of the instance to permanently delete. Required when hard_delete addresses by sync id; when supplied it must match the resolved row"),
 			),
 			queuedWriteHandler(writeQueue, handleDelete(s)),
 		)
@@ -2066,6 +2067,28 @@ func handleDelete(s *store.Store) server.ToolHandlerFunc {
 		}
 		if !present || id == 0 {
 			return mcp.NewToolResultError("id is required"), nil
+		}
+
+		if hardDelete {
+			// A sync id names the logical observation across instances: a
+			// row hard-deleted and later restored under the same sync id
+			// carries a fresh numeric id. A sync-addressed hard delete
+			// must therefore carry expected_id, the exact numeric
+			// instance it was issued against (the expected_project
+			// precondition idiom, for the instance instead of the owner);
+			// without it, a delayed or retried request could delete a
+			// restored instance that did not exist when it was issued.
+			if raw, ok := req.GetArguments()["expected_id"]; ok && raw != nil {
+				expectedID, err := expectedIDArg(raw)
+				if err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+				if expectedID != id {
+					return mcp.NewToolResultError(fmt.Sprintf("conflicting expected_id arguments: expected_id %d does not match the observation instance %d resolved for this sync id; nothing deleted", expectedID, id)), nil
+				}
+			} else if observationAddressedBySyncID(req.GetArguments()) {
+				return mcp.NewToolResultError("hard_delete by sync id requires expected_id: send the exact numeric observation id as the instance precondition"), nil
+			}
 		}
 
 		if err := s.DeleteObservationForProject(id, expected, hardDelete); err != nil {
@@ -4171,6 +4194,52 @@ func resolveObservationIDValue(s *store.Store, key string, raw any, includeDelet
 		return 0, fmt.Errorf("%s %q does not name an observation", key, v)
 	default:
 		return 0, fmt.Errorf("%s must be an integer", key)
+	}
+}
+
+// observationAddressedBySyncID reports whether any id spelling carries a
+// sync id rather than a numeric row id. Numeric text (with or without a
+// leading #) is a numeric address, exactly as resolveObservationIDValue
+// parses it.
+func observationAddressedBySyncID(args map[string]any) bool {
+	for _, key := range []string{"id", "observation_id"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		text, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		if _, err := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// expectedIDArg parses the expected_id instance precondition: a whole
+// JSON number or numeric text (with or without a leading #), exactly as
+// the numeric id forms resolve. Sync ids are never accepted here: the
+// precondition must name the numeric instance itself.
+func expectedIDArg(raw any) (int64, error) {
+	switch v := raw.(type) {
+	case float64:
+		if math.Trunc(v) != v || v >= 0x1p63 || v < -0x1p63 {
+			return 0, fmt.Errorf("expected_id must be an integer")
+		}
+		return int64(v), nil
+	case string:
+		if numeric, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(v), "#"), 10, 64); err == nil {
+			return numeric, nil
+		}
+		return 0, fmt.Errorf("expected_id must be an integer")
+	default:
+		return 0, fmt.Errorf("expected_id must be an integer")
 	}
 }
 
