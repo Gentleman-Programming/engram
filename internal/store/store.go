@@ -524,6 +524,7 @@ const (
 	SyncMutationDispositionSuperseded  = "superseded"
 
 	SyncMutationSupersededReasonLocalEntityDeleted = "local_entity_deleted"
+	SyncMutationSupersededReasonRemirrorSnapshot   = "remirror_snapshot"
 )
 
 // SyncMutationQuarantineAction records one deterministic local quarantine.
@@ -9579,8 +9580,43 @@ func (s *Store) RemirrorProject(project string) error {
 		if err != nil {
 			return err
 		}
-		return s.backfillProjectSyncMutationsTx(tx, project, source)
+		if err := s.backfillProjectSyncMutationsTx(tx, project, source); err != nil {
+			return err
+		}
+		// Earlier pending upserts for entities the snapshot just re-journaled
+		// would be pushed ahead of the snapshot and, on a fresh server, replayed
+		// as newer history (issue #2613). The snapshot carries current state.
+		changed, err := s.supersedePendingUpsertsBeforeSnapshotTx(tx, project, source)
+		if err != nil {
+			return err
+		}
+		return s.refreshSupersededProjectLifecycleTx(tx, project, changed)
 	})
+}
+
+func (s *Store) supersedePendingUpsertsBeforeSnapshotTx(tx *sql.Tx, project, source string) (bool, error) {
+	evidence, err := json.Marshal(map[string]any{"project": project, "trigger": "remirror", "source": source})
+	if err != nil {
+		return false, err
+	}
+	result, err := s.execHook(tx, `UPDATE sync_mutations
+		SET disposition = ?, disposition_reason = ?, disposition_evidence = ?, disposition_at = datetime('now')
+		WHERE target_key = ? AND op = ? AND source != ? AND acked_at IS NULL AND disposition = ?
+		  AND EXISTS (
+			SELECT 1 FROM sync_mutations snap
+			WHERE snap.target_key = sync_mutations.target_key AND snap.entity = sync_mutations.entity
+			  AND snap.entity_key = sync_mutations.entity_key AND snap.source = ?
+			  AND snap.acked_at IS NULL AND snap.disposition = ? AND snap.seq > sync_mutations.seq
+		  )`,
+		SyncMutationDispositionSuperseded, SyncMutationSupersededReasonRemirrorSnapshot, string(evidence),
+		DefaultSyncTargetKey, SyncOpUpsert, source, SyncMutationDispositionPending,
+		source, SyncMutationDispositionPending,
+	)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed > 0, err
 }
 
 func (s *Store) nextRemirrorSourceTx(tx *sql.Tx) (string, error) {
@@ -11370,6 +11406,41 @@ func (s *Store) localObservationRestoreBlockedTx(tx *sql.Tx, syncID, generation 
 	return generation == "" || deletion == "" || generation <= deletion, nil
 }
 
+// cloudObservationUpsertStaleTx reports whether a cloud-ordered observation
+// upsert must be ignored because its generation does not beat the local row
+// (issue #2613). Sequence order alone is not authoritative: a fresh server
+// reassigns sequences, so replayed history can arrive "later" than newer state.
+// A live row is kept only when the payload updated_at is strictly older (equal
+// applies: project migration, merge and repairs re-send without bumping
+// updated_at); a soft-deleted row is restored only by a payload strictly newer
+// than deleted_at.
+// A payload or row without a parseable timestamp keeps the previous behavior.
+func (s *Store) cloudObservationUpsertStaleTx(tx *sql.Tx, payload syncObservationPayload) (bool, error) {
+	var updatedAt string
+	var deletedAt sql.NullString
+	err := tx.QueryRow(`SELECT updated_at, deleted_at FROM observations WHERE sync_id = ? ORDER BY id DESC LIMIT 1`, payload.SyncID).Scan(&updatedAt, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	generation := payload.UpdatedAt
+	if strings.TrimSpace(generation) == "" {
+		generation = payload.CreatedAt
+	}
+	generation = normalizeComparableTimestamp(generation)
+	if generation == "" {
+		return false, nil
+	}
+	if deletedAt.Valid {
+		deletion := normalizeComparableTimestamp(deletedAt.String)
+		return deletion != "" && generation <= deletion, nil
+	}
+	current := normalizeComparableTimestamp(updatedAt)
+	return current != "" && generation < current, nil
+}
+
 func (s *Store) cloudUpsertBlockedByTombstoneTx(tx *sql.Tx, targetKey, entity, entityKey string, seq int64) (bool, error) {
 	if targetKey == DefaultSyncTargetKey {
 		var active int
@@ -12830,6 +12901,10 @@ func (s *Store) applyPulledMutationWithSessionContextTx(tx *sql.Tx, mutation Syn
 		if cloud {
 			blocked, err := s.cloudUpsertBlockedByTombstoneTx(tx, targetKey, SyncEntityObservation, payload.SyncID, mutation.Seq)
 			if err != nil || blocked {
+				return err
+			}
+			stale, err := s.cloudObservationUpsertStaleTx(tx, payload)
+			if err != nil || stale {
 				return err
 			}
 		} else {
@@ -14897,7 +14972,7 @@ func (s *Store) ReplayDeferredForScope(targetKey, project string) (result Replay
 	project, _ = NormalizeProject(strings.TrimSpace(project))
 
 	query := `
-		SELECT sync_id, entity, payload, entity_key, op, project, reason_code, retry_count
+		SELECT sync_id, entity, payload, entity_key, op, project, reason_code, retry_count, target_key
 		FROM sync_apply_deferred
 		WHERE apply_status = 'deferred'`
 	args := []any{}
@@ -14926,12 +15001,13 @@ func (s *Store) ReplayDeferredForScope(targetKey, project string) (result Replay
 		project    string
 		reasonCode string
 		retryCount int
+		targetKey  string
 	}
 
 	var pending []deferredRow
 	for rows.Next() {
 		var r deferredRow
-		if err := rows.Scan(&r.syncID, &r.entity, &r.payload, &r.entityKey, &r.op, &r.project, &r.reasonCode, &r.retryCount); err != nil {
+		if err := rows.Scan(&r.syncID, &r.entity, &r.payload, &r.entityKey, &r.op, &r.project, &r.reasonCode, &r.retryCount, &r.targetKey); err != nil {
 			rows.Close()
 			return result, fmt.Errorf("ReplayDeferred: scan: %w", err)
 		}
@@ -14969,6 +15045,26 @@ func (s *Store) ReplayDeferredForScope(targetKey, project string) (result Replay
 		}
 
 		applyErr := s.withTx(func(tx *sql.Tx) error {
+			// Deferred cloud observation upserts keep the cloud staleness
+			// guard they would have had if applied directly (issue #2613).
+			// Local chunk imports defer under LocalChunkTargetKey. Classify by the
+			// row's own target key: the administrative replay passes no scope.
+			if mut.Entity == SyncEntityObservation && mut.Op == SyncOpUpsert && normalizeChunkTargetKey(row.targetKey) != LocalChunkTargetKey {
+				var payload syncObservationPayload
+				if err := decodeSyncPayload([]byte(mut.Payload), &payload); err == nil {
+					payload.SyncID = strings.TrimSpace(payload.SyncID)
+					if payload.SyncID == "" {
+						payload.SyncID = strings.TrimSpace(mut.EntityKey)
+					}
+					stale, err := s.cloudObservationUpsertStaleTx(tx, payload)
+					if err != nil {
+						return err
+					}
+					if stale {
+						return nil
+					}
+				}
+			}
 			return s.applyPulledMutationTx(tx, mut)
 		})
 

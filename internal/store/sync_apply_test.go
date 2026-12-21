@@ -2664,3 +2664,204 @@ func TestEnqueueDeferredRelationReArmsDeadRow(t *testing.T) {
 		}
 	})
 }
+
+// Regression tests for issue #2613: a cloud-ordered upsert whose updated_at is
+// not newer than the local row must never overwrite or resurrect it.
+func cloudObsFixture(t *testing.T) (apply func(seq int64, op string, p map[string]any), row func() (title, project string, updatedAt string, deletedAt *string)) {
+	t.Helper()
+	s := newTestStore(t)
+	if err := s.CreateSession("s2613", "alpha", "/tmp/s2613"); err != nil {
+		t.Fatal(err)
+	}
+	const syncID = "obs-2613"
+	apply = func(seq int64, op string, p map[string]any) {
+		t.Helper()
+		p["sync_id"], p["session_id"] = syncID, "s2613"
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApplyPulledMutation(DefaultSyncTargetKey, SyncMutation{Seq: seq, Entity: SyncEntityObservation, EntityKey: syncID, Op: op, Payload: string(raw)}); err != nil {
+			t.Fatalf("apply seq %d: %v", seq, err)
+		}
+	}
+	row = func() (string, string, string, *string) {
+		t.Helper()
+		var title, project, updated string
+		var deleted *string
+		if err := s.db.QueryRow(`SELECT title, project, updated_at, deleted_at FROM observations WHERE sync_id = ?`, syncID).Scan(&title, &project, &updated, &deleted); err != nil {
+			t.Fatal(err)
+		}
+		return title, project, updated, deleted
+	}
+	return apply, row
+}
+
+func obsUpsert(title, project, updatedAt string) map[string]any {
+	return map[string]any{"type": "note", "title": title, "content": title, "project": project, "scope": "project", "updated_at": updatedAt}
+}
+
+func TestCloudApplyStaleObservationUpsertIsIgnored(t *testing.T) {
+	apply, row := cloudObsFixture(t)
+	apply(1, SyncOpUpsert, obsUpsert("new", "alpha", "2026-03-01 00:00:00"))
+	apply(2, SyncOpUpsert, obsUpsert("old", "beta", "2026-01-01 00:00:00"))
+	if title, project, updated, deleted := row(); title != "new" || project != "alpha" || updated != "2026-03-01 00:00:00" || deleted != nil {
+		t.Fatalf("stale upsert changed row: %q %q %q %v", title, project, updated, deleted)
+	}
+}
+
+// Equal timestamps apply: MigrateProject, MergeProjects and diagnostic repairs
+// re-send changes without bumping updated_at.
+func TestCloudApplyEqualTimestampObservationUpsertApplies(t *testing.T) {
+	apply, row := cloudObsFixture(t)
+	apply(1, SyncOpUpsert, obsUpsert("first", "alpha", "2026-03-01 00:00:00"))
+	apply(2, SyncOpUpsert, obsUpsert("second", "beta", "2026-03-01 00:00:00"))
+	if title, project, _, _ := row(); title != "second" || project != "beta" {
+		t.Fatalf("equal-timestamp upsert did not apply: %q %q", title, project)
+	}
+}
+
+func TestCloudApplyMigratedProjectWithSameUpdatedAtReachesReceiver(t *testing.T) {
+	src := newTestStore(t)
+	if err := src.CreateSession("s", "old", "/tmp/s"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := src.AddObservation(AddObservationParams{SessionID: "s", Project: "old", Type: "note", Title: "keep", Content: "keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := src.GetObservation(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.EnrollProject("old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MigrateProject("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := src.ListPendingSyncMutations(DefaultSyncTargetKey, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var migrated *SyncMutation
+	for i := range pending {
+		if pending[i].Entity == SyncEntityObservation && pending[i].EntityKey == obs.SyncID {
+			migrated = &pending[i]
+		}
+	}
+	if migrated == nil {
+		t.Fatal("MigrateProject left no pending observation upsert")
+	}
+	var p syncObservationPayload
+	if err := json.Unmarshal([]byte(migrated.Payload), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.UpdatedAt != obs.UpdatedAt {
+		t.Fatalf("precondition: migration changed updated_at %q -> %q", obs.UpdatedAt, p.UpdatedAt)
+	}
+	recv := newTestStore(t)
+	if err := recv.CreateSession("s", "old", "/tmp/s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := recv.ApplyPulledMutation(DefaultSyncTargetKey, SyncMutation{Seq: 1, Entity: SyncEntityObservation, EntityKey: obs.SyncID, Op: SyncOpUpsert,
+		Payload: fmt.Sprintf(`{"sync_id":%q,"session_id":"s","type":"note","title":"keep","content":"keep","project":"old","scope":"project","updated_at":%q}`, obs.SyncID, obs.UpdatedAt)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recv.ApplyPulledMutation(DefaultSyncTargetKey, SyncMutation{Seq: 2, Entity: SyncEntityObservation, EntityKey: obs.SyncID, Op: SyncOpUpsert, Payload: migrated.Payload}); err != nil {
+		t.Fatal(err)
+	}
+	var project string
+	if err := recv.db.QueryRow(`SELECT project FROM observations WHERE sync_id = ?`, obs.SyncID).Scan(&project); err != nil || project != "new" {
+		t.Fatalf("receiver project = %q, %v; want new", project, err)
+	}
+}
+
+func TestReplayDeferredCloudObservationStaleUpsertKeepsNewer(t *testing.T) {
+	s := newTestStore(t)
+	const syncID = "obs-deferred-2613"
+	applyRaw := func(seq int64, title, updatedAt string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-def","type":"note","title":%q,"content":%q,"project":"alpha","scope":"project","updated_at":%q}`, syncID, title, title, updatedAt)
+		if err := s.ApplyPulledMutation(DefaultSyncTargetKey, SyncMutation{Seq: seq, Entity: SyncEntityObservation, EntityKey: syncID, Op: SyncOpUpsert, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// v1 (old) is deferred: its parent session is missing.
+	applyRaw(1, "v1", "2026-01-01 00:00:00")
+	if err := s.CreateSession("sess-def", "alpha", "/tmp/sess-def"); err != nil {
+		t.Fatal(err)
+	}
+	// v2 (newer) applies directly, then the deferred v1 is replayed.
+	applyRaw(2, "v2", "2026-03-01 00:00:00")
+	if _, err := s.ReplayDeferredForScope(DefaultSyncTargetKey, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	var title, updated string
+	if err := s.db.QueryRow(`SELECT title, updated_at FROM observations WHERE sync_id = ?`, syncID).Scan(&title, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if title != "v2" || updated != "2026-03-01 00:00:00" {
+		t.Fatalf("deferred stale replay overwrote newer row: %q %q", title, updated)
+	}
+	var left int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sync_apply_deferred WHERE entity_key = ?`, syncID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("deferred rows left = %d, %v", left, err)
+	}
+}
+
+// The administrative replay (no scope) must classify each deferred row by its
+// own target key: a cloud row keeps the #2613 staleness guard.
+func TestReplayDeferredGlobalCloudObservationStaleUpsertKeepsNewer(t *testing.T) {
+	s := newTestStore(t)
+	const syncID = "obs-deferred-global-2613"
+	applyRaw := func(seq int64, title, updatedAt string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"sync_id":%q,"session_id":"sess-glob","type":"note","title":%q,"content":%q,"project":"alpha","scope":"project","updated_at":%q}`, syncID, title, title, updatedAt)
+		if err := s.ApplyPulledMutation(DefaultSyncTargetKey, SyncMutation{Seq: seq, Entity: SyncEntityObservation, EntityKey: syncID, Op: SyncOpUpsert, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyRaw(1, "v1", "2026-01-01 00:00:00")
+	if err := s.CreateSession("sess-glob", "alpha", "/tmp/sess-glob"); err != nil {
+		t.Fatal(err)
+	}
+	applyRaw(2, "v2", "2026-03-01 00:00:00")
+	if _, err := s.ReplayDeferred(); err != nil {
+		t.Fatal(err)
+	}
+	var title, updated string
+	if err := s.db.QueryRow(`SELECT title, updated_at FROM observations WHERE sync_id = ?`, syncID).Scan(&title, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if title != "v2" || updated != "2026-03-01 00:00:00" {
+		t.Fatalf("global deferred stale replay overwrote newer row: %q %q", title, updated)
+	}
+}
+
+func TestCloudApplyStaleObservationUpsertAfterDeleteDoesNotResurrect(t *testing.T) {
+	apply, row := cloudObsFixture(t)
+	apply(1, SyncOpUpsert, obsUpsert("live", "alpha", "2026-01-01 00:00:00"))
+	apply(2, SyncOpDelete, map[string]any{"project": "alpha", "deleted_at": "2026-02-01 00:00:00", "updated_at": "2026-02-01 00:00:00"})
+	_, _, _, deletedBefore := row()
+	if deletedBefore == nil {
+		t.Fatal("delete not applied")
+	}
+	// Later cloud sequence, older and equal wall clocks.
+	apply(3, SyncOpUpsert, obsUpsert("old", "beta", "2026-01-15 00:00:00"))
+	apply(4, SyncOpUpsert, obsUpsert("same", "gamma", "2026-02-01 00:00:00"))
+	title, project, _, deleted := row()
+	if deleted == nil || *deleted != *deletedBefore || title != "live" || project != "alpha" {
+		t.Fatalf("stale upsert resurrected/reverted row: %q %q %v", title, project, deleted)
+	}
+}
+
+func TestCloudApplyNewerObservationUpsertAfterDeleteRestores(t *testing.T) {
+	apply, row := cloudObsFixture(t)
+	apply(1, SyncOpUpsert, obsUpsert("live", "alpha", "2026-01-01 00:00:00"))
+	apply(2, SyncOpDelete, map[string]any{"project": "alpha", "deleted_at": "2026-02-01 00:00:00", "updated_at": "2026-02-01 00:00:00"})
+	apply(3, SyncOpUpsert, obsUpsert("restored", "beta", "2026-02-02 00:00:00"))
+	if title, project, _, deleted := row(); title != "restored" || project != "beta" || deleted != nil {
+		t.Fatalf("newer upsert did not restore: %q %q %v", title, project, deleted)
+	}
+}
