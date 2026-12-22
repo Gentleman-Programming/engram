@@ -1525,12 +1525,12 @@ test("chat.message sends a long prompt whole with its private block redacted", a
 
 test("chat.message redacts nested private blocks through the outer closing tag", async (t) => {
   const runtime = await createRuntime(t)
-  const text = `a <private>x <private>y</private>${"b".repeat(2100)} PIN=42</private> z <private>w</private> end`
+  const text = `a <private>x <private>y</private>${"b".repeat(2100)} PIN=42</private> z <private> tag <private>w</private> keep <private>v</private> end`
   await runtime.chat({ sessionID: "runtime" }, { message: {}, parts: [{ type: "text", text }] })
 
   const prompts = runtime.requests.filter(({ path }) => path === "/prompts")
   assert.equal(prompts.length, 1)
-  assert.equal(prompts[0].body.content, "a [REDACTED] z [REDACTED] end")
+  assert.equal(prompts[0].body.content, "a [REDACTED] z [REDACTED] keep [REDACTED] end")
 })
 
 test("chat.message resolves an unobserved child and skips its prompt", async (t) => {

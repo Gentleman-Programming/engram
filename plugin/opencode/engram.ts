@@ -346,25 +346,31 @@ function startManagedDaemon(): Promise<"started" | "unsupported" | "failed"> {
  * Strip <private>...</private> tags before sending to engram.
  * Double safety: the Go binary also strips, but we strip here too
  * so sensitive data never even hits the wire.
- * Nested blocks end at the outer closing tag. When an opening tag is left
- * unpaired, everything up to the last closing tag is redacted.
+ * Nested blocks end at their outer closing tag. A loose opening tag redacts
+ * through the next closing tag only, so later public text is kept.
  */
 function stripPrivateTags(str: string): string {
   if (!str) return ""
-  let result = "", copied = 0, start = 0, end = 0, depth = 0
-  const redactBlock = () => {
+  const open: number[] = [], blocks: [number, number][] = []
+  let first = -1
+  for (const tag of str.matchAll(/<(\/?)private>/gi)) {
+    if (!tag[1]) {
+      open.push(tag.index)
+      if (first < 0) first = tag.index
+      continue
+    }
+    if (open.length === 0) continue
+    let start = open.pop()!
+    if (first >= 0) start = first
+    first = -1
+    while (blocks.length > 0 && blocks[blocks.length - 1][1] > start) start = Math.min(start, blocks.pop()![0])
+    blocks.push([start, tag.index + tag[0].length])
+  }
+  let result = "", copied = 0
+  for (const [start, end] of blocks) {
     result += str.slice(copied, start) + "[REDACTED]"
     copied = end
   }
-  for (const tag of str.matchAll(/<(\/?)private>/gi)) {
-    if (!tag[1]) {
-      if (depth++ === 0) start = tag.index
-    } else if (depth > 0) {
-      end = tag.index + tag[0].length
-      if (--depth === 0) redactBlock()
-    }
-  }
-  if (depth > 0 && end > start) redactBlock()
   return (result + str.slice(copied)).trim()
 }
 

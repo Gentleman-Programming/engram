@@ -14570,33 +14570,42 @@ var privateTagRegex = regexp.MustCompile(`(?i)</?private>`)
 
 // stripPrivateTags removes all <private>...</private> content from a string.
 // This ensures sensitive information (API keys, passwords, personal data)
-// is never persisted to the memory database. Nested blocks end at the outer
-// closing tag. When an opening tag is left unpaired, everything up to the last
-// closing tag is redacted.
+// is never persisted to the memory database. Nested blocks end at their outer
+// closing tag. A loose opening tag redacts through the next closing tag only, so
+// later public text is kept.
 func stripPrivateTags(s string) string {
-	var b strings.Builder
-	copied, start, end, depth := 0, 0, 0, 0
-	redactBlock := func() {
-		b.WriteString(s[copied:start])
-		b.WriteString("[REDACTED]")
-		copied = end
-	}
+	var open []int
+	var blocks [][2]int
+	first := -1
 	for _, tag := range privateTagRegex.FindAllStringIndex(s, -1) {
 		if s[tag[0]+1] != '/' {
-			if depth == 0 {
-				start = tag[0]
+			open = append(open, tag[0])
+			if first < 0 {
+				first = tag[0]
 			}
-			depth++
-		} else if depth > 0 {
-			end = tag[1]
-			depth--
-			if depth == 0 {
-				redactBlock()
-			}
+			continue
 		}
+		if len(open) == 0 {
+			continue
+		}
+		start := open[len(open)-1]
+		open = open[:len(open)-1]
+		if first >= 0 {
+			start = first
+		}
+		first = -1
+		for len(blocks) > 0 && blocks[len(blocks)-1][1] > start {
+			start = min(start, blocks[len(blocks)-1][0])
+			blocks = blocks[:len(blocks)-1]
+		}
+		blocks = append(blocks, [2]int{start, tag[1]})
 	}
-	if depth > 0 && end > start {
-		redactBlock()
+	var b strings.Builder
+	copied := 0
+	for _, block := range blocks {
+		b.WriteString(s[copied:block[0]])
+		b.WriteString("[REDACTED]")
+		copied = block[1]
 	}
 	b.WriteString(s[copied:])
 	return strings.TrimSpace(b.String())
