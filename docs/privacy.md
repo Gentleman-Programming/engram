@@ -19,7 +19,13 @@ To turn it off, set `ENGRAM_NO_UPDATE_CHECK=1`. [GitHub's privacy statement](htt
 | Semantic conflict scan (`engram conflicts scan --semantic`) | The memories being compared | The provider behind the `claude` or `opencode` CLI you select |
 | A remote `ENGRAM_URL` | Prompts, memories, and session and project details from the agent integrations that use it | The server at that URL. Unset it to use the local server again |
 
-The Claude Code, Codex, and Pi integrations start Engram with Cloud autosync on. It transfers nothing until you configure a Cloud server and token and enroll a project. After that, enrolled projects sync automatically. To stop it, remove the token or server configuration.
+The Claude Code, Codex, and Pi integrations start Engram with Cloud autosync on. Without a configured Cloud server and token, autosync does not start. Once both are set, Engram regularly contacts that server with your token to check for changes, and uploads data only from the projects you enroll.
+
+To stop autosync:
+
+1. Run `engram cloud config --clear`.
+2. Unset `ENGRAM_CLOUD_TOKEN` and `ENGRAM_CLOUD_SERVER` if you set them.
+3. Restart Engram and your agents. A process that is already running keeps the old settings.
 
 ## Your AI agent
 
