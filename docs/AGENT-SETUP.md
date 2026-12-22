@@ -168,7 +168,7 @@ Install Engram's Pi-native package:
 engram setup pi
 ```
 
-This version of `engram setup pi` installs `npm:gentle-engram@0.9.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
+This version of `engram setup pi` installs `npm:gentle-engram@0.10.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
 
 Pi agent writes use native `mem_*` tools. If Pi already has an Engram MCP entry, setup reports the file and key. For native-only writes, remove the `mcpServers.engram` key from that file and restart Pi. Keep the entries for your other MCP servers.
 
@@ -178,13 +178,13 @@ For versioned mise installations, setup selects the shim directory from an absol
 
 When [mise](https://mise.jdx.dev/) is detected in `PATH`, `engram setup pi` also auto-pins `npmCommand` in Pi's `settings.json` to `["mise", "exec", "node@<version>", "--", "npm"]`, preventing Node version drift from silently changing which npm root Pi uses. If `npmCommand` already exists in `settings.json`, the existing value is preserved. This step is a no-op when mise is not installed.
 
-For a manual upgrade of the personal Pi package on Engram 3.8.0, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
+For a manual upgrade of the personal Pi package on Engram 3.9.0, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
 
 ```bash
-pi install npm:gentle-engram@0.9.0
+pi install npm:gentle-engram@0.10.0
 ```
 
-An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.9.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
+An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.10.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
 
 Restart Pi and check that the native `mem_update` tool exposes `expected_project`. Set it to the observation's existing project when updating.
 
