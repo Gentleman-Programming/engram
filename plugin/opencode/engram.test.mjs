@@ -1512,15 +1512,25 @@ test("write tool hook revalidates leaf and ancestor ownership after registration
   }
 })
 
-test("chat.message redacts a private block that straddles the truncation limit", async (t) => {
+test("chat.message sends a long prompt whole with its private block redacted", async (t) => {
   const runtime = await createRuntime(t)
-  const text = `${"a".repeat(1980)}<private>PIN=42</private> trailing`
+  const text = `${"a".repeat(1980)}<private>PIN=42</private> ${"b".repeat(3000)} final decision`
   await runtime.chat({ sessionID: "runtime" }, { message: {}, parts: [{ type: "text", text }] })
 
   const prompts = runtime.requests.filter(({ path }) => path === "/prompts")
   assert.equal(prompts.length, 1)
   assert.equal(JSON.stringify(prompts[0].body).includes("PIN=42"), false)
-  assert.equal(prompts[0].body.content.includes("[REDACTED]"), true)
+  assert.equal(prompts[0].body.content, `${"a".repeat(1980)}[REDACTED] ${"b".repeat(3000)} final decision`)
+})
+
+test("chat.message redacts nested private blocks through the outer closing tag", async (t) => {
+  const runtime = await createRuntime(t)
+  const text = `a <private>x <private>y</private>${"b".repeat(2100)} PIN=42</private> z <private> tag <private>w</private> keep <private>v</private> end`
+  await runtime.chat({ sessionID: "runtime" }, { message: {}, parts: [{ type: "text", text }] })
+
+  const prompts = runtime.requests.filter(({ path }) => path === "/prompts")
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].body.content, "a [REDACTED] z [REDACTED] keep [REDACTED] end")
 })
 
 test("chat.message resolves an unobserved child and skips its prompt", async (t) => {

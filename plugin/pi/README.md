@@ -117,8 +117,8 @@ therefore cannot establish prompt ownership. Failed or ambiguous delivery cannot
 reuse a previous turn's proof, even for repeated identical prompts.
 
 Digest matching identifies the original input, **not full-fidelity storage**:
-native persistence still redacts private tags before truncating to 2000 JavaScript
-string units plus an ellipsis when needed. Consumers must account for this policy
+native persistence still redacts private tags, and the store truncates content above
+its own limit (50,000 bytes by default). Consumers must account for this policy
 when deciding which capture is duplicate; ownership does not assert that private
 or truncated content was stored. Failed, unresolved, stale, closing, or timed-out
 claims cannot return `owned`. Timeout does not cancel an existing registration or
@@ -150,7 +150,7 @@ none, or a fail-closed error when several match. Use Pi's native `mem_*` tools i
 
 ## Per-save prompt capture
 
-Native `mem_save` honors `capture_prompt` (optional boolean, default `true`). It sends the available current turn's already-redacted, truncated prompt for the same session/project to Go core, which best-effort stores it using exact session/project/stored-content dedupe. Missing context or a capture failure does not fail the observation save. Prompt rows are independent; no observation-ID link is created.
+Native `mem_save` honors `capture_prompt` (optional boolean, default `true`). It sends the available current turn's already-redacted, full prompt for the same session/project to Go core, which best-effort stores it using exact session/project/stored-content dedupe. Missing context or a capture failure does not fail the observation save. Prompt rows are independent; no observation-ID link is created.
 
 `capture_prompt=false` skips only that save's capture attempt. It does **not** disable `before_agent_start` lifecycle capture or remove previously captured prompts. Synthetic/short turns, another runtime/project, and shutdown/reload cannot reuse the preceding turn's prompt. Enqueuing steer/follow-up input preserves the active run's capture. The initial user `message_start` after `before_agent_start` also preserves it; each subsequent user `message_start` marks consumption of queued input and clears both prompt context and ownership proof. Queued turns never inherit or capture prompt context, even when their text repeats the previous prompt. The next normal `before_agent_start` establishes its own context.
 

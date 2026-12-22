@@ -1077,10 +1077,6 @@ function fallbackProjectName(directory: string): string {
   return rawBasenameProjectName(directory).toLowerCase();
 }
 
-function truncate(str: string, max: number): string {
-  return str.length > max ? `${str.slice(0, max)}...` : str;
-}
-
 function errorStatusLabel(message: string): string {
   if (/ambiguous project/i.test(message)) return "ambiguous project";
   return "error";
@@ -3314,9 +3310,8 @@ export default function registerEngram(pi: ExtensionAPI) {
       const body: PromptBody = {
         project_provenance: captureProjectProvenance(ctx.cwd, project),
         session_id: effectiveID,
-        // Redact before truncating: a <private> block straddling the limit
-        // would otherwise lose its closing tag and leak.
-        content: truncate(stripPrivateTags(finalContent), 2000),
+        // Sent whole: the store owns the content length limit.
+        content: stripPrivateTags(finalContent),
         project,
       };
       if (state && (state.closing || state.epoch !== epoch || state.promptTurn !== promptTurn)) return result;
@@ -3329,7 +3324,7 @@ export default function registerEngram(pi: ExtensionAPI) {
       const acknowledgement = await bestEffortEngramFetch<{ id?: unknown; status?: unknown }>("/prompts", { method: "POST", body }, ctx);
       // null includes errors and successful JSON null/204: only the core's saved-ID
       // acknowledgement proves capture. The digest matches the original trimmed input,
-      // while persistence retains its existing redaction/truncation policy.
+      // while persistence retains its existing redaction policy.
       if (state && !state.closing && state.epoch === epoch && state.promptTurn === promptTurn
         && getSessionId(ctx) === sessionId && project === body.project
         && !projectDetectionPending && !projectResolutionError
