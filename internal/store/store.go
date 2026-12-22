@@ -14565,18 +14565,41 @@ func normalizeExistingSyncID(existing, prefix string) string {
 	return newSyncID(prefix)
 }
 
-// privateTagRegex matches <private>...</private> tags and their contents.
-// Supports multiline and nested content. Case-insensitive.
-var privateTagRegex = regexp.MustCompile(`(?is)<private>.*?</private>`)
+// privateTagRegex matches one opening or closing private tag. Case-insensitive.
+var privateTagRegex = regexp.MustCompile(`(?i)</?private>`)
 
 // stripPrivateTags removes all <private>...</private> content from a string.
 // This ensures sensitive information (API keys, passwords, personal data)
-// is never persisted to the memory database.
+// is never persisted to the memory database. Nested blocks end at the outer
+// closing tag. When an opening tag is left unpaired, everything up to the last
+// closing tag is redacted.
 func stripPrivateTags(s string) string {
-	result := privateTagRegex.ReplaceAllString(s, "[REDACTED]")
-	// Clean up multiple consecutive [REDACTED] and excessive whitespace
-	result = strings.TrimSpace(result)
-	return result
+	var b strings.Builder
+	copied, start, end, depth := 0, 0, 0, 0
+	redactBlock := func() {
+		b.WriteString(s[copied:start])
+		b.WriteString("[REDACTED]")
+		copied = end
+	}
+	for _, tag := range privateTagRegex.FindAllStringIndex(s, -1) {
+		if s[tag[0]+1] != '/' {
+			if depth == 0 {
+				start = tag[0]
+			}
+			depth++
+		} else if depth > 0 {
+			end = tag[1]
+			depth--
+			if depth == 0 {
+				redactBlock()
+			}
+		}
+	}
+	if depth > 0 && end > start {
+		redactBlock()
+	}
+	b.WriteString(s[copied:])
+	return strings.TrimSpace(b.String())
 }
 
 func validateFTSQueryLength(query string) error {

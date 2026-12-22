@@ -117,8 +117,8 @@ therefore cannot establish prompt ownership. Failed or ambiguous delivery cannot
 reuse a previous turn's proof, even for repeated identical prompts.
 
 Digest matching identifies the original input, **not full-fidelity storage**:
-native persistence still redacts private tags before truncating to 2000 JavaScript
-string units plus an ellipsis when needed. Consumers must account for this policy
+native persistence still redacts private tags, and the store truncates content above
+its own limit (50,000 bytes by default). Consumers must account for this policy
 when deciding which capture is duplicate; ownership does not assert that private
 or truncated content was stored. Failed, unresolved, stale, closing, or timed-out
 claims cannot return `owned`. Timeout does not cancel an existing registration or

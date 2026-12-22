@@ -34,3 +34,15 @@ test("redactValue recursively redacts strings in objects and arrays", () => {
     },
   });
 });
+
+test("redactPrivateTags redacts nested blocks through the outer closing tag", () => {
+  const long = "b".repeat(2100);
+  for (const [input, expected] of [
+    [`a <private>x <private>y</private>${long} PIN=42</private> z`, "a [REDACTED] z"],
+    ["a <PRIVATE>x</private> b <private>y</Private> c", "a [REDACTED] b [REDACTED] c"],
+    ["a <private>x <private>y</private> b", "a [REDACTED] b"],
+    ["a </private> b <private>c", "a </private> b <private>c"],
+  ]) {
+    assert.equal(redactPrivateTags(input), expected);
+  }
+});

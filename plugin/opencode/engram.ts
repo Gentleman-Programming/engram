@@ -346,10 +346,26 @@ function startManagedDaemon(): Promise<"started" | "unsupported" | "failed"> {
  * Strip <private>...</private> tags before sending to engram.
  * Double safety: the Go binary also strips, but we strip here too
  * so sensitive data never even hits the wire.
+ * Nested blocks end at the outer closing tag. When an opening tag is left
+ * unpaired, everything up to the last closing tag is redacted.
  */
 function stripPrivateTags(str: string): string {
   if (!str) return ""
-  return str.replace(/<private>[\s\S]*?<\/private>/gi, "[REDACTED]").trim()
+  let result = "", copied = 0, start = 0, end = 0, depth = 0
+  const redactBlock = () => {
+    result += str.slice(copied, start) + "[REDACTED]"
+    copied = end
+  }
+  for (const tag of str.matchAll(/<(\/?)private>/gi)) {
+    if (!tag[1]) {
+      if (depth++ === 0) start = tag.index
+    } else if (depth > 0) {
+      end = tag.index + tag[0].length
+      if (--depth === 0) redactBlock()
+    }
+  }
+  if (depth > 0 && end > start) redactBlock()
+  return (result + str.slice(copied)).trim()
 }
 
 // SQLite datetime('now') returns "YYYY-MM-DD HH:MM:SS" in UTC with no zone

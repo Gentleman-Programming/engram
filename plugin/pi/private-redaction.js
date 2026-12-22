@@ -1,11 +1,27 @@
-const PRIVATE_TAG_PATTERN = /<private>[\s\S]*?<\/private>/gi;
+const PRIVATE_TAG_PATTERN = /<(\/?)private>/gi;
 
 /**
  * Redact explicit private blocks before content leaves the Pi session.
  * This is a convenience convention, not a general-purpose secret scanner.
+ * Nested blocks end at the outer closing tag. When an opening tag is left
+ * unpaired, everything up to the last closing tag is redacted.
  */
 export function redactPrivateTags(value) {
-  return value.replace(PRIVATE_TAG_PATTERN, "[REDACTED]");
+  let result = "", copied = 0, start = 0, end = 0, depth = 0;
+  const redactBlock = () => {
+    result += `${value.slice(copied, start)}[REDACTED]`;
+    copied = end;
+  };
+  for (const tag of value.matchAll(PRIVATE_TAG_PATTERN)) {
+    if (!tag[1]) {
+      if (depth++ === 0) start = tag.index;
+    } else if (depth > 0) {
+      end = tag.index + tag[0].length;
+      if (--depth === 0) redactBlock();
+    }
+  }
+  if (depth > 0 && end > start) redactBlock();
+  return result + value.slice(copied);
 }
 
 /**
