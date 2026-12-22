@@ -15,8 +15,11 @@ To turn it off, set `ENGRAM_NO_UPDATE_CHECK=1`. [GitHub's privacy statement](htt
 | Feature | What leaves your machine | Where it goes |
 | --- | --- | --- |
 | [Git Sync](../DOCS.md#git-sync-chunked) | Memories you export, once you commit and push them | The Git remote you choose |
-| [Engram Cloud](engram-cloud/README.md) | Data from the projects you enroll | The server you configure; autosync is off by default |
+| [Engram Cloud](engram-cloud/README.md) | Data from the projects you enroll | The server you configure |
 | Semantic conflict scan (`engram conflicts scan --semantic`) | The memories being compared | The provider behind the `claude` or `opencode` CLI you select |
+| A remote `ENGRAM_URL` | Prompts, memories, and session and project details from the agent integrations that use it | The server at that URL. Unset it to use the local server again |
+
+The Claude Code, Codex, and Pi integrations start Engram with Cloud autosync on. It transfers nothing until you configure a Cloud server and token and enroll a project. After that, enrolled projects sync automatically. To stop it, remove the token or server configuration.
 
 ## Your AI agent
 
@@ -24,4 +27,4 @@ Engram returns memories to the agent you connect it to. That agent may send them
 
 ## Delete your data
 
-Delete the Engram data directory (`~/.engram`, or the path in `ENGRAM_DATA_DIR`) to remove local memories. Copies you pushed to a Git remote or an Engram Cloud server must be removed there.
+Delete the Engram data directory (`~/.engram`, or the path in `ENGRAM_DATA_DIR`) to remove the local database. Delete other copies separately: Git Sync chunks and their Git history, `engram export` files, Obsidian exports, and anything stored on an Engram Cloud server or another remote server.
