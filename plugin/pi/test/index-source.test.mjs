@@ -2156,6 +2156,7 @@ test("the tool layer distinguishes uncertain writes from safe reads and registra
   const write = unreachableMessage({ operation: "write", outcome: "unknown", timeoutMs: 1000 });
   assert.match(write, /outcome is unknown/);
   assert.match(write, /do NOT blindly retry/);
+  assert.match(write, /mem_search using match_mode: "all" and distinctive words from the title/);
   const registration = unreachableMessage({ operation: "session-registration", outcome: "unknown", timeoutMs: 5000 });
   assert.match(registration, /No memory write was sent/);
   assert.doesNotMatch(registration, /do NOT blindly retry/);

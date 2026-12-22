@@ -76,7 +76,7 @@ worry when you see them on tables with >100k rows.
 
 ## Language strategy for shared memory
 
-FTS5, the SQLite full-text search engine Engram uses, is language-agnostic but not multilingual. A search in English will not match an observation saved in Spanish, and vice versa. For a globally distributed team, this matters: if every developer saves project-scope memories in their native language, the shared knowledge base fragments and search stops working as a team tool.
+FTS5, the SQLite full-text search engine Engram uses, is language-agnostic but not multilingual. Search matches words, not meaning: a query finds an observation in another language only through words both share, such as a technical term or a name. For a globally distributed team, this matters: if every developer saves project-scope memories in their native language, the shared knowledge base fragments and search stops working as a team tool.
 
 ### Convention
 
@@ -85,7 +85,7 @@ FTS5, the SQLite full-text search engine Engram uses, is language-agnostic but n
 
 ### Why this matters
 
-Picture a project with English, Spanish, Russian, and Japanese speakers. Without a language convention, a developer searches `auth middleware decision` and only finds the entries an English-speaking teammate saved. The Russian developer's equally valuable note titled `решение по auth middleware` stays invisible. The shared knowledge base fragments along language lines.
+Picture a project with English, Spanish, Russian, and Japanese speakers. Without a language convention, a developer searches `auth middleware decision`. The Russian developer's note titled `решение по auth middleware` can appear through `auth` and `middleware`, but `decision` does not match `решение`, so it does not count as a full match. A note written entirely in Russian does not appear at all. The shared knowledge base fragments along language lines.
 
 Picking one language for shared memory keeps the search index coherent. Personal scope stays free for whatever language helps you think.
 

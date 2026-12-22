@@ -11,6 +11,8 @@ Constraint from the user: no embeddings, no external database, no resident resou
   - A query with only short terms keeps today's LIKE behavior exactly.
   - Applies to both `SearchContext` and `SearchPreviewsContext`.
 - S2. Relevance is the default. When `match_mode` is omitted, a memory matches with any term. The first half of the limit (rounded up) is reserved for the best ranked memories that contain every term, in the order explicit `all` gives them. The remaining places are filled with the `any` ranking, without repeating a memory. With fewer full matches than reserved places, `any` results take the free ones. This replaces the earlier "retry when empty" and "exactly like `any`" versions.
+  - The reserved places use the query exactly as written, with no trimming: they are what explicit `all` returns for the same text. "error: timeout" keeps the memory that contains "error: timeout" first.
+  - The relevance pass of the omitted mode ranks with at most 12 distinct terms. A longer query keeps its 12 longest terms (ties by position). Explicit `any` and `all` have no such limit.
   - Example with limit 10 and 8 full matches: positions 1-5 are the 5 best full matches, positions 6-10 follow the `any` ranking and may include the other 3.
   - Explicit `any` stays the plain relevance ranking, with no reserved places.
   - It lives in the store, once, so MCP, HTTP, Pi, CLI and TUI behave the same. The retry code (`agentops.Search`, `searchBroadening`, `broadened`, `hasSearchText`, `BroaderMatchNote`) goes away if nothing else needs it.
@@ -18,7 +20,8 @@ Constraint from the user: no embeddings, no external database, no resident resou
   - A query made only of quotes or spaces keeps returning empty without error when the mode is omitted.
   - A result set is no longer proof that the topic exists. With the mode omitted or `any`, the MCP text and the compact summary must say that results are ordered by relevance, may not contain every term, and that other keywords are worth trying if they are off topic. Explicit `all` keeps today's text. The full HTTP response stays a plain array.
   - Every text that says the default is strict, or tells agents to retry with `any` after an empty search, must match the new behavior.
-- S6. With the mode omitted or `any`, sentence punctuation around a term does not prevent a match: leading `¿` and `¡`, trailing `?`, `!`, `.`, `,`, `;`, `:`. "nube?" matches "nube". Other characters, inner punctuation and explicit `all` are unchanged.
+- S6. With the mode omitted or `any`, sentence punctuation around a term does not prevent a match: leading `¿` and `¡`, trailing `?`, `!`, `.`, `,`, `;`, `:`. "nube?" matches "nube". A term is not trimmed when that would leave fewer than 3 characters: "Go:" stays "Go:". Other characters, inner punctuation and explicit `all` are unchanged.
+- S7. Texts that use a search to decide whether something exists must ask for `match_mode: "all"`, because default hits no longer prove it: the uncertain-save recovery texts in the Pi, Claude Code, Codex and OpenCode plugins. The Pi protocol and README must not wait for an empty result before widening to `all_projects`: do it when the scoped search is empty or still off topic after other keywords.
 - S3. The `mem_search` tool must stop inviting full sentences. It currently says "Search query — natural language or keywords". It must ask for 2-3 distinctive keywords in the language the memories are stored in, and suggest translating the user's question. The Go tool, the Pi tool and the generated agent contract must agree.
 - S4. Recall is measured on a copy of a real store with questions the implementer did not choose, before and after S1-S3.
 - S5. If S1-S3 are not enough, design something new: "algo que nos ayude a esta problematica sin ocupar recursos".
@@ -29,6 +32,7 @@ Constraint from the user: no embeddings, no external database, no resident resou
 - [x] T2 (S4) route: parent plus blind question and query writers. Measurement.
 - [x] T3 (S5) route: parent. Prototypes measured; none of the new mechanisms earned its place (L6, L9).
 - [x] T4 (S2 rewritten, S6) route: worker. Relevance as the default.
+- [x] T6 (S2 literal reserve and 12-term limit, S6 short terms, S7) route: worker. Fixes from the first verification (L16, L17).
 - [ ] T5 route: independent verifier. Contract change, all S#.
 
 ## Log
@@ -59,3 +63,7 @@ Constraint from the user: no embeddings, no external database, no resident resou
 - L13. User authorization, verbatim: "ok y cuando veas todo bien ahi si merge y todo el resto". Covers merging #2628 and the search PR once checks are good, commenting on and closing #2006, and explaining on #233. A release was not part of the plan discussed.
 - L14. Final binary (T4) on the same 100 questions, first query, default mode, top 1 / 3 / 10: S3 guide 37 / 57 / 82, old guide 14 / 28 / 41, none empty. Regression sets against 3.8.0: titles 84 to 97 in the top 1; topic keys, one rare word, three and five words unchanged; one two-word query of 100 moves down; nothing leaves the top 10. Median latency on a 27,871-memory store: two words 11 to 27 ms, three words 18 to 49 ms, titles 42 to 120 ms.
 - L15. Accepted side effects: explicit `any` with only quotes or spaces returns empty instead of a syntax error; explicit `all` with a short term is ordered by relevance instead of date, so a result set cut by the limit can differ.
+- L16. First independent verification of c20ad04b: not ready. The reserved pass used trimmed terms, so "error: timeout" lost its literal match when many memories matched without the colon, and "Go:" fell to the date-ordered path. A 100-word query took 2.4 s on 20,000 synthetic memories and held the only store connection. Several recovery texts used a search to decide whether a save exists. `docs/TEAM-USAGE.md` had a false example. Accepted: explicit `all` with a short term now ignores accents and case in the other terms ("migración de" finds more); places 6-10 can change when a query has more than 5 full matches.
+- L17. Term limit measured on the real copy. 16 and 12 terms give the same recall as no limit in every set; 8 loses 5 points on raw questions. With 12, a 100-word query goes from 790 to 222 ms at p95.
+- L18. T6 binary on the same 100 questions: unchanged (37 / 57 / 82 with the S3 guide, 14 / 28 / 41 with the old one). Previous regression sets unchanged. New sets against 3.8.0, top 1 / 3 / 10: two-word phrases with punctuation 58 / 69 / 80 to 60 / 69 / 74, four-word ones 77 / 90 / 96 to 82 / 93 / 95; the lost cases were at places 6-10. A 100-word query takes 445 ms at p50 (50 before).
+- L19. In 24 of 847 queries a memory from the old top 5 left the new top 10. All 24 contain a term under 3 characters, which 3.8.0 ordered by date (S1). The searched memory was never one of them.

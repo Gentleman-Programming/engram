@@ -486,7 +486,7 @@ use the LIKE term cap. Valid inputs are not silently truncated by this policy.
   - Compact previews are bounded to 300 Unicode characters and do not include full `content`. Fetch `GET /observations/{id}` to read the full observation. HTTP adds neither an outer project envelope nor a session nudge.
   - Empty compact searches return `{"result":"No memories found for: \"QUERY\"","results":[]}`. Other nonempty `response_format` values return `400` before project resolution or database work.
   - Existing project/scope, `all_projects=true`, type and limit selection rules are unchanged; `project` and `all_projects=true` cannot be combined.
-  - When `match_mode` is omitted or empty, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. `match_mode=any` uses the relevance ranking alone, and its compact `result` says `ordered by relevance` instead. `match_mode=all` requires every term and may return nothing. Hits do not prove that the topic exists unless `match_mode=all`; the full array carries no note about this.
+  - When `match_mode` is omitted or empty, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. The reserved places use the query exactly as written, like `all`. The relevance ranking of this default uses at most the 12 longest distinct terms; explicit `any` and `all` use every term. `match_mode=any` uses the relevance ranking alone, and its compact `result` says `ordered by relevance` instead. `match_mode=all` requires every term and may return nothing. Hits do not prove that the topic exists unless `match_mode=all`; the full array carries no note about this.
 
 ### Timeline
 
@@ -1442,7 +1442,7 @@ Search persistent memory across all sessions. Supports FTS5 full-text search wit
 
 Query with 2-3 distinctive keywords in the language the memories are stored in, not a full sentence.
 
-When `match_mode` is omitted, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. With a limit of 10 and 8 full matches, positions 1-5 are the best full matches. `"any"` uses the relevance ranking alone. `"all"` requires every term and may return nothing.
+When `match_mode` is omitted, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. The reserved places use the query exactly as written, like `all`. The relevance ranking of this default uses at most the 12 longest distinct terms; explicit `any` and `all` use every term. With a limit of 10 and 8 full matches, positions 1-5 are the best full matches. `"any"` uses the relevance ranking alone. `"all"` requires every term and may return nothing.
 
 Hits do not prove that the topic exists unless `match_mode` is `"all"`, so the default result text starts with `Found N memories, best full matches first, then by relevance (they may not contain every term; if they are off topic, try other keywords)`. The default is the same for `GET /search`, `engram search` (`--match all|any`) and the TUI. `mem_search_prompts` still requires every term.
 
@@ -1936,7 +1936,7 @@ Use `engram projects rescue-ownership --project <name> [--session <id>] [--obser
 - Searches across title, content, tool_name, type, and project
 - Indexed searches of observations and prompts ignore accents (`video` matches `vídeo`, and vice versa) while preserving substring matching. Original stored text is unchanged. Existing stores rebuild both derived FTS indexes transactionally on first open after upgrading; large stores may take longer to open once.
 - Trigram matching requires at least three characters. In observation searches, a query that mixes shorter and longer terms ranks by the longer ones: `any` ignores the shorter ones, and `all` (like the full matches of the default mode) still requires each of them. Queries with only shorter terms, and prompt searches with any shorter term, use a newest-first LIKE fallback.
-- Query sanitization: wraps each word in quotes to avoid FTS5 syntax errors. Unless `match_mode` is `all`, observation searches also drop sentence punctuation around a term (leading `¿` `¡`, trailing `?` `!` `.` `,` `;` `:`)
+- Query sanitization: wraps each word in quotes to avoid FTS5 syntax errors. Unless `match_mode` is `all`, observation searches also drop sentence punctuation around a term (leading `¿` `¡`, trailing `?` `!` `.` `,` `;` `:`) when at least three characters remain; the reserved places of the default mode keep it
 - Supports type and project filters
 
 ### Timeline (Progressive Disclosure)

@@ -598,7 +598,7 @@ not a model-supplied `session_id`. Use native `mem_*` tools rather than alternat
 MCP names. Search when materially useful for recall or related work; mere project mentions do not require a search.
 Recall starts with mem_context, then mem_search; ordinary search is project-scoped and returns memories with any term, best full matches first.
 Hits do not prove the topic exists; if they are off topic, try other keywords.
-An empty scoped search gets one `all_projects: true` retry before
+If a scoped search is empty or still off topic, search once more with `all_projects: true` before
 concluding that no memory exists. Narrow follow-ups by project/type, then use
 mem_get_observation for full content.
 
@@ -668,7 +668,7 @@ Guidance depends on the archive outcome:
 
 - **Confirmed archive:** the summary is already saved; no manual `mem_session_summary` call is needed.
 - **Definite archive failure:** the manual `FIRST ACTION REQUIRED` fallback remains available.
-- **Timeout or unknown archive outcome:** verify with `mem_search` or `mem_doctor` before retrying so a possibly completed write is not duplicated.
+- **Timeout or unknown archive outcome:** verify with `mem_search` (`match_mode: "all"` and distinctive words from the title) or `mem_doctor` before retrying so a possibly completed write is not duplicated.
 - **Unavailable session, project, or registration:** no attributed archive is attempted; verify the active Engram session and project before saving manually.
 
 Unsupported event shapes fail gracefully and receive the same safe unavailable guidance rather than an attributed write.

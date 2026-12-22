@@ -89,7 +89,7 @@ IDENTITY
 engram_print_core_context() {
   printf '%s\n' 'Engram core is active. Use the six registered memory tools as needed. The host manages sessions. Never invent a session ID.'
   if [ "$1" = compact ]; then
-    printf '%s\n' 'After host registration is confirmed, archive this compacted summary once using mem_save with type session_summary, title and content. If a previous save is uncertain, verify with mem_search before saving. Keep the session open.'
+    printf '%s\n' 'After host registration is confirmed, archive this compacted summary once using mem_save with type session_summary, title and content. If a previous save is uncertain, verify with mem_search using match_mode: "all" and distinctive words from the title before saving. Keep the session open.'
   fi
   if [ -n "$2" ]; then
     printf '\n%s\n' "$2"

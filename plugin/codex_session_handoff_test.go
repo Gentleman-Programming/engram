@@ -481,6 +481,9 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 						if event == "compact" && !strings.Contains(output, "mem_save with type session_summary") {
 							t.Fatal("missing core summary")
 						}
+						if event == "compact" && !strings.Contains(output, `mem_search using match_mode: "all" and distinctive words from the title`) {
+							t.Fatal("uncertain saves must be verified strictly")
+						}
 						if len(requests) != 1 {
 							t.Fatalf("registration requests: %d", len(requests))
 						}

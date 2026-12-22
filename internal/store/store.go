@@ -50,6 +50,11 @@ const (
 	// SearchPrompts first failed at 997 terms. The cap of 768 leaves at least
 	// 221 terms of headroom below the observed worst path.
 	maxFTSShortTermQueryTerms = 768
+
+	// maxDefaultRelevanceTerms bounds the relevance pass of the default search.
+	// The store has one connection and latency grows with every ranked term, so
+	// a pasted paragraph would hold up every other caller.
+	maxDefaultRelevanceTerms = 12
 )
 
 const (
@@ -6661,22 +6666,38 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, shortTerms []strin
 
 // searchFullMatchesFirst is the default search: any term matches, but relevance
 // alone can rank partial matches above full ones, so the first half of the limit
-// (rounded up) is reserved for the best "all" results. The "any" ranking fills
-// the remaining places without repeating a memory.
+// (rounded up) is reserved for what "all" returns for the query as written. The
+// "any" ranking of its longest terms fills the remaining places without
+// repeating a memory.
 func searchFullMatchesFirst[T any](query string, opts SearchOptions, limit int, id func(T) int64, search func(string, SearchOptions) ([]T, error)) ([]T, error) {
+	// Shortening the query below must not hide that it was over the limit.
+	if hasShortFTSTerm(query) {
+		if err := validateShortTermFTSQuery(query); err != nil {
+			return nil, err
+		}
+	}
+	literal, trimmed := distinctTerms(searchTerms(query)), distinctTerms(relevanceTerms(query))
+	relevanceQuery := query
+	if len(trimmed) > maxDefaultRelevanceTerms {
+		longest := slices.Clone(trimmed)
+		slices.SortStableFunc(longest, func(a, b string) int {
+			return utf8.RuneCountInString(b) - utf8.RuneCountInString(a)
+		})
+		relevanceQuery = strings.Join(longest[:maxDefaultRelevanceTerms], " ")
+	}
 	opts.Limit, opts.MatchMode = limit, "any"
-	ranked, err := search(query, opts)
+	ranked, err := search(relevanceQuery, opts)
 	if err != nil {
 		return nil, err
 	}
-	terms := relevanceTerms(query)
-	distinct := slices.Compact(slices.Sorted(slices.Values(terms)))
-	if len(ranked) < min(2, limit) || len(distinct) < 2 {
-		// Every full match is already in ranked and in the same order.
+	// Full matches are a subset of the relevance matches, so they cannot change
+	// fewer than two of them. A single term ranks the same in both modes unless
+	// trimming changed it.
+	if len(ranked) < min(2, limit) || (len(literal) < 2 && slices.Equal(literal, trimmed)) {
 		return ranked, nil
 	}
 	opts.Limit, opts.MatchMode = (limit+1)/2, "all"
-	results, err := search(strings.Join(terms, " "), opts)
+	results, err := search(query, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -6742,11 +6763,25 @@ func relevanceTerms(query string) []string {
 	return terms
 }
 
+// distinctTerms drops repeated terms and keeps the first position of each.
+func distinctTerms(terms []string) []string {
+	seen := make(map[string]bool, len(terms))
+	var distinct []string
+	for _, term := range terms {
+		if !seen[term] {
+			seen[term] = true
+			distinct = append(distinct, term)
+		}
+	}
+	return distinct
+}
+
 // trimSentencePunctuation removes the punctuation a sentence puts around a
-// word. A term made only of punctuation is returned unchanged.
+// word. A term that would become too short for FTS5 is returned unchanged, so
+// "Go:" keeps its ranked literal search.
 func trimSentencePunctuation(term string) string {
 	trimmed := strings.Trim(strings.TrimRight(strings.TrimLeft(term, "¿¡"), "?!.,;:"), `"`)
-	if trimmed == "" {
+	if isShortFTSTerm(trimmed) {
 		return term
 	}
 	return trimmed

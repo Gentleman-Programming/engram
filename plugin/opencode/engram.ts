@@ -1155,7 +1155,7 @@ export const Engram: Plugin = async (ctx) => {
           output.context.push("Preserve the summary in this handoff. Wait for the host to confirm session registration before saving.")
           return
         }
-        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search. Keep the session open.")
+        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search using match_mode: \"all\" and distinctive words from the title. Keep the session open.")
         return
       }
       // Tell the compressor to instruct the new agent to persist the

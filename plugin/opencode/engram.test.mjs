@@ -2059,6 +2059,7 @@ test("core uses only advertised memory tools for recall and compaction", async t
   const output = { context: [] }
   await runtime.compact({ sessionID: "runtime" }, output)
   assert.match(output.context.at(-1), /engram_mem_save with type session_summary/)
+  assert.match(output.context.at(-1), /engram_mem_search using match_mode: "all" and distinctive words from the title/)
   assert.doesNotMatch([...prompt.system, ...output.context].join(" "), /mem_session_|mem_judge|mem_doctor|mem_save_prompt/)
   confirmed = false
   const unavailable = {context: []}
