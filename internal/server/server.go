@@ -961,7 +961,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusInternalServerError, searchErr.Error())
 			return
 		}
-		summary := fmt.Sprintf("Found %d memories.", len(previews))
+		summary := agentops.SearchSummary(len(previews), matchMode) + "."
 		if len(previews) == 0 {
 			summary = fmt.Sprintf("No memories found for: %q", query)
 		}

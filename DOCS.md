@@ -469,8 +469,8 @@ The Claude native PreToolUse gate verifies the local `/health` instance ID again
 ### Search
 
 Observation and prompt searches accept at most **65,536 raw UTF-8 bytes** before
-query sanitization. When a query contains a term shorter than three characters
-and uses the LIKE fallback, at most **768 terms** are accepted. Exceeding an
+query sanitization. When a query contains a term shorter than three
+characters, at most **768 terms** are accepted. Exceeding an
 applicable limit returns HTTP `400` with a JSON `error` telling the caller to
 shorten the query and retry; unrelated store failures still return `500`.
 This applies to both full and compact HTTP searches and the corresponding MCP
@@ -478,14 +478,15 @@ search tools (which return a tool error). Relation-candidate queries and batched
 conflict-scan source titles share the byte bound; their FTS-only path does not
 use the LIKE term cap. Valid inputs are not silently truncated by this policy.
 
-- `GET /search` — FTS5 search. Query: `?q=QUERY&type=TYPE&project=PROJECT&scope=SCOPE&org=ORG&limit=N&match_mode=all&response_format=compact`
+- `GET /search` — FTS5 search. Query: `?q=QUERY&type=TYPE&project=PROJECT&scope=SCOPE&org=ORG&limit=N&match_mode=any|all&response_format=compact`
   - `org` is trimmed; a nonblank value returns only observations with that org, and an omitted or blank value applies no org filter.
   - With `response_format` omitted or empty: `200` with the existing JSON array of full search results.
   - No-result example: `GET /search?q=definitely-no-hit` returns `200` with `[]` (never `null`).
-  - Opt in with `response_format=compact`: `200` with `{"result":"Found N memories.","results":[...]}`. Each entry has `id`, `sync_id`, `title`, `type`, `state`, `scope`, `pinned`, `preview`, and `truncated`; `project`, nonempty `topic_key`, and `review_after` are conditional. Optional `relations` contains `as_source` and `as_target` annotations, matching MCP compact search semantics.
+  - Opt in with `response_format=compact`: `200` with `{"result":"Found N memories, best full matches first, then by relevance (they may not contain every term; if they are off topic, try other keywords).","results":[...]}`, or `"Found N memories."` with `match_mode=all`. Each entry has `id`, `sync_id`, `title`, `type`, `state`, `scope`, `pinned`, `preview`, and `truncated`; `project`, nonempty `topic_key`, and `review_after` are conditional. Optional `relations` contains `as_source` and `as_target` annotations, matching MCP compact search semantics.
   - Compact previews are bounded to 300 Unicode characters and do not include full `content`. Fetch `GET /observations/{id}` to read the full observation. HTTP adds neither an outer project envelope nor a session nudge.
   - Empty compact searches return `{"result":"No memories found for: \"QUERY\"","results":[]}`. Other nonempty `response_format` values return `400` before project resolution or database work.
-  - Existing project/scope, `all_projects=true`, type, limit, and `match_mode=all|any` selection rules are unchanged; `project` and `all_projects=true` cannot be combined.
+  - Existing project/scope, `all_projects=true`, type and limit selection rules are unchanged; `project` and `all_projects=true` cannot be combined.
+  - When `match_mode` is omitted or empty, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. The reserved places use the query exactly as written, like `all`. The relevance ranking of this default uses at most the 12 longest distinct terms; explicit `any` and `all` use every term. `match_mode=any` uses the relevance ranking alone, and its compact `result` says `ordered by relevance` instead. `match_mode=all` requires every term and may return nothing. Hits do not prove that the topic exists unless `match_mode=all`; the full array carries no note about this.
 
 ### Timeline
 
@@ -1439,6 +1440,12 @@ Go/MCP-only: this foundation adds no Pi support or runtime negotiation.
 
 Search persistent memory across all sessions. Supports FTS5 full-text search with type/project/scope/limit filters.
 
+Query with 2-3 distinctive keywords in the language the memories are stored in, not a full sentence.
+
+When `match_mode` is omitted, any term matches, the first half of the limit (rounded up) is reserved for the best memories that contain every term, and the remaining places follow the relevance ranking without repeats. The reserved places use the query exactly as written, like `all`. The relevance ranking of this default uses at most the 12 longest distinct terms; explicit `any` and `all` use every term. With a limit of 10 and 8 full matches, positions 1-5 are the best full matches. `"any"` uses the relevance ranking alone. `"all"` requires every term and may return nothing.
+
+Hits do not prove that the topic exists unless `match_mode` is `"all"`, so the default result text starts with `Found N memories, best full matches first, then by relevance (they may not contain every term; if they are off topic, try other keywords)`. The default is the same for `GET /search`, `engram search` (`--match all|any`) and the TUI. `mem_search_prompts` still requires every term.
+
 Set `all_projects: true` to search across every project instead of the resolved one. This bypasses project detection entirely and ignores the `project` argument, so an agent can recall a decision logged elsewhere without knowing the project key. The response envelope reports `project_source: "all_projects"` and an empty `project` to reflect the cross-project scope.
 
 Scope values accepted by the `scope` parameter: `project` (default), `personal`, `global`. When `scope: personal` is passed without an explicit `project` override, the project filter is cleared and personal observations are searched across all projects (cross-project personal scope).
@@ -1533,7 +1540,7 @@ Delete an observation by ID with mandatory caller-supplied `expected_project`, f
 
 ### mem_save_prompt
 
-Save user prompts — records what the user asked so future sessions have context about user goals. It applies the same post-redaction byte limit and truncation metadata as `mem_save`; `mem_save_prompt` warns when it truncates.
+Save user prompts — records what the user asked so future sessions have context about user goals. It applies the same post-redaction byte limit and truncation metadata as `mem_save`; `mem_save_prompt` warns when it truncates. The Pi and OpenCode plugins send captured prompts whole, so this store limit (50,000 bytes by default) is the only one that applies.
 When a shared MCP server starts outside the workspace, pass an absolute existing `directory` (or `cwd` alias) on **each** `mem_save_prompt` call, for example `{ "content": "Investigate the failing tests", "directory": "/work/my-project" }`. `directory` wins over `cwd`; blank values retain the existing process-cwd fallback. Invalid types, relative/missing paths and files return a tool error without saving a prompt. Nonblank paths retain their meaningful bytes.
 
 The workspace narrows fallback session selection and is preserved in prompt provenance. An explicit registered session or verified host binding remains authoritative; a trusted process project override wins over directory-based detection. Existing ambiguity/recovery-token rules apply to the supplied path. `mem_current_project(directory=...)` is discovery only and never binds a later content-only write. Calls without workspace context retain legacy behavior and cannot infer an unseen IDE workspace. Other tools' directory support is unchanged.
@@ -1928,8 +1935,8 @@ Use `engram projects rescue-ownership --project <name> [--session <id>] [--obser
 
 - Searches across title, content, tool_name, type, and project
 - Indexed searches of observations and prompts ignore accents (`video` matches `vídeo`, and vice versa) while preserving substring matching. Original stored text is unchanged. Existing stores rebuild both derived FTS indexes transactionally on first open after upgrading; large stores may take longer to open once.
-- Trigram matching requires at least three characters; existing short-query fallback behavior is unchanged.
-- Query sanitization: wraps each word in quotes to avoid FTS5 syntax errors
+- Trigram matching requires at least three characters. In observation searches, a query that mixes shorter and longer terms ranks by the longer ones: `any` ignores the shorter ones, and `all` (like the full matches of the default mode) still requires each of them. Queries with only shorter terms, and prompt searches with any shorter term, use a newest-first LIKE fallback.
+- Query sanitization: wraps each word in quotes to avoid FTS5 syntax errors. Unless `match_mode` is `all`, observation searches also drop sentence punctuation around a term (leading `¿` `¡`, trailing `?` `!` `.` `,` `;` `:`) when at least three characters remain; the reserved places of the default mode keep it
 - Supports type and project filters
 
 ### Timeline (Progressive Disclosure)
@@ -2021,7 +2028,7 @@ Instead of a separate LLM service, the agent itself compresses observations. The
 
 Engram does not record a firehose of raw tool calls. Raw tool calls (`edit: {file: "foo.go"}`, `bash: {command: "go build"}`) are noisy and pollute FTS5 search. The agent's curated summaries are higher signal, more searchable, and don't bloat the database. Shell history and git provide the raw audit trail.
 
-`mem_save` can also best-effort store the current user prompt when its runtime supplies context for the same project/session and `capture_prompt` is not disabled. MCP uses process-local context (typically fed by `mem_save_prompt`); native Pi supplies its eligible current turn's redacted/truncated content. Go dedupes independent prompt rows by session/project/content; there is no explicit observation-ID link. The save still succeeds if context is missing or capture fails, and opting out does not disable Pi's independent lifecycle capture.
+`mem_save` can also best-effort store the current user prompt when its runtime supplies context for the same project/session and `capture_prompt` is not disabled. MCP uses process-local context (typically fed by `mem_save_prompt`); native Pi supplies its eligible current turn's redacted, full-length content. Go dedupes independent prompt rows by session/project/content; there is no explicit observation-ID link. The save still succeeds if context is missing or capture fails, and opting out does not disable Pi's independent lifecycle capture.
 
 ---
 

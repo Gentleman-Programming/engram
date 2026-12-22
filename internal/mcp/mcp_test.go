@@ -5695,7 +5695,7 @@ func TestMemSave_AutoDetectsProject(t *testing.T) {
 	}
 
 	// Verify the observation was stored under the detected project.
-	results, err := s.Search("auto-detect test", store.SearchOptions{Project: "test-auto-repo", Limit: 5})
+	results, err := s.Search("auto-detect test", store.SearchOptions{Project: "test-auto-repo", Limit: 5, MatchMode: "all"})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -5748,11 +5748,11 @@ func TestMemSave_ExplicitProjectOverridesDetectedProject(t *testing.T) {
 		t.Fatalf("expected explicit project envelope, got %v", body)
 	}
 
-	wrongResults, _ := s.Search("should be explicit project", store.SearchOptions{Project: "process-cwd-project", Limit: 5})
+	wrongResults, _ := s.Search("should be explicit project", store.SearchOptions{Project: "process-cwd-project", Limit: 5, MatchMode: "all"})
 	if len(wrongResults) > 0 {
 		t.Error("observation must not be stored under process cwd project when explicit project is present")
 	}
-	correctResults, _ := s.Search("should be explicit project", store.SearchOptions{Project: "explicit memory project", Limit: 5})
+	correctResults, _ := s.Search("should be explicit project", store.SearchOptions{Project: "explicit memory project", Limit: 5, MatchMode: "all"})
 	if len(correctResults) == 0 {
 		t.Error("observation must be stored under explicit project")
 	}
@@ -5782,7 +5782,7 @@ func TestMemSave_ExplicitProjectRejectsInvalidName(t *testing.T) {
 	if body["error_code"] != "invalid_project" {
 		t.Fatalf("expected invalid_project error, got %v", body)
 	}
-	obs, searchErr := s.Search("invalid explicit project must fail", store.SearchOptions{Project: "not-a-project", Limit: 5})
+	obs, searchErr := s.Search("invalid explicit project must fail", store.SearchOptions{Project: "not-a-project", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("invalid explicit project must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -5817,11 +5817,11 @@ func TestMemSave_ExplicitProjectTypoIsRejectedWithoutWrite(t *testing.T) {
 	if body["error_code"] != "unknown_project" {
 		t.Fatalf("expected unknown_project error, got %v", body)
 	}
-	wrongResults, _ := s.Search("explicit typo must fail", store.SearchOptions{Project: "process-cwd-projecct", Limit: 5})
+	wrongResults, _ := s.Search("explicit typo must fail", store.SearchOptions{Project: "process-cwd-projecct", Limit: 5, MatchMode: "all"})
 	if len(wrongResults) != 0 {
 		t.Fatal("explicit typo must not create a new project bucket")
 	}
-	autoResults, _ := s.Search("explicit typo must fail", store.SearchOptions{Project: "process-cwd-project", Limit: 5})
+	autoResults, _ := s.Search("explicit typo must fail", store.SearchOptions{Project: "process-cwd-project", Limit: 5, MatchMode: "all"})
 	if len(autoResults) != 0 {
 		t.Fatal("explicit typo failure must not fall back to cwd-detected project")
 	}
@@ -5856,11 +5856,11 @@ func TestMemSave_UsesSessionProjectWhenProjectOmitted(t *testing.T) {
 	if body["project"] != "session-owned-project" || body["project_source"] != "session" {
 		t.Fatalf("expected session project envelope, got %v", body)
 	}
-	wrongResults, _ := s.Search("session project precedence", store.SearchOptions{Project: "process-session-fallback", Limit: 5})
+	wrongResults, _ := s.Search("session project precedence", store.SearchOptions{Project: "process-session-fallback", Limit: 5, MatchMode: "all"})
 	if len(wrongResults) > 0 {
 		t.Fatal("observation must not fall back to process cwd when session has a project")
 	}
-	correctResults, _ := s.Search("session project precedence", store.SearchOptions{Project: "session-owned-project", Limit: 5})
+	correctResults, _ := s.Search("session project precedence", store.SearchOptions{Project: "session-owned-project", Limit: 5, MatchMode: "all"})
 	if len(correctResults) != 1 {
 		t.Fatalf("expected observation under session project, got %d", len(correctResults))
 	}
@@ -5895,7 +5895,7 @@ func TestMemSave_MissingSessionIDFailsLoudly(t *testing.T) {
 	if body["error_code"] != "unknown_session" {
 		t.Fatalf("expected unknown_session error, got %v", body)
 	}
-	wrongResults, _ := s.Search("missing session should fail", store.SearchOptions{Project: "process-session-missing", Limit: 5})
+	wrongResults, _ := s.Search("missing session should fail", store.SearchOptions{Project: "process-session-missing", Limit: 5, MatchMode: "all"})
 	if len(wrongResults) != 0 {
 		t.Fatal("missing session must not fall back to cwd-detected project")
 	}
@@ -6142,7 +6142,7 @@ func TestMemSave_ExplicitProjectMustMatchExistingSessionProject(t *testing.T) {
 	if body["error_code"] != "session_project_mismatch" {
 		t.Fatalf("expected session_project_mismatch, got %v", body)
 	}
-	obs, searchErr := s.Search("cross-project mismatch should fail", store.SearchOptions{Project: "other-project", Limit: 5})
+	obs, searchErr := s.Search("cross-project mismatch should fail", store.SearchOptions{Project: "other-project", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("mismatched explicit project must not receive write, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -6191,7 +6191,7 @@ func TestMemSave_ExplicitProjectAllowsExistingSharedSession(t *testing.T) {
 	if sessionErr != nil || session.Project != "session-project" || session.OwnershipMode != store.SessionOwnershipShared {
 		t.Fatalf("shared session after explicit write = %#v, err=%v", session, sessionErr)
 	}
-	obs, searchErr := s.Search("shared sessions accept explicit projects", store.SearchOptions{Project: "other-project", Limit: 5})
+	obs, searchErr := s.Search("shared sessions accept explicit projects", store.SearchOptions{Project: "other-project", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 1 {
 		t.Fatalf("shared-session explicit write observations=%d err=%v, want 1", len(obs), searchErr)
 	}
@@ -6339,11 +6339,11 @@ func TestMemSave_NonAmbiguousExplicitProjectIgnoresStaleRecoveryReason(t *testin
 	if body["project"] != "explicit-target-project" || body["project_source"] != project.SourceExplicitOverride {
 		t.Fatalf("expected explicit override envelope, got %v", body)
 	}
-	wrongResults, _ := s.Search("stale recovery reason keeps explicit project", store.SearchOptions{Project: filepath.Base(dir), Limit: 5})
+	wrongResults, _ := s.Search("stale recovery reason keeps explicit project", store.SearchOptions{Project: filepath.Base(dir), Limit: 5, MatchMode: "all"})
 	if len(wrongResults) != 0 {
 		t.Fatal("stale recovery reason must not redirect write to cwd-detected project")
 	}
-	correctResults, _ := s.Search("stale recovery reason keeps explicit project", store.SearchOptions{Project: "explicit-target-project", Limit: 5})
+	correctResults, _ := s.Search("stale recovery reason keeps explicit project", store.SearchOptions{Project: "explicit-target-project", Limit: 5, MatchMode: "all"})
 	if len(correctResults) != 1 {
 		t.Fatalf("expected explicit project write, got %d", len(correctResults))
 	}
@@ -6378,7 +6378,7 @@ func TestMemSave_NonAmbiguousExplicitProjectStillFailsSessionMismatchWithStaleRe
 	if body["error_code"] != "session_project_mismatch" {
 		t.Fatalf("expected session_project_mismatch, got %v", body)
 	}
-	obs, searchErr := s.Search("stale recovery reason must not bypass mismatch", store.SearchOptions{Project: "other-project", Limit: 5})
+	obs, searchErr := s.Search("stale recovery reason must not bypass mismatch", store.SearchOptions{Project: "other-project", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("mismatched explicit project must not receive write, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -6415,11 +6415,11 @@ func TestMemSave_RepoConfigBeatsGitRemoteFallback(t *testing.T) {
 	if body["project"] != "configured mcp project" || body["project_source"] != project.SourceConfig {
 		t.Fatalf("expected config project envelope, got %v", body)
 	}
-	wrongResults, _ := s.Search("config project precedence", store.SearchOptions{Project: "remote-fallback-project", Limit: 5})
+	wrongResults, _ := s.Search("config project precedence", store.SearchOptions{Project: "remote-fallback-project", Limit: 5, MatchMode: "all"})
 	if len(wrongResults) > 0 {
 		t.Fatal("observation must not fall back to git remote when repo config exists")
 	}
-	correctResults, _ := s.Search("config project precedence", store.SearchOptions{Project: "configured mcp project", Limit: 5})
+	correctResults, _ := s.Search("config project precedence", store.SearchOptions{Project: "configured mcp project", Limit: 5, MatchMode: "all"})
 	if len(correctResults) != 1 {
 		t.Fatalf("expected observation under config project, got %d", len(correctResults))
 	}
@@ -6835,7 +6835,7 @@ func TestMemSave_AmbiguousWithValidUserChoiceSucceeds(t *testing.T) {
 	if body["project_path"] != filepath.Join(parent, "repo-choice-b") {
 		t.Fatalf("expected project_path to point at selected repo root, got %v", body)
 	}
-	obs, err := s.Search("chosen project memory", store.SearchOptions{Project: "repo-choice-b", Limit: 5})
+	obs, err := s.Search("chosen project memory", store.SearchOptions{Project: "repo-choice-b", Limit: 5, MatchMode: "all"})
 	if err != nil || len(obs) != 1 {
 		t.Fatalf("expected observation in selected project, obs=%d err=%v", len(obs), err)
 	}
@@ -6871,7 +6871,7 @@ func TestMemSave_AmbiguousRecoveryRejectsSyntheticUserChoiceReason(t *testing.T)
 	if body["error_code"] != "missing_recovery_token" {
 		t.Fatalf("expected missing_recovery_token, got %v", body)
 	}
-	obs, searchErr := s.Search("synthetic recovery reason must fail", store.SearchOptions{Project: "repo-synthetic-b", Limit: 5})
+	obs, searchErr := s.Search("synthetic recovery reason must fail", store.SearchOptions{Project: "repo-synthetic-b", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("synthetic recovery reason must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -6908,7 +6908,7 @@ func TestMemSave_AmbiguousRecoveryRejectsWrongToken(t *testing.T) {
 	if body["error_code"] != "invalid_recovery_token" {
 		t.Fatalf("expected invalid_recovery_token, got %v", body)
 	}
-	obs, searchErr := s.Search("wrong token must fail", store.SearchOptions{Project: "repo-token-b", Limit: 5})
+	obs, searchErr := s.Search("wrong token must fail", store.SearchOptions{Project: "repo-token-b", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("wrong token must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -6959,7 +6959,7 @@ func TestMemSave_AmbiguousRecoveryRejectsStaleToken(t *testing.T) {
 	if body["error_code"] != "invalid_recovery_token" {
 		t.Fatalf("expected invalid_recovery_token, got %v", body)
 	}
-	obs, searchErr := s.Search("stale token must fail", store.SearchOptions{Project: "repo-stale-b", Limit: 5})
+	obs, searchErr := s.Search("stale token must fail", store.SearchOptions{Project: "repo-stale-b", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("stale token must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7064,7 +7064,7 @@ func TestMemSave_AmbiguousChoiceRequiresExactAvailableProject(t *testing.T) {
 	if strings.Contains(body["message"].(string), "foo--bar") {
 		t.Fatalf("message should report the rejected trimmed choice, not a normalized available value: %v", body)
 	}
-	obs, searchErr := s.Search("normalized choice must fail", store.SearchOptions{Project: "foo-bar", Limit: 5})
+	obs, searchErr := s.Search("normalized choice must fail", store.SearchOptions{Project: "foo-bar", Limit: 5, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("normalized collision must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7195,7 +7195,7 @@ func TestMemSave_AmbiguousRecoveryRejectsNormalizationCollisions(t *testing.T) {
 		}
 	}
 
-	obs, searchErr := s.Search("ambiguous collision must fail", store.SearchOptions{Project: "foo-bar", Limit: 10})
+	obs, searchErr := s.Search("ambiguous collision must fail", store.SearchOptions{Project: "foo-bar", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("collision recovery must not write to collapsed bucket, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7242,7 +7242,7 @@ func TestMemSave_ExplicitBackedProjectRejectsAmbiguousNormalizationCollision(t *
 	if body["error_code"] != "project_name_collision" {
 		t.Fatalf("expected project_name_collision, got %v", body)
 	}
-	obs, searchErr := s.Search("explicit backed collision must fail", store.SearchOptions{Project: "foo-bar", Limit: 10})
+	obs, searchErr := s.Search("explicit backed collision must fail", store.SearchOptions{Project: "foo-bar", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("explicit collision must not write to collapsed bucket, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7284,7 +7284,7 @@ func TestMemSave_ExplicitProjectRejectsCollapsedStoreBucket(t *testing.T) {
 	if body["error_code"] != "project_name_collision" {
 		t.Fatalf("expected project_name_collision, got %v", body)
 	}
-	obs, searchErr := s.Search("collapsed store bucket must fail", store.SearchOptions{Project: "foo-bar", Limit: 10})
+	obs, searchErr := s.Search("collapsed store bucket must fail", store.SearchOptions{Project: "foo-bar", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("collapsed store bucket must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7318,7 +7318,7 @@ func TestMemSave_ExplicitProjectRejectsCollapsedSessionBucket(t *testing.T) {
 	if body["error_code"] != "project_name_collision" {
 		t.Fatalf("expected project_name_collision, got %v", body)
 	}
-	obs, searchErr := s.Search("collapsed session bucket must fail", store.SearchOptions{Project: "foo-bar", Limit: 10})
+	obs, searchErr := s.Search("collapsed session bucket must fail", store.SearchOptions{Project: "foo-bar", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("collapsed session bucket must not receive writes, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7357,7 +7357,7 @@ func TestMemSave_ExplicitProjectAcceptsExactStoreProject(t *testing.T) {
 	if body["project"] != "foo-bar" || body["project_source"] != project.SourceExplicitOverride {
 		t.Fatalf("expected explicit foo-bar envelope, got %v", body)
 	}
-	obs, searchErr := s.Search("exact foo-bar succeeds", store.SearchOptions{Project: "foo-bar", Limit: 10})
+	obs, searchErr := s.Search("exact foo-bar succeeds", store.SearchOptions{Project: "foo-bar", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 1 {
 		t.Fatalf("exact explicit project should write once, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7388,7 +7388,7 @@ func TestMemSave_OmittedProjectWithStaleRecoveryReasonFallsBackToSession(t *test
 	if body["project"] != "session-owned-project" || body["project_source"] != project.SourceSessionProject {
 		t.Fatalf("expected session fallback envelope, got %v", body)
 	}
-	obs, searchErr := s.Search("stale empty project uses session", store.SearchOptions{Project: "session-owned-project", Limit: 10})
+	obs, searchErr := s.Search("stale empty project uses session", store.SearchOptions{Project: "session-owned-project", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 1 {
 		t.Fatalf("session fallback should write once, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7422,11 +7422,11 @@ func TestMemSave_ExplicitBlankProjectFailsWithoutFallback(t *testing.T) {
 	if body["error_code"] != "invalid_project" {
 		t.Fatalf("expected invalid_project, got %v", body)
 	}
-	obs, searchErr := s.Search("blank explicit project must fail", store.SearchOptions{Project: "session-owned-project", Limit: 10})
+	obs, searchErr := s.Search("blank explicit project must fail", store.SearchOptions{Project: "session-owned-project", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("blank explicit project must not fall back to session project, obs=%d err=%v", len(obs), searchErr)
 	}
-	obs, searchErr = s.Search("blank explicit project must fail", store.SearchOptions{Project: filepath.Base(dir), Limit: 10})
+	obs, searchErr = s.Search("blank explicit project must fail", store.SearchOptions{Project: filepath.Base(dir), Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("blank explicit project must not fall back to cwd project, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7461,7 +7461,7 @@ func TestMemSave_AmbiguousEmptyProjectChoiceIsActionable(t *testing.T) {
 	if body["error_code"] != "invalid_project" {
 		t.Fatalf("expected invalid_project for whitespace-only explicit project, got %v", body)
 	}
-	obs, searchErr := s.Search("empty choice must fail", store.SearchOptions{Project: "repo-empty-a", Limit: 10})
+	obs, searchErr := s.Search("empty choice must fail", store.SearchOptions{Project: "repo-empty-a", Limit: 10, MatchMode: "all"})
 	if searchErr != nil || len(obs) != 0 {
 		t.Fatalf("whitespace-only explicit project must not write into detected projects, obs=%d err=%v", len(obs), searchErr)
 	}
@@ -7493,7 +7493,7 @@ func TestMemSave_AmbiguousWithInventedProjectRejected(t *testing.T) {
 	if body["error_code"] != "invalid_project_choice" {
 		t.Fatalf("expected invalid_project_choice, got %v", body)
 	}
-	obs, err := s.Search("invented project memory", store.SearchOptions{Project: "invented-project", Limit: 5})
+	obs, err := s.Search("invented project memory", store.SearchOptions{Project: "invented-project", Limit: 5, MatchMode: "all"})
 	if err != nil || len(obs) != 0 {
 		t.Fatalf("invented project must not receive writes, obs=%d err=%v", len(obs), err)
 	}
@@ -8357,7 +8357,7 @@ func TestHandleSaveAndPromptUseConfigProjectForWrites(t *testing.T) {
 		t.Fatalf("expected mem_save_prompt config envelope, got %v", body)
 	}
 
-	obs, err := s.Search("memory saved under config project", store.SearchOptions{Project: "config-locked", Limit: 5})
+	obs, err := s.Search("memory saved under config project", store.SearchOptions{Project: "config-locked", Limit: 5, MatchMode: "all"})
 	if err != nil || len(obs) != 1 {
 		t.Fatalf("expected observation written to config-backed explicit project, obs=%d err=%v", len(obs), err)
 	}
@@ -8365,7 +8365,7 @@ func TestHandleSaveAndPromptUseConfigProjectForWrites(t *testing.T) {
 	if err != nil || len(prompts) != 1 {
 		t.Fatalf("expected prompt written to config project, prompts=%d err=%v", len(prompts), err)
 	}
-	if wrong, _ := s.Search("memory saved under config project", store.SearchOptions{Project: "attempted-override", Limit: 5}); len(wrong) != 0 {
+	if wrong, _ := s.Search("memory saved under config project", store.SearchOptions{Project: "attempted-override", Limit: 5, MatchMode: "all"}); len(wrong) != 0 {
 		t.Fatal("mem_save_prompt-only override text must not create an unrelated project bucket")
 	}
 }
@@ -9448,7 +9448,7 @@ func TestHandleSearch_CompactResponseUsesBoundedPreviewAndRelations(t *testing.T
 		t.Fatalf("compact search: err=%v isError=%v text=%q", err, res.IsError, callResultText(t, res))
 	}
 	body := callResultJSON(t, res)
-	if got := body["result"]; got != "Found 2 memories." {
+	if got := body["result"]; got != "Found 2 memories, best full matches first, then by relevance (they may not contain every term; if they are off topic, try other keywords)." {
 		t.Fatalf("compact result = %#v, want summary only", got)
 	}
 	var foundPreview, foundRelation bool
@@ -10827,7 +10827,7 @@ func TestProcessOverrideSaveHandlerWritesToDefaultProject(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("save error: err=%v isError=%v text=%q", err, res.IsError, callResultText(t, res))
 	}
-	results, err := s.Search("process override write", store.SearchOptions{Project: "trusted project", Limit: 10})
+	results, err := s.Search("process override write", store.SearchOptions{Project: "trusted project", Limit: 10, MatchMode: "all"})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}

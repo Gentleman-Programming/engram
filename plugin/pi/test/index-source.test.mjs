@@ -645,7 +645,7 @@ test("mem_save_prompt returns a prompt-scoped identity", () => {
 
 test("mem_search exposes and forwards match_mode and all_projects", () => {
   assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*all_projects: optionalBoolean\("Search across every project; when true project is ignored"\)/);
-  assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*match_mode: optionalString\("Match mode: all \(default\) or any for broader recall"\)/);
+  assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*match_mode: optionalString\("Match mode: omit for any term with the best full matches first; any for any term by relevance only; all when every term must match"\)/);
   assert.match(source, /case "mem_search":[\s\S]*if \(!params\.all_projects && !requestedProject\) requireResolvedProject\(\);[\s\S]*project: params\.all_projects \? undefined : activeProject[\s\S]*match_mode: params\.match_mode[\s\S]*all_projects: params\.all_projects/);
 });
 
@@ -2156,6 +2156,7 @@ test("the tool layer distinguishes uncertain writes from safe reads and registra
   const write = unreachableMessage({ operation: "write", outcome: "unknown", timeoutMs: 1000 });
   assert.match(write, /outcome is unknown/);
   assert.match(write, /do NOT blindly retry/);
+  assert.match(write, /mem_search using match_mode: "all" and distinctive words from its content/);
   const registration = unreachableMessage({ operation: "session-registration", outcome: "unknown", timeoutMs: 5000 });
   assert.match(registration, /No memory write was sent/);
   assert.doesNotMatch(registration, /do NOT blindly retry/);

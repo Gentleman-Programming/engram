@@ -1,6 +1,6 @@
 {
   "contract_id": "engram.agent-contract/v1",
-  "digest": "0d2e5069050e9b8336957f3d5d38ff8a636c9db1d2a3764899169d1b876c4bd7",
+  "digest": "96c7e1e622b53fcf49f831e920e9dc4162cb4ac512ec69a5a166289f73c3e852",
   "operations": {
     "mem_capture_passive": {
       "annotations": {
@@ -869,7 +869,7 @@
             "type": "number"
           },
           "match_mode": {
-            "description": "Token matching: \"all\" (default — every token must match, FTS5 AND) or \"any\" (any token matches — broader recall for multi-token queries). Any other value returns an error.",
+            "description": "Token matching. Omit for the default: any token matches, with the first half of the results reserved for the best full matches and the rest by relevance. \"any\": any token matches, by relevance only. \"all\": every token must match (FTS5 AND) and nothing may be returned. Any other value returns an error.",
             "type": "string"
           },
           "org": {
@@ -881,7 +881,7 @@
             "type": "string"
           },
           "query": {
-            "description": "Search query — natural language or keywords",
+            "description": "2-3 distinctive keywords, not a full sentence, in the language the memories are stored in. Translate the user's question into that language first if it differs.",
             "type": "string"
           },
           "response_format": {
@@ -907,7 +907,7 @@
         "error_effects": "no observation mutation; invalid MCP match_mode/response_format is rejected before project resolution",
         "guarantees": [
           "all_projects=true ignores project selection",
-          "match_mode is all by default or any; other values are rejected",
+          "match_mode any accepts any term by relevance and all requires every term; when omitted, any term matches and the first half of the limit (rounded up) is reserved for the best full matches; other values are rejected",
           "personal scope without explicit project searches across projects",
           "default limit is 10"
         ],

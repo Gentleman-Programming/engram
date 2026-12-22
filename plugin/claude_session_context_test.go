@@ -100,6 +100,9 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 					if script == "post-compaction.sh" && !strings.Contains(output, "mem_save with type session_summary") {
 						t.Fatal("missing core summary")
 					}
+					if script == "post-compaction.sh" && !strings.Contains(output, `mem_search using match_mode: "all" and distinctive words from the title`) {
+						t.Fatal("uncertain saves must be verified strictly")
+					}
 				} else if script == "post-compaction.sh" && !strings.Contains(output, "FIRST: Call mem_session_summary") {
 					t.Fatal("compaction recovery instruction missing")
 				}

@@ -3,6 +3,7 @@ package agentops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
@@ -16,6 +17,21 @@ func SearchPreviews(ctx context.Context, s *store.Store, query string, opts stor
 	}
 	relations, err := s.SearchPreviewRelationsContext(ctx, hits)
 	return hits, relations, err
+}
+
+// SearchSummary is the result count shared by MCP and compact HTTP. Unless every
+// term was required, hits are no proof that the topic exists, and it says so.
+func SearchSummary(count int, matchMode string) string {
+	summary := fmt.Sprintf("Found %d memories", count)
+	const mayBePartial = " (they may not contain every term; if they are off topic, try other keywords)"
+	switch matchMode {
+	case "all":
+		return summary
+	case "any":
+		return summary + ", ordered by relevance" + mayBePartial
+	default:
+		return summary + ", best full matches first, then by relevance" + mayBePartial
+	}
 }
 
 // HistoryCursor validates a supplied JSON number before conversion to int64.

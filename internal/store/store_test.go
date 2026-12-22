@@ -18984,23 +18984,8 @@ func seedMatchModeFixture(t *testing.T, s *Store) {
 	}
 }
 
-// TestSearchMatchMode_DefaultIsAND verifies that the default (AND) behaviour
-// returns 0 results when no single observation contains all query tokens.
-func TestSearchMatchMode_DefaultIsAND(t *testing.T) {
-	s := newTestStore(t)
-	seedMatchModeFixture(t, s)
-
-	results, err := s.Search("auth compliance session", SearchOptions{Project: "engram", Limit: 10})
-	if err != nil {
-		t.Fatalf("Search error: %v", err)
-	}
-	if len(results) != 0 {
-		t.Fatalf("expected 0 results for AND query, got %d", len(results))
-	}
-}
-
-// TestSearchMatchMode_AllExplicit verifies that MatchMode "all" behaves
-// identically to the default AND mode.
+// TestSearchMatchMode_AllExplicit verifies that MatchMode "all" returns nothing
+// when no single observation contains every query token.
 func TestSearchMatchMode_AllExplicit(t *testing.T) {
 	s := newTestStore(t)
 	seedMatchModeFixture(t, s)
@@ -19291,7 +19276,7 @@ func TestSearchPreviewsContextIncludesTopicKey(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add observation without topic key: %v", err)
 	}
-	results, err := s.SearchPreviewsContext(context.Background(), "without topic", SearchOptions{Project: project, Limit: 10})
+	results, err := s.SearchPreviewsContext(context.Background(), "without topic", SearchOptions{Project: project, Limit: 10, MatchMode: "all"})
 	if err != nil {
 		t.Fatalf("search previews without topic key: %v", err)
 	}
@@ -19525,7 +19510,7 @@ func TestShortTermFTSQueryTermLimit(t *testing.T) {
 }
 
 func TestFTSQueriesUseFTSFirstCrossJoin(t *testing.T) {
-	searchQuery, _ := buildSearchFTSQuery(`"memory"`, SearchOptions{}, 10)
+	searchQuery, _ := buildSearchFTSQuery(`"memory"`, nil, SearchOptions{}, 10)
 	for _, tc := range []struct {
 		name      string
 		query     string

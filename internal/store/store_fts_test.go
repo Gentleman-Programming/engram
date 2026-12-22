@@ -277,7 +277,8 @@ func TestShortTermFallbackEscapesAndPreservesFiltersAndMatchModes(t *testing.T) 
 	}
 	assertSearchCount(t, s, "修正", SearchOptions{Project: "alpha", Limit: 10}, 1)
 	assertSearchCount(t, s, "go release", SearchOptions{Project: "alpha", Limit: 10}, 1)
-	assertSearchCount(t, s, "go release", SearchOptions{Project: "alpha", Limit: 10, MatchMode: "any"}, 2)
+	// "any" ignores the short term, so the row that only contains "go" is out.
+	assertSearchCount(t, s, "go release", SearchOptions{Project: "alpha", Limit: 10, MatchMode: "any"}, 1)
 
 	if first == second {
 		t.Fatal("expected distinct fixture observations")

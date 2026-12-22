@@ -342,19 +342,36 @@ function startManagedDaemon(): Promise<"started" | "unsupported" | "failed"> {
   })
 }
 
-function truncate(str: string, max: number): string {
-  if (!str) return ""
-  return str.length > max ? str.slice(0, max) + "..." : str
-}
-
 /**
  * Strip <private>...</private> tags before sending to engram.
  * Double safety: the Go binary also strips, but we strip here too
  * so sensitive data never even hits the wire.
+ * Nested blocks end at their outer closing tag. A loose opening tag redacts
+ * through the next closing tag only, so later public text is kept.
  */
 function stripPrivateTags(str: string): string {
   if (!str) return ""
-  return str.replace(/<private>[\s\S]*?<\/private>/gi, "[REDACTED]").trim()
+  const open: number[] = [], blocks: [number, number][] = []
+  let first = -1
+  for (const tag of str.matchAll(/<(\/?)private>/gi)) {
+    if (!tag[1]) {
+      open.push(tag.index)
+      if (first < 0) first = tag.index
+      continue
+    }
+    if (open.length === 0) continue
+    let start = open.pop()!
+    if (first >= 0) start = first
+    first = -1
+    while (blocks.length > 0 && blocks[blocks.length - 1][1] > start) start = Math.min(start, blocks.pop()![0])
+    blocks.push([start, tag.index + tag[0].length])
+  }
+  let result = "", copied = 0
+  for (const [start, end] of blocks) {
+    result += str.slice(copied, start) + "[REDACTED]"
+    copied = end
+  }
+  return (result + str.slice(copied)).trim()
 }
 
 // SQLite datetime('now') returns "YYYY-MM-DD HH:MM:SS" in UTC with no zone
@@ -796,9 +813,8 @@ export const Engram: Plugin = async (ctx) => {
       method: "POST",
       body: {
         session_id: effectiveSessions.get(sessionId)!.id,
-        // Redact before truncating: a <private> block straddling the
-        // limit would otherwise lose its closing tag and leak.
-        content: truncate(stripPrivateTags(content), 2000),
+        // Sent whole: the store owns the content length limit.
+        content: stripPrivateTags(content),
         project: projectForSession(sessionId),
         ...(sourceInboxID ? { source_inbox_id: sourceInboxID } : {}),
       },
@@ -1155,7 +1171,7 @@ export const Engram: Plugin = async (ctx) => {
           output.context.push("Preserve the summary in this handoff. Wait for the host to confirm session registration before saving.")
           return
         }
-        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search. Keep the session open.")
+        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search using match_mode: \"all\" and distinctive words from the title. Keep the session open.")
         return
       }
       // Tell the compressor to instruct the new agent to persist the
