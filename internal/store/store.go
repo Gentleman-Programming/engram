@@ -311,7 +311,7 @@ type SearchOptions struct {
 	Scope     string `json:"scope,omitempty"`
 	Org       string `json:"org,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
-	MatchMode string `json:"match_mode,omitempty"` // "all" (default) | "any"
+	MatchMode string `json:"match_mode,omitempty"` // "" (default: any term, full matches first) | "any" | "all"
 }
 
 type AddObservationParams struct {
@@ -6304,6 +6304,12 @@ func (s *Store) SearchContext(ctx context.Context, query string, opts SearchOpti
 	if limit > s.cfg.MaxSearchResults {
 		limit = s.cfg.MaxSearchResults
 	}
+	if opts.MatchMode == "" {
+		return searchFullMatchesFirst(query, opts, limit, func(r SearchResult) int64 { return r.ID },
+			func(query string, opts SearchOptions) ([]SearchResult, error) {
+				return s.SearchContext(ctx, query, opts)
+			})
+	}
 
 	var directResults []SearchResult
 	if strings.Contains(query, "/") {
@@ -6366,20 +6372,14 @@ func (s *Store) SearchContext(ctx context.Context, query string, opts SearchOpti
 
 	var sqlQ string
 	var args []any
-	if hasShortFTSTerm(query) {
-		if err := validateShortTermFTSQuery(query); err != nil {
-			return nil, err
-		}
-		sqlQ, args = buildSearchLIKEQuery(query, opts, limit)
+	ftsQuery, shortTerms, onlyShort, err := planSearch(query, opts.MatchMode)
+	if err != nil {
+		return nil, err
+	}
+	if onlyShort {
+		sqlQ, args = buildSearchLIKEQuery(shortTerms, opts, limit)
 	} else {
-		// Build FTS5 query: "all" (default) uses AND semantics; "any" uses OR for broader recall.
-		var ftsQuery string
-		if opts.MatchMode == "any" {
-			ftsQuery = sanitizeFTSCandidates(query)
-		} else {
-			ftsQuery = sanitizeFTS(query)
-		}
-		sqlQ, args = buildSearchFTSQuery(ftsQuery, opts, limit)
+		sqlQ, args = buildSearchFTSQuery(ftsQuery, shortTerms, opts, limit)
 	}
 	rows, err := s.queryItContextHook(ctx, sqlQ, args...)
 	if err != nil {
@@ -6460,6 +6460,12 @@ func (s *Store) SearchPreviewsContext(ctx context.Context, query string, opts Se
 	if limit > s.cfg.MaxSearchResults {
 		limit = s.cfg.MaxSearchResults
 	}
+	if opts.MatchMode == "" {
+		return searchFullMatchesFirst(query, opts, limit, func(r SearchPreviewResult) int64 { return r.ID },
+			func(query string, opts SearchOptions) ([]SearchPreviewResult, error) {
+				return s.SearchPreviewsContext(ctx, query, opts)
+			})
+	}
 
 	var directResults []SearchPreviewResult
 	if strings.Contains(query, "/") {
@@ -6515,17 +6521,14 @@ func (s *Store) SearchPreviewsContext(ctx context.Context, query string, opts Se
 
 	var sqlQ string
 	var args []any
-	if hasShortFTSTerm(query) {
-		if err := validateShortTermFTSQuery(query); err != nil {
-			return nil, err
-		}
-		sqlQ, args = buildSearchPreviewLIKEQuery(query, opts, limit)
+	ftsQuery, shortTerms, onlyShort, err := planSearch(query, opts.MatchMode)
+	if err != nil {
+		return nil, err
+	}
+	if onlyShort {
+		sqlQ, args = buildSearchPreviewLIKEQuery(shortTerms, opts, limit)
 	} else {
-		ftsQuery := sanitizeFTS(query)
-		if opts.MatchMode == "any" {
-			ftsQuery = sanitizeFTSCandidates(query)
-		}
-		sqlQ, args = buildSearchPreviewFTSQuery(ftsQuery, opts, limit)
+		sqlQ, args = buildSearchPreviewFTSQuery(ftsQuery, shortTerms, opts, limit)
 	}
 	rows, err := s.queryItContextHook(ctx, sqlQ, args...)
 	if err != nil {
@@ -6589,18 +6592,18 @@ func buildSearchPromptsFTSQuery(ftsQuery, project string, limit int) (string, []
 	return sqlQ, append(args, limit)
 }
 
-func buildSearchFTSQuery(ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchFTSQuery(ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchFTSQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
-	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, ftsQuery, opts, limit)
+	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, ftsQuery, shortTerms, opts, limit)
 }
 
-func buildSearchPreviewFTSQuery(ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchPreviewFTSQuery(ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchFTSQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.type, o.title,
 	       substr(o.content, 1, 300) as preview, length(o.content) > 300 as truncated,
-	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, ftsQuery, opts, limit)
+	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, ftsQuery, shortTerms, opts, limit)
 }
 
-func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchFTSQueryWithColumns(columns, ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	rawRank := fmt.Sprintf(
 		"bm25(observations_fts, %.1f, %.1f, 0.0, 0.0, 0.0, %.1f)",
 		searchFTSTitleWeight,
@@ -6630,6 +6633,11 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions
 	`
 	args := []any{ftsQuery}
 
+	if len(shortTerms) > 0 {
+		groups, groupArgs := searchLIKETermGroups(shortTerms)
+		sqlQ += " AND (" + strings.Join(groups, " AND ") + ")"
+		args = append(args, groupArgs...)
+	}
 	if opts.Type != "" {
 		sqlQ += " AND o.type = ?"
 		args = append(args, opts.Type)
@@ -6651,16 +6659,107 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions
 	return sqlQ, append(args, limit)
 }
 
-// hasShortFTSTerm identifies the only queries trigram FTS5 cannot satisfy.
-// Those terms use a bounded, escaped base-table fallback instead of changing
-// normal FTS ranking or treating every search as a LIKE scan.
-func hasShortFTSTerm(query string) bool {
-	for _, term := range searchTerms(query) {
-		if utf8.RuneCountInString(term) < 3 {
-			return true
+// searchFullMatchesFirst is the default search: any term matches, but relevance
+// alone can rank partial matches above full ones, so the first half of the limit
+// (rounded up) is reserved for the best "all" results. The "any" ranking fills
+// the remaining places without repeating a memory.
+func searchFullMatchesFirst[T any](query string, opts SearchOptions, limit int, id func(T) int64, search func(string, SearchOptions) ([]T, error)) ([]T, error) {
+	opts.Limit, opts.MatchMode = limit, "any"
+	ranked, err := search(query, opts)
+	if err != nil {
+		return nil, err
+	}
+	terms := relevanceTerms(query)
+	distinct := slices.Compact(slices.Sorted(slices.Values(terms)))
+	if len(ranked) < min(2, limit) || len(distinct) < 2 {
+		// Every full match is already in ranked and in the same order.
+		return ranked, nil
+	}
+	opts.Limit, opts.MatchMode = (limit+1)/2, "all"
+	results, err := search(strings.Join(terms, " "), opts)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]bool, len(results))
+	for _, r := range results {
+		seen[id(r)] = true
+	}
+	for _, r := range ranked {
+		if len(results) >= limit {
+			break
+		}
+		if !seen[id(r)] {
+			results = append(results, r)
 		}
 	}
-	return false
+	return results, nil
+}
+
+// planSearch keeps ranked FTS for every query with a term trigram FTS5 can
+// match. "any" needs one term, so it drops the shorter ones; "all" returns them
+// in shortTerms as extra conditions. With onlyShort, FTS5 cannot serve the query
+// and the LIKE fallback takes shortTerms.
+func planSearch(query, matchMode string) (ftsQuery string, shortTerms []string, onlyShort bool, err error) {
+	terms := searchTerms(query)
+	if matchMode == "any" {
+		terms = relevanceTerms(query)
+	}
+	if slices.ContainsFunc(terms, isShortFTSTerm) {
+		if err := validateShortTermFTSQuery(query); err != nil {
+			return "", nil, false, err
+		}
+		var ftsTerms []string
+		for _, term := range terms {
+			if isShortFTSTerm(term) {
+				shortTerms = append(shortTerms, term)
+			} else {
+				ftsTerms = append(ftsTerms, term)
+			}
+		}
+		if len(ftsTerms) == 0 {
+			return "", shortTerms, true, nil
+		}
+		terms = ftsTerms
+		query = strings.Join(ftsTerms, " ")
+	}
+	if matchMode != "any" {
+		return sanitizeFTS(query), shortTerms, false, nil
+	}
+	if len(terms) == 0 && query != "" {
+		// Only quotes or spaces: an empty phrase matches nothing, while an
+		// empty FTS5 expression is a syntax error.
+		return `""`, nil, false, nil
+	}
+	return sanitizeFTSCandidates(strings.Join(terms, " ")), nil, false, nil
+}
+
+// relevanceTerms are the search terms without the sentence punctuation around them.
+func relevanceTerms(query string) []string {
+	terms := searchTerms(query)
+	for i, term := range terms {
+		terms[i] = trimSentencePunctuation(term)
+	}
+	return terms
+}
+
+// trimSentencePunctuation removes the punctuation a sentence puts around a
+// word. A term made only of punctuation is returned unchanged.
+func trimSentencePunctuation(term string) string {
+	trimmed := strings.Trim(strings.TrimRight(strings.TrimLeft(term, "¿¡"), "?!.,;:"), `"`)
+	if trimmed == "" {
+		return term
+	}
+	return trimmed
+}
+
+// hasShortFTSTerm reports whether a query has a term trigram FTS5 cannot
+// match. Those terms use bounded, escaped LIKE conditions instead.
+func hasShortFTSTerm(query string) bool {
+	return slices.ContainsFunc(searchTerms(query), isShortFTSTerm)
+}
+
+func isShortFTSTerm(term string) bool {
+	return utf8.RuneCountInString(term) < 3
 }
 
 func searchTerms(query string) []string {
@@ -6680,33 +6779,38 @@ func escapeLIKE(term string) string {
 	return strings.ReplaceAll(term, `_`, `\_`)
 }
 
-func buildSearchLIKEQuery(query string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchLIKEQuery(terms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchLIKEQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
-	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, query, opts, limit)
+	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, terms, opts, limit)
 }
 
-func buildSearchPreviewLIKEQuery(query string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchPreviewLIKEQuery(terms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchLIKEQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.type, o.title,
 	       substr(o.content, 1, 300) as preview, length(o.content) > 300 as truncated,
-	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, query, opts, limit)
+	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, terms, opts, limit)
 }
 
-func buildSearchLIKEQueryWithColumns(columns, query string, opts SearchOptions, limit int) (string, []any) {
+// searchLIKETermGroups builds one escaped condition per term over the columns
+// observations_fts indexes.
+func searchLIKETermGroups(terms []string) (groups []string, args []any) {
+	for _, term := range terms {
+		groups = append(groups, `(o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tool_name LIKE ? ESCAPE '\' OR o.type LIKE ? ESCAPE '\' OR o.project LIKE ? ESCAPE '\' OR o.topic_key LIKE ? ESCAPE '\')`)
+		pattern := "%" + escapeLIKE(term) + "%"
+		for range 6 {
+			args = append(args, pattern)
+		}
+	}
+	return groups, args
+}
+
+func buildSearchLIKEQueryWithColumns(columns string, terms []string, opts SearchOptions, limit int) (string, []any) {
 	sqlQ := `
 		SELECT ` + columns + `,
 		       0.0 AS rank
 		FROM observations o
 		WHERE o.deleted_at IS NULL
 	`
-	args := []any{}
-	termGroups := make([]string, 0)
-	for _, term := range searchTerms(query) {
-		termGroups = append(termGroups, `(o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tool_name LIKE ? ESCAPE '\' OR o.type LIKE ? ESCAPE '\' OR o.project LIKE ? ESCAPE '\' OR o.topic_key LIKE ? ESCAPE '\')`)
-		pattern := "%" + escapeLIKE(term) + "%"
-		for range 6 {
-			args = append(args, pattern)
-		}
-	}
+	termGroups, args := searchLIKETermGroups(terms)
 	joiner := " AND "
 	if opts.MatchMode == "any" {
 		joiner = " OR "

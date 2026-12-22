@@ -953,6 +953,15 @@ func TestCmdSaveAndSearch(t *testing.T) {
 		t.Fatalf("unexpected search output: %q", searchOut)
 	}
 
+	// Any term is enough by default; --match all still requires every term.
+	withArgs(t, "engram", "search", "my-content", "zzzz", "--project", "alpha")
+	partialOut, _ := captureOutput(t, func() { cmdSearch(cfg) })
+	withArgs(t, "engram", "search", "my-content", "zzzz", "--project", "alpha", "--match", "all")
+	strictOut, _ := captureOutput(t, func() { cmdSearch(cfg) })
+	if !strings.Contains(partialOut, "my-title") || !strings.Contains(strictOut, "No memories found") {
+		t.Fatalf("default = %q, --match all = %q", partialOut, strictOut)
+	}
+
 	withArgs(t, "engram", "search", "definitely-not-found")
 	noneOut, noneErr := captureOutput(t, func() { cmdSearch(cfg) })
 	if noneErr != "" {

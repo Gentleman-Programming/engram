@@ -892,11 +892,10 @@ test("before_agent_start injects actionable mem_search recall guidance", async (
     assert.ok(beforeAgentStart, "before_agent_start is registered");
 
     const result = await beforeAgentStart({ systemPrompt: "base", prompt: "recall past work" }, ctx);
-    assert.match(result.systemPrompt, /Start with `mem_context`, then search with 1–2 distinctive keywords/);
+    assert.match(result.systemPrompt, /Start with `mem_context`, then search with 2–3 distinctive keywords/);
     assert.match(result.systemPrompt, /Ordinary `mem_search` is scoped to the detected active project/);
-    assert.match(result.systemPrompt, /`match_mode:"all"` means AND/);
-    assert.match(result.systemPrompt, /`match_mode:"any"` with\s+`all_projects:true`/);
-    assert.match(result.systemPrompt, /If a scoped search is empty, retry once this way/);
+    assert.match(result.systemPrompt, /returns memories with any term,\s+best full matches first; hits do not prove the topic exists/);
+    assert.match(result.systemPrompt, /If a scoped search is empty, retry once with\s+`all_projects:true`/);
     assert.match(result.systemPrompt, /After hits, narrow follow-up searches by project, type, or `match_mode:"all"`/);
     assert.match(result.systemPrompt, /then use `mem_get_observation` for full content/);
     assert.match(result.systemPrompt, /Memory operations are internal bookkeeping, never the user-facing answer/);

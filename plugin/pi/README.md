@@ -518,7 +518,7 @@ release gate, not evidence that those broader gates or a published release pass.
 
 ## Compact memory tool rendering
 
-`mem_search` accepts optional `response_format: "compact"` and forwards it to HTTP `GET /search`. Engram core validates the format and returns `{ result, results }`: a summary plus previews and metadata instead of full memory content. Each result retains `id`, `sync_id`, `title`, `type`, `state`, `scope`, `pinned`, `preview`, and `truncated`, with optional `project`, `topic_key`, `review_after`, and structured `relations.as_source`/`relations.as_target` arrays. Pi passes this payload through unchanged, including empty results and server validation errors. Omitting `response_format` preserves the existing query and response behavior; project, scope, `all_projects`, `match_mode`, and limit semantics are unchanged. Use `mem_get_observation` to read a relevant memory in full before deciding topic identity. This response option affects model-visible data, independently of the collapsed tool chrome below, and requires a core server supporting compact HTTP search.
+`mem_search` accepts optional `response_format: "compact"` and forwards it to HTTP `GET /search`. Engram core validates the format and returns `{ result, results }`: a summary plus previews and metadata instead of full memory content. Each result retains `id`, `sync_id`, `title`, `type`, `state`, `scope`, `pinned`, `preview`, and `truncated`, with optional `project`, `topic_key`, `review_after`, and structured `relations.as_source`/`relations.as_target` arrays. Pi passes this payload through unchanged, including empty results and server validation errors. Unless `match_mode` is `all`, any term matches and the compact `result` states the order and that results may not contain every term; the full array carries no such note. Omitting `response_format` preserves the existing query and response behavior; project, scope, `all_projects`, `match_mode`, and limit semantics are unchanged. Use `mem_get_observation` to read a relevant memory in full before deciding topic identity. This response option affects model-visible data, independently of the collapsed tool chrome below, and requires a core server supporting compact HTTP search.
 
 `mem_context` accepts optional `max_bytes`, `compact` and boolean `older_history` arguments and forwards supplied values to Engram's HTTP `/context` endpoint. Engram core owns selection, byte limits and formatting; these options affect model-visible context, not Pi's collapsed tool chrome. Omitted arguments stay omitted, including `older_history`; explicit `false` is forwarded. Omission and false retain the existing default context.
 
@@ -596,8 +596,9 @@ Never merge across projects or scopes.
 Memory attribution comes from Pi's host session and confirmed Engram registration,
 not a model-supplied `session_id`. Use native `mem_*` tools rather than alternative
 MCP names. Search when materially useful for recall or related work; mere project mentions do not require a search.
-Recall starts with mem_context, then mem_search; ordinary search is project-scoped AND.
-An empty scoped search gets one `match_mode: "any", all_projects: true` retry before
+Recall starts with mem_context, then mem_search; ordinary search is project-scoped and returns memories with any term, best full matches first.
+Hits do not prove the topic exists; if they are off topic, try other keywords.
+An empty scoped search gets one `all_projects: true` retry before
 concluding that no memory exists. Narrow follow-ups by project/type, then use
 mem_get_observation for full content.
 

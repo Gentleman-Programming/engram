@@ -61,7 +61,7 @@ func TestMemSave_RejectsIdenticalAmbiguousProjectChoices(t *testing.T) {
 	if body := callResultJSON(t, explicit); !explicit.IsError || body["error_code"] != "project_name_collision" {
 		t.Errorf("bare explicit selection of the backed ambiguous project: %s", callResultText(t, explicit))
 	}
-	rows, err := s.Search(explicitTitle, store.SearchOptions{Project: "folded-project", Limit: 10})
+	rows, err := s.Search(explicitTitle, store.SearchOptions{Project: "folded-project", Limit: 10, MatchMode: "all"})
 	if err != nil || len(rows) != 0 {
 		t.Errorf("explicit colliding choice persisted %d observations, err=%v", len(rows), err)
 	}
@@ -82,7 +82,7 @@ func TestMemSave_RejectsIdenticalAmbiguousProjectChoices(t *testing.T) {
 	if session, err := s.GetSession("folded-session"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("rejected recovery changed session: %+v, %v", session, err)
 	}
-	rows, err = s.Search(rejectedTitle, store.SearchOptions{Project: "folded-project", Limit: 10})
+	rows, err = s.Search(rejectedTitle, store.SearchOptions{Project: "folded-project", Limit: 10, MatchMode: "all"})
 	if err != nil || len(rows) != 0 {
 		t.Errorf("colliding recovery persisted %d observations, err=%v", len(rows), err)
 	}
