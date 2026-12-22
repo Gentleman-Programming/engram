@@ -63,3 +63,51 @@ func TestSQLiteTempLongWindowsPath(t *testing.T) {
 		t.Fatal("expected a temporary directory beyond MAX_PATH")
 	}
 }
+
+func TestSQLiteTempAcceptsDataDirectorySpellings(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TEMP", root)
+	t.Setenv("TMP", root)
+	data := filepath.Join(root, "data")
+	release, err := prepareSQLiteTemp(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	want := os.Getenv("TEMP")
+	for name, spelling := range map[string]string{
+		"forward slashes":  filepath.ToSlash(data),
+		"mixed separators": root + "/data",
+		"parent segment":   root + `\other\..\data`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TEMP", root)
+			t.Setenv("TMP", root)
+			release, err := prepareSQLiteTemp(spelling)
+			if err != nil {
+				t.Fatalf("%q: %v", spelling, err)
+			}
+			defer release()
+			if got := os.Getenv("TEMP"); got != want {
+				t.Fatalf("%q: TEMP = %q, want %q", spelling, got, want)
+			}
+		})
+	}
+}
+
+func TestSQLiteTempCommandOpensForwardSlashDataDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TEMP", root)
+	t.Setenv("TMP", root)
+	data := filepath.Join(root, "data")
+	t.Setenv("ENGRAM_DATA_DIR", filepath.ToSlash(data))
+	stubRuntimeHooks(t)
+	withArgs(t, "engram", "stats")
+	oldExit := exitFunc
+	exitFunc = func(code int) { t.Fatalf("unexpected exit %d", code) }
+	t.Cleanup(func() { exitFunc = oldExit })
+	main()
+	if _, err := os.Stat(filepath.Join(data, "engram.db")); err != nil {
+		t.Fatalf("stats did not use the configured directory: %v", err)
+	}
+}

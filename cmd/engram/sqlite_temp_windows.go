@@ -93,6 +93,11 @@ func prepareSQLiteTemp(dataDir string) (release func(), err error) {
 }
 
 func openSQLiteTempRoot(path string) (handle windows.Handle, pathName string, err error) {
+	// Windows takes an extended path literally, so "/" and ".." must go first.
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return 0, "", err
+	}
 	name, err := sqliteTempPath(path)
 	if err != nil {
 		return 0, "", err
