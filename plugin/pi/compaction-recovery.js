@@ -80,11 +80,11 @@ function persistedAcknowledgement(project) {
 }
 
 function unknownArchiveInstruction(project) {
-  if (coreProfile) return "Summary save outcome unknown. Do not retry. Verify with mem_search before taking further action.";
+  if (coreProfile) return 'Summary save outcome unknown. Do not retry. Verify with mem_search using match_mode: "all" and distinctive words from its content before taking further action.';
   return (
     `Compaction recovery could not confirm whether the summary was saved to Engram (${project}). ` +
     `Do NOT retry or call mem_session_summary yet, because that could duplicate the summary. ` +
-    `First verify with mem_search or mem_doctor; save the summary once only if it is absent.`
+    `First verify with mem_search using match_mode: "all" and distinctive words from its content, or with mem_doctor; save the summary once only if it is absent.`
   );
 }
 

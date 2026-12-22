@@ -127,7 +127,7 @@ func TestProjectTransitionFirstGitDetection(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(dir, ".git", "engram-project-identity.json")); !os.IsNotExist(err) {
 				t.Fatalf("must not publish implicit binding: %v", err)
 			}
-			rows, err := s.Search("historical marker", store.SearchOptions{Project: "local-app", Limit: 5})
+			rows, err := s.Search("historical marker", store.SearchOptions{Project: "local-app", Limit: 5, MatchMode: "all"})
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("historical memory changed: rows=%d err=%v", len(rows), err)
 			}

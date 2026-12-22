@@ -512,7 +512,7 @@ func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig
 				mcp.WithOpenWorldHintAnnotation(false),
 				mcp.WithString("query",
 					mcp.Required(),
-					mcp.Description("Search query — natural language or keywords"),
+					mcp.Description("2-3 distinctive keywords, not a full sentence, in the language the memories are stored in. Translate the user's question into that language first if it differs."),
 				),
 				mcp.WithString("type",
 					mcp.Description("Filter by type: tool_use, file_change, command, file_read, search, manual, decision, architecture, bugfix, pattern"),
@@ -530,7 +530,7 @@ func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig
 					mcp.Description("Filter by org — a free-text grouping axis orthogonal to scope. Omit to apply no org filter."),
 				),
 				mcp.WithString("match_mode",
-					mcp.Description("Token matching: \"all\" (default — every token must match, FTS5 AND) or \"any\" (any token matches — broader recall for multi-token queries). Any other value returns an error."),
+					mcp.Description("Token matching. Omit for the default: any token matches, with the first half of the results reserved for the best full matches and the rest by relevance. \"any\": any token matches, by relevance only. \"all\": every token must match (FTS5 AND) and nothing may be returned. Any other value returns an error."),
 				),
 				mcp.WithString("response_format",
 					mcp.Description("Response format: omit for the legacy response, or use \"compact\" for bounded previews and structured results."),
@@ -1433,8 +1433,9 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 			return respondWithProject(detRes, fmt.Sprintf("No memories found for: %q", query), nil), nil
 		}
 
+		summary := agentops.SearchSummary(len(results), matchMode)
 		if compact {
-			resultText := fmt.Sprintf("Found %d memories.", len(results))
+			resultText := summary + "."
 			if nudge := activity.NudgeIfNeededForProject(sessionID, project); nudge != "" {
 				resultText += nudge
 			}
@@ -1443,7 +1444,7 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 
 		var b strings.Builder
 		if !compact {
-			fmt.Fprintf(&b, "Found %d memories:\n\n", len(results))
+			b.WriteString(summary + ":\n\n")
 		}
 		anyTruncated := false
 		structuredResults := make([]map[string]any, 0, len(results))

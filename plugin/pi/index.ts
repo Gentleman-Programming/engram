@@ -179,11 +179,11 @@ Memory operations are internal bookkeeping, never the user-facing answer. Comple
 
 Search when materially useful for recall or related work; mere project mentions do not require a search.
 When the user asks to recall past work:
-1. Start with \`mem_context\`, then search with 1–2 distinctive keywords.
-2. Ordinary \`mem_search\` is scoped to the detected active project; its default
-   \`match_mode:"all"\` means AND. For broad recall, use \`match_mode:"any"\` with
-   \`all_projects:true\`. If a scoped search is empty, retry once this way before
-   concluding no memory exists.
+1. Start with \`mem_context\`, then search with 2–3 distinctive keywords.
+2. Ordinary \`mem_search\` is scoped to the detected active project and returns memories with any term,
+   best full matches first; hits do not prove the topic exists. If they are off topic, try other keywords.
+   If a scoped search is empty or still off topic, search once more with
+   \`all_projects:true\` before concluding no memory exists.
 3. After hits, narrow follow-up searches by project, type, or \`match_mode:"all"\`,
    then use \`mem_get_observation\` for full content.
 
@@ -2218,14 +2218,14 @@ const MEMORY_TOOL_SCHEMAS: Record<string, ReturnType<typeof Type.Object>> = {
     limit: optionalNumber("Max results (default 10; nonpositive values use the default)"),
   }),
   mem_search: Type.Object({
-    query: Type.String({ description: "Search query — natural language or keywords. Search existing memories before saving; snippets are not enough to decide identity." }),
+    query: Type.String({ description: "2-3 distinctive keywords, not a full sentence, in the language the memories are stored in. Translate the user's question into that language first if it differs. Search existing memories before saving; snippets are not enough to decide identity." }),
     type: optionalString("Filter by observation type"),
     project: optionalString("Filter by project name"),
     scope: optionalString("Filter by scope: project, personal, or global. Omit to apply no scope filter."),
     org: optionalString("Filter by org — a free-text grouping axis orthogonal to scope. Omit to apply no org filter."),
     limit: optionalNumber("Max results"),
     all_projects: optionalBoolean("Search across every project; when true project is ignored"),
-    match_mode: optionalString("Match mode: all (default) or any for broader recall"),
+    match_mode: optionalString("Match mode: omit for any term with the best full matches first; any for any term by relevance only; all when every term must match"),
     response_format: optionalString("Response format: compact for previews and metadata; omit for the existing full response"),
   }),
   mem_save: Type.Object({
@@ -2887,7 +2887,7 @@ function unreachableMessage(failure: EngramTransportFailure | undefined): string
   }
   if (failure?.operation === "write" && failure.outcome === "unknown") {
     if (failure.operationID) return `gentle-engram could not confirm the observation save. Its outcome is unknown — do NOT blindly retry with a new operation. Operation ID: ${failure.operationID}. Read-only recovery: GET /observations/save-result?operation_id=${failure.operationID} on the original Engram server.`;
-    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search or ${diagnosticTool} first.`;
+    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search using match_mode: "all" and distinctive words from its content, or with ${diagnosticTool}, first.`;
   }
   if (failure?.outcome === "timed_out") {
     return `gentle-engram ${failure.operation} timed out after ${failure.timeoutMs}ms waiting for the Engram HTTP server at ${ENGRAM_URL}. The bounded read policy was exhausted; run ${diagnosticTool} or retry the read when the server is healthy.`;

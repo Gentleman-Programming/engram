@@ -58,7 +58,7 @@ func TestMemSave_AmbiguousSiblingStatFailureRefusesWithoutPrivatePath(t *testing
 	if got, err := s.GetSession("manual-save-" + selected); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("indeterminate sibling changed session: %+v, %v", got, err)
 	}
-	if rows, err := s.Search(title, store.SearchOptions{Project: selected, Limit: 10}); err != nil || len(rows) != 0 {
+	if rows, err := s.Search(title, store.SearchOptions{Project: selected, Limit: 10, MatchMode: "all"}); err != nil || len(rows) != 0 {
 		t.Errorf("indeterminate sibling wrote %d observations, err=%v", len(rows), err)
 	}
 }
