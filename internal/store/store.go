@@ -6667,37 +6667,26 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, shortTerms []strin
 // searchFullMatchesFirst is the default search: any term matches, but relevance
 // alone can rank partial matches above full ones, so the first half of the limit
 // (rounded up) is reserved for what "all" returns for the query as written. The
-// "any" ranking of its longest terms fills the remaining places without
+// "any" ranking of its longest distinct terms fills the remaining places without
 // repeating a memory.
 func searchFullMatchesFirst[T any](query string, opts SearchOptions, limit int, id func(T) int64, search func(string, SearchOptions) ([]T, error)) ([]T, error) {
-	// Shortening the query below must not hide that it was over the limit.
-	if hasShortFTSTerm(query) {
-		if err := validateShortTermFTSQuery(query); err != nil {
-			return nil, err
-		}
+	terms := distinctTerms(relevanceTerms(query))
+	if len(terms) == 0 {
+		return []T{}, nil
 	}
-	literal, trimmed := distinctTerms(searchTerms(query)), distinctTerms(relevanceTerms(query))
-	relevanceQuery := query
-	if len(trimmed) > maxDefaultRelevanceTerms {
-		longest := slices.Clone(trimmed)
-		slices.SortStableFunc(longest, func(a, b string) int {
+	if len(terms) > maxDefaultRelevanceTerms {
+		slices.SortStableFunc(terms, func(a, b string) int {
 			return utf8.RuneCountInString(b) - utf8.RuneCountInString(a)
 		})
-		relevanceQuery = strings.Join(longest[:maxDefaultRelevanceTerms], " ")
-	}
-	opts.Limit, opts.MatchMode = limit, "any"
-	ranked, err := search(relevanceQuery, opts)
-	if err != nil {
-		return nil, err
-	}
-	// Full matches are a subset of the relevance matches, so they cannot change
-	// fewer than two of them. A single term ranks the same in both modes unless
-	// trimming changed it.
-	if len(ranked) < min(2, limit) || (len(literal) < 2 && slices.Equal(literal, trimmed)) {
-		return ranked, nil
+		terms = terms[:maxDefaultRelevanceTerms]
 	}
 	opts.Limit, opts.MatchMode = (limit+1)/2, "all"
 	results, err := search(query, opts)
+	if err != nil {
+		return nil, err
+	}
+	opts.Limit, opts.MatchMode = limit, "any"
+	ranked, err := search(strings.Join(terms, " "), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -6793,8 +6782,19 @@ func hasShortFTSTerm(query string) bool {
 	return slices.ContainsFunc(searchTerms(query), isShortFTSTerm)
 }
 
+// ftsDroppedMarks are the combining marks that FTS5 removes with
+// remove_diacritics 1. It keeps every other mark, such as Thai vowels.
+const ftsDroppedMarks = "\u0300\u0301\u0302\u0303\u0304\u0306\u0307\u0308\u0309\u030a\u030b\u030c\u030f\u0311\u031b\u0323\u0324\u0325\u0326\u0327\u0328\u032d\u032e\u0330\u0331"
+
+// isShortFTSTerm counts the characters the tokenizer indexes.
 func isShortFTSTerm(term string) bool {
-	return utf8.RuneCountInString(term) < 3
+	runes := 0
+	for _, r := range term {
+		if !strings.ContainsRune(ftsDroppedMarks, r) {
+			runes++
+		}
+	}
+	return runes < 3
 }
 
 func searchTerms(query string) []string {

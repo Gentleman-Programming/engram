@@ -1,8 +1,6 @@
 package store
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -139,22 +137,6 @@ func TestSearchDefaultRanksWithTheLongestTerms(t *testing.T) {
 	}
 }
 
-func TestSearchDefaultSkipsUselessSecondQuery(t *testing.T) {
-	s := seedRelevance(t, "aurora nebula", "aurora gateway")
-	original := s.hooks.queryItContext
-	queries := 0
-	s.hooks.queryItContext = func(ctx context.Context, db *sql.DB, query string, args ...any) (rowScanner, error) {
-		queries++
-		return original(ctx, db, query, args...)
-	}
-	for query, want := range map[string]int{"aurora": 1, "aurora aurora": 1, "aurora aurora?": 2, "gateway zzzz": 1, "aurora nebula": 2} {
-		queries = 0
-		if _, err := s.Search(query, SearchOptions{Project: "engram"}); err != nil || queries != want {
-			t.Errorf("query %q ran %d queries (err %v), want %d", query, queries, err, want)
-		}
-	}
-}
-
 func TestSearchDefaultKeepsExactTopicKeyFirst(t *testing.T) {
 	s := seedRelevance(t, "decision/aurora-key decision/aurora-key", "decision/aurora-key notes")
 	if _, err := s.AddObservation(AddObservationParams{SessionID: "s-relevance", Type: "bugfix", Title: "owner", Content: "plain", Project: "engram", Scope: "project", TopicKey: "decision/aurora-key"}); err != nil {
@@ -206,5 +188,54 @@ func TestSearchIgnoresSentencePunctuationAroundTerms(t *testing.T) {
 	// A term made only of punctuation has nothing to trim around.
 	if got := searchTitles(t, s, "???", ""); !slices.Equal(got, []string{"literal ??? marks"}) {
 		t.Errorf("punctuation-only term = %q", got)
+	}
+}
+
+func TestSearchDefaultKeepsStrictMatchWithDoubledQuotes(t *testing.T) {
+	s := seedRelevance(t, `one hello"world`, `two hello""world`)
+	if got := searchTitles(t, s, `hello""world`, ""); len(got) == 0 || got[0] != `two hello""world` {
+		t.Fatalf("default = %q, want the strict match first", got)
+	}
+}
+
+func TestSearchDefaultCountsRepeatedTermsOnce(t *testing.T) {
+	contents := []string{"quasar", "aurora one", "aurora two", "aurora three"}
+	for i := range 20 {
+		contents = append(contents, fmt.Sprintf("unrelated note %d", i))
+	}
+	s := seedRelevance(t, contents...)
+	query := strings.Repeat("aurora ", 100) + "quasar"
+	if got, want := searchTitles(t, s, query, ""), searchTitles(t, s, "aurora quasar", ""); !slices.Equal(got, want) {
+		t.Fatalf("repeated terms = %q, want the order of the distinct terms %q", got, want)
+	}
+}
+
+func TestSearchMatchesCombiningMarks(t *testing.T) {
+	s := seedRelevance(t, "de ne\u0301 memo", "\u0e17\u0e35\u0e48 note")
+	for _, tc := range []struct{ query, mode, want string }{
+		// FTS5 drops the accent, which leaves two letters and no trigram.
+		{"de ne\u0301", "", "de ne\u0301 memo"},
+		{"de ne\u0301", "all", "de ne\u0301 memo"},
+		{"de ne\u0301", "any", "de ne\u0301 memo"},
+		// FTS5 keeps Thai marks, so this word still counts for relevance.
+		{"\u0e17\u0e35\u0e48 aurora", "", "\u0e17\u0e35\u0e48 note"},
+		{"\u0e17\u0e35\u0e48 aurora", "any", "\u0e17\u0e35\u0e48 note"},
+	} {
+		if got := searchTitles(t, s, tc.query, tc.mode); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("query %q mode %q = %q, want %q", tc.query, tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestSearchDefaultWithLimitOneReturnsTheFullMatch(t *testing.T) {
+	filler := strings.Repeat("long filler text about other things ", 20)
+	s := seedRelevance(t, "full\n"+filler+"aurora nebula", "aurora partial", "nebula partial")
+	ranked, err := s.SearchContext(t.Context(), "aurora nebula", SearchOptions{Limit: 1, MatchMode: "any"})
+	if err != nil || len(ranked) != 1 || ranked[0].Title == "full" {
+		t.Fatalf("any = %v, err = %v, want a partial match to rank first", ranked, err)
+	}
+	got, err := s.SearchContext(t.Context(), "aurora nebula", SearchOptions{Limit: 1})
+	if err != nil || len(got) != 1 || got[0].Title != "full" {
+		t.Fatalf("limit 1 = %v, err = %v, want the full match", got, err)
 	}
 }
