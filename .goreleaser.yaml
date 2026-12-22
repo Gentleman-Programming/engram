@@ -4,6 +4,8 @@ project_name: engram
 
 release:
   prerelease: auto
+  footer: |
+    [Code signing policy](https://github.com/Gentleman-Programming/engram/blob/main/docs/code-signing-policy.md) · [Privacy](https://github.com/Gentleman-Programming/engram/blob/main/docs/privacy.md)
 
 builds:
   - main: ./cmd/engram
