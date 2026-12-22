@@ -559,14 +559,14 @@ test("V2 treats a deleted inbox identity (409) as a silent no-op without retry",
   assert.equal(runtime.events.subscriptions.length, 1)
 })
 
-test("V2 inbox capture redacts a private block that straddles the truncation limit", async (t) => {
+test("V2 inbox capture sends a long prompt whole with its private block redacted", async (t) => {
   const runtime = await setupV2(t, { sessions: new Map([["ses_root", sessionInfo("ses_root")]]) })
-  await runtime.enqueued("ses_root", "msg_inbox_1", userItem(`${"a".repeat(1980)}<private>PIN=42</private> trailing`))
+  await runtime.enqueued("ses_root", "msg_inbox_1", userItem(`${"a".repeat(1980)}<private>PIN=42</private> ${"b".repeat(3000)} final decision`))
 
   const prompts = runtime.posts("/prompts").map(({ body }) => body)
   assert.equal(prompts.length, 1)
   assert.equal(JSON.stringify(prompts[0]).includes("PIN=42"), false)
-  assert.equal(prompts[0].content.includes("[REDACTED]"), true)
+  assert.equal(prompts[0].content, `${"a".repeat(1980)}[REDACTED] ${"b".repeat(3000)} final decision`)
 })
 
 test("V2 tool hooks bind Engram writes to the root session and capture subagent output", async (t) => {

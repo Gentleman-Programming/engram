@@ -342,11 +342,6 @@ function startManagedDaemon(): Promise<"started" | "unsupported" | "failed"> {
   })
 }
 
-function truncate(str: string, max: number): string {
-  if (!str) return ""
-  return str.length > max ? str.slice(0, max) + "..." : str
-}
-
 /**
  * Strip <private>...</private> tags before sending to engram.
  * Double safety: the Go binary also strips, but we strip here too
@@ -796,9 +791,8 @@ export const Engram: Plugin = async (ctx) => {
       method: "POST",
       body: {
         session_id: effectiveSessions.get(sessionId)!.id,
-        // Redact before truncating: a <private> block straddling the
-        // limit would otherwise lose its closing tag and leak.
-        content: truncate(stripPrivateTags(content), 2000),
+        // Sent whole: the store owns the content length limit.
+        content: stripPrivateTags(content),
         project: projectForSession(sessionId),
         ...(sourceInboxID ? { source_inbox_id: sourceInboxID } : {}),
       },
