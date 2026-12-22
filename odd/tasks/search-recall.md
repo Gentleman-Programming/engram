@@ -33,7 +33,7 @@ Constraint from the user: no embeddings, no external database, no resident resou
 - [x] T3 (S5) route: parent. Prototypes measured; none of the new mechanisms earned its place (L6, L9).
 - [x] T4 (S2 rewritten, S6) route: worker. Relevance as the default.
 - [x] T6 (S2 literal reserve and 12-term limit, S6 short terms, S7) route: worker. Fixes from the first verification (L16, L17).
-- [ ] T5 route: independent verifier. Contract change, all S#.
+- [x] T5 route: independent verifier. Contract change, all S#. Two rounds (L16, L20).
 
 ## Log
 
@@ -67,3 +67,5 @@ Constraint from the user: no embeddings, no external database, no resident resou
 - L17. Term limit measured on the real copy. 16 and 12 terms give the same recall as no limit in every set; 8 loses 5 points on raw questions. With 12, a 100-word query goes from 790 to 222 ms at p95.
 - L18. T6 binary on the same 100 questions: unchanged (37 / 57 / 82 with the S3 guide, 14 / 28 / 41 with the old one). Previous regression sets unchanged. New sets against 3.8.0, top 1 / 3 / 10: two-word phrases with punctuation 58 / 69 / 80 to 60 / 69 / 74, four-word ones 77 / 90 / 96 to 82 / 93 / 95; the lost cases were at places 6-10. A 100-word query takes 445 ms at p50 (50 before).
 - L19. In 24 of 847 queries a memory from the old top 5 left the new top 10. All 24 contain a term under 3 characters, which 3.8.0 ordered by date (S1). The searched memory was never one of them.
+- L20. Second independent verification, of c0c9f31f: S1, S2, S3 and S6 met, results equal to an independent reading of S2 in 11,088 of 11,088 cases. One blocker in S7, now fixed: Pi gives every summary the same title, so checking an uncertain save by title found old ones. The Pi texts now ask for words from its content. Claude Code, Codex and OpenCode are right to use the title, because the agent chooses it there.
+- L21. Accepted consequence of S2: with a limit under 10 the reserved half is smaller than 5, so places 4-5 of the old top 5 can change with limit 5 (175 of 800 synthetic cases).

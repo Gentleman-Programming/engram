@@ -668,7 +668,7 @@ Guidance depends on the archive outcome:
 
 - **Confirmed archive:** the summary is already saved; no manual `mem_session_summary` call is needed.
 - **Definite archive failure:** the manual `FIRST ACTION REQUIRED` fallback remains available.
-- **Timeout or unknown archive outcome:** verify with `mem_search` (`match_mode: "all"` and distinctive words from the title) or `mem_doctor` before retrying so a possibly completed write is not duplicated.
+- **Timeout or unknown archive outcome:** verify with `mem_search` (`match_mode: "all"` and distinctive words from its content) or `mem_doctor` before retrying so a possibly completed write is not duplicated.
 - **Unavailable session, project, or registration:** no attributed archive is attempted; verify the active Engram session and project before saving manually.
 
 Unsupported event shapes fail gracefully and receive the same safe unavailable guidance rather than an attributed write.

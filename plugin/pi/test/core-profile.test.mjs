@@ -48,7 +48,7 @@ test("core registers six local tools and checks the exact contract before timeli
     for (const outcome of Object.values(ArchiveOutcome)) {
       const text = buildRecoveryNotice("alpha","",outcome);
       assert.doesNotMatch(text,/mem_session_|mem_doctor|mem_current_project/);
-      if (outcome === ArchiveOutcome.Unknown) assert.match(text,/Do not retry\. Verify with mem_search using match_mode: "all" and distinctive words from the title/);
+      if (outcome === ArchiveOutcome.Unknown) assert.match(text,/Do not retry\. Verify with mem_search using match_mode: "all" and distinctive words from its content/);
       if (outcome === ArchiveOutcome.Confirmed) assert.match(text,/Do not save it again/);
     }
   });

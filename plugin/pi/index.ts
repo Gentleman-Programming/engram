@@ -2891,7 +2891,7 @@ function unreachableMessage(failure: EngramTransportFailure | undefined): string
   }
   if (failure?.operation === "write" && failure.outcome === "unknown") {
     if (failure.operationID) return `gentle-engram could not confirm the observation save. Its outcome is unknown — do NOT blindly retry with a new operation. Operation ID: ${failure.operationID}. Read-only recovery: GET /observations/save-result?operation_id=${failure.operationID} on the original Engram server.`;
-    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search using match_mode: "all" and distinctive words from the title, or with ${diagnosticTool}, first.`;
+    return `gentle-engram could not confirm the write after ${failure.timeoutMs}ms. Its outcome is unknown because the server may already have applied it — do NOT blindly retry it, or you may duplicate the write. Verify with mem_search using match_mode: "all" and distinctive words from its content, or with ${diagnosticTool}, first.`;
   }
   if (failure?.outcome === "timed_out") {
     return `gentle-engram ${failure.operation} timed out after ${failure.timeoutMs}ms waiting for the Engram HTTP server at ${ENGRAM_URL}. The bounded read policy was exhausted; run ${diagnosticTool} or retry the read when the server is healthy.`;
