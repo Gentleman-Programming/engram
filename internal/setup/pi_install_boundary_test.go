@@ -252,7 +252,7 @@ func TestPiInstallManagedFirstAndPrePersistenceFailure(t *testing.T) {
 				if failed {
 					return nil, errors.New("install failed before persistence")
 				}
-				return nil, os.WriteFile(path, []byte(strings.Replace(original, "0.7.0", "0.9.0", 1)), 0600)
+				return nil, os.WriteFile(path, []byte(strings.Replace(original, "0.7.0", "0.10.0", 1)), 0600)
 			}
 			_, err := Install("pi")
 			if (err != nil) != failed {
