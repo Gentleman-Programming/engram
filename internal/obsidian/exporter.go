@@ -459,8 +459,14 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		if len(refs) == 0 {
 			continue
 		}
-		// Windows and Obsidian reject ":" (resumed sessions: "<id>:resume:<n>").
+		// Windows rejects ":" in filenames (resumed sessions: "<id>:resume:<n>").
+		// A hub an older version already wrote with it keeps its name.
 		hubName := strings.ReplaceAll(sessionID, ":", "--") + ".md"
+		if oldName := sessionID + ".md"; state.SessionHubs[sessionID] == filepath.Join("_sessions", oldName) {
+			if _, err := os.Lstat(filepath.Join(sessionsDir, oldName)); err == nil {
+				hubName = oldName
+			}
+		}
 		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)
 		cleanHubPath := filepath.Clean(hubPath)
@@ -468,26 +474,13 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			result.Errors = append(result.Errors, fmt.Errorf("unsafe session hub path rejected (would escape sessions dir): %s", cleanHubPath))
 			continue
 		}
-		// Older versions kept the ":" in the filename: rename that hub, so there is
-		// never a second file to remove or to lose track of.
-		legacyName := sessionID + ".md"
-		if hubName != legacyName && state.SessionHubs[sessionID] == filepath.Join("_sessions", legacyName) {
-			renamed, err := renameSessionHub(sessionsDir, legacyName, hubName)
-			if err != nil {
-				result.Errors = append(result.Errors, fmt.Errorf("rename session hub %s: %w", hubPath, err))
-				continue
-			}
-			if renamed {
-				state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
-			}
-		}
 		content := SessionHubMarkdown(sessionID, refs)
 		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
 			result.Errors = append(result.Errors, fmt.Errorf("write session hub %s: %w", hubPath, err))
 			continue
 		}
-		result.HubsCreated++
 		state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
+		result.HubsCreated++
 	}
 
 	// ── Generate topic hub notes ──────────────────────────────────────────────
@@ -640,25 +633,6 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 		return fmt.Errorf("delete %s: %w", cleanPath, err)
 	}
 	return nil
-}
-
-// renameSessionHub moves a hub to its new name. It never renames over something
-// that already exists (a file or link the user put there), and a hub that is
-// already gone is not an error: the caller writes the new name either way.
-func renameSessionHub(sessionsDir, oldName, newName string) (bool, error) {
-	root, err := os.OpenRoot(sessionsDir)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = root.Close() }()
-	if _, err := root.Lstat(newName); !os.IsNotExist(err) {
-		return false, err
-	}
-	err = root.Rename(oldName, newName)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func writeSessionHub(sessionsDir, name, content string) error {
