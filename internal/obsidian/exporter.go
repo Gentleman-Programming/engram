@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -459,7 +460,8 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		if len(refs) == 0 {
 			continue
 		}
-		hubPath := filepath.Join(sessionsDir, sessionID+".md")
+		hubName := sessionHubName(runtime.GOOS, sessionID)
+		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)
 		cleanHubPath := filepath.Clean(hubPath)
 		if !strings.HasPrefix(cleanHubPath, cleanSessionsDir+string(filepath.Separator)) {
@@ -467,11 +469,11 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			continue
 		}
 		content := SessionHubMarkdown(sessionID, refs)
-		if err := writeSessionHub(sessionsDir, sessionID+".md", content); err != nil {
+		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
 			result.Errors = append(result.Errors, fmt.Errorf("write session hub %s: %w", hubPath, err))
 			continue
 		}
-		state.SessionHubs[sessionID] = filepath.Join("_sessions", sessionID+".md")
+		state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
 		result.HubsCreated++
 	}
 
@@ -625,6 +627,16 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 		return fmt.Errorf("delete %s: %w", cleanPath, err)
 	}
 	return nil
+}
+
+// sessionHubName returns the hub filename for a session. Windows rejects ":",
+// which resumed sessions carry ("<id>:resume:<n>"); other systems keep the ID,
+// so hubs already in a vault stay where they are.
+func sessionHubName(goos, sessionID string) string {
+	if goos == "windows" {
+		sessionID = strings.ReplaceAll(sessionID, ":", "--")
+	}
+	return sessionID + ".md"
 }
 
 func writeSessionHub(sessionsDir, name, content string) error {
