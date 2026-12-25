@@ -239,9 +239,7 @@ test('runs non-required policy and Obsidian regression suites on PRs and merge g
   assert.match(policy, /run: node --test \.github\/scripts\/issue-\*\.test\.mjs/,
     'CI must execute assigned-issue regression tests alongside existing policy suites');
 
-  const obsidian = jobBody(ciWorkflow, 'obsidian-build');
-  assert.doesNotMatch(obsidian, /^    if:/m, 'Obsidian tests must run unconditionally');
-  assert.match(obsidian, /run: npm ci[\s\S]*?- name: Test Obsidian plugin\r?\n        working-directory: plugin\/obsidian\r?\n        run: npm test[\s\S]*?run: npm run typecheck/);
+  assert.match(policy, /run: npm ci[\s\S]*?- name: Test Obsidian plugin\r?\n        if: \$\{\{ !cancelled\(\) \}\}\r?\n        working-directory: plugin\/obsidian\r?\n        run: npm test[\s\S]*?run: npm run typecheck/);
 });
 
 function assertSingleContext(workflow, context) {

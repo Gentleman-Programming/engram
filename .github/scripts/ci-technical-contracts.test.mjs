@@ -15,6 +15,65 @@ function discovery(text) {
 
 test('independent technical discovery in the existing Policy Helper Tests job', () => discovery(source));
 
+// Each step after the first check of a merged job carries the guard, so an earlier failure cannot hide it.
+const mergedChecks = {
+  'scanner-runtime-checks': [
+    ['Checkout'], ['Set up Go'],
+    ['Install pinned scanner'], ['Go Vulnerability Check'],
+    ['Install pinned validator', '!cancelled()'], ['Workflow Validation', '!cancelled()'],
+    ['Set up unsupported Node.js', '!cancelled()'], ['Unsupported Node Runtime Rejection', '!cancelled()'],
+    ['Claude jq 1.6 Compatibility', '!cancelled()'],
+  ],
+  'policy-helper-tests': [
+    ['Checkout'], ['Set up Node.js'],
+    ['Run policy helper tests'], ['Run PostgreSQL CI policy tests'], ['Test native PostgreSQL fixture management'],
+    ['Run prerequisite coverage evidence tests'], ['Run scanner policy tests'], ['Run Windows suite contract tests'],
+    ['Run technical CI contract tests'], ['Run issue policy helper tests'],
+    ['Install Obsidian dependencies', '!cancelled()'], ['Test Obsidian plugin', '!cancelled()'],
+    ['Typecheck Obsidian plugin', '!cancelled()'], ['Build Obsidian plugin', '!cancelled()'],
+  ],
+};
+function smallChecks(text) {
+  for (const [id, expected] of Object.entries(mergedChecks)) {
+    const body = job(text, id);
+    assert.deepEqual(raceSteps(body).map(step => [step.match(/^      - name: (.+)$/m)[1],
+      ...[...step.matchAll(/^        if: \$\{\{ (.+) \}\}$/gm)].map(match => match[1])]), expected, id);
+    assert.doesNotMatch(body, /^    (?:if|needs):|continue-on-error|\|\| true|secrets\.|: write/m, `${id} runs on every event and keeps failures`);
+  }
+  for (const id of ['govulncheck', 'actionlint', 'unsupported-node', 'claude-jq16-compatibility', 'obsidian-build']) {
+    assert.equal(job(text, id), '', `${id} has one owner`);
+  }
+  const body = job(text, 'scanner-runtime-checks');
+  assert.doesNotMatch(body, /GITHUB_PATH|GITHUB_ENV/, 'jq 1.6 stays inside its own step');
+  const jq = raceSteps(body).at(-1);
+  for (const value of ['set -euo pipefail', 'releases/download/jq-1.6/jq-linux64',
+    'af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44', 'sha256sum -c -', 'test "$version" = jq-1.6',
+    'export ENGRAM_TEST_JQ16="$bindir/jq" PATH="$bindir:$PATH"',
+    "go test ./plugin -run '^(TestClaudeHookResponseValidation|TestClaudeJQ16SelectorRejectsWrongVersion)$' -count=1 -v -timeout=120s",
+  ]) assert.ok(jq.includes(value), value);
+  const policy = raceSteps(job(text, 'policy-helper-tests'));
+  for (const [name, run] of [['Install Obsidian dependencies', 'npm ci'], ['Test Obsidian plugin', 'npm test'],
+    ['Typecheck Obsidian plugin', 'npm run typecheck'], ['Build Obsidian plugin', 'npm run build']]) {
+    const step = policy.find(value => value.startsWith(`      - name: ${name}\n`));
+    assert.ok(step?.includes(`        working-directory: plugin/obsidian\n        run: ${run}\n`), name);
+  }
+}
+
+test('merged small checks all run and any failure fails the job', () => {
+  smallChecks(source);
+  for (const [id, steps] of Object.entries(mergedChecks)) {
+    const body = job(source, id);
+    for (const [name, guard] of steps.filter(([, condition]) => condition)) {
+      const step = raceSteps(body).find(value => value.startsWith(`      - name: ${name}\n`));
+      const line = `        if: \${{ ${guard} }}\n`;
+      for (const changed of [step.replace(line, ''), step.replace(guard, 'success()'),
+        step.replace(line, `${line}        continue-on-error: true\n`)]) {
+        assert.throws(() => smallChecks(source.replace(step, () => changed)), undefined, name);
+      }
+    }
+  }
+});
+
 const nativeRunner = readFileSync(new URL('./native-e2e.mjs', import.meta.url), 'utf8');
 function nativeE2E(body, runner) {
   assert.match(body, /needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}\n/);
