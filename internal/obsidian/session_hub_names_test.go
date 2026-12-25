@@ -118,6 +118,12 @@ func TestSessionHubRenameRetiresOnlyTrackedHubsInScope(t *testing.T) {
 }
 
 func TestSessionHubRenameRetriesFailedRemoval(t *testing.T) {
+	t.Run("session still has notes", func(t *testing.T) { testRetriesFailedRemoval(t, false) })
+	t.Run("session lost its notes", func(t *testing.T) { testRetriesFailedRemoval(t, true) })
+}
+
+func testRetriesFailedRemoval(t *testing.T, deletedToo bool) {
+	t.Helper()
 	dir, root := newReconcileVault(t)
 	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
 		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
@@ -143,8 +149,10 @@ func TestSessionHubRenameRetriesFailedRemoval(t *testing.T) {
 	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md", "s:resume:2.md"}) {
 		t.Fatalf("after failed removal: hubs = %q", got)
 	}
-	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s:resume:2.md") {
-		t.Fatalf("failed removal forgotten: tracked = %q", got)
+	oldPath, newPath := filepath.Join("_sessions", "s:resume:2.md"), filepath.Join("_sessions", "s--resume--2.md")
+	state := readStateFiles(t, root)
+	if state.SessionHubs["s:resume:2"] != newPath || !reflect.DeepEqual(state.PendingRetirements, map[int64][]string{1: {oldPath}}) {
+		t.Fatalf("both files must stay tracked: hubs = %q, pending = %v", state.SessionHubs, state.PendingRetirements)
 	}
 
 	if err := os.Rename(old, filepath.Join(root, "blocker")); err != nil {
@@ -153,18 +161,28 @@ func TestSessionHubRenameRetriesFailedRemoval(t *testing.T) {
 	if err := os.Rename(saved, old); err != nil {
 		t.Fatal(err)
 	}
+	// The session loses its last note before the retry: neither hub may stay.
+	if deletedToo {
+		deletedAt := "2026-01-02T10:00:00Z"
+		ms.exportData.Observations[0].DeletedAt = &deletedAt
+	}
 	r, err = NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 0 || r.Deleted != 1 || r.HubsCreated != 1 {
+	wantHubs, wantTracked := []string{"s--resume--2.md"}, map[string]string{"s:resume:2": newPath}
+	if deletedToo {
+		wantHubs, wantTracked = []string{}, map[string]string{}
+	}
+	if len(r.Errors) != 0 {
 		t.Fatalf("retry: %+v", r)
 	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md"}) {
-		t.Fatalf("after retry: hubs = %q", got)
+	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, wantHubs) {
+		t.Fatalf("after retry: hubs = %q, want %q", got, wantHubs)
 	}
-	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s--resume--2.md") {
-		t.Fatalf("after retry: tracked = %q", got)
+	state = readStateFiles(t, root)
+	if !reflect.DeepEqual(state.SessionHubs, wantTracked) || len(state.PendingRetirements) != 0 {
+		t.Fatalf("after retry: hubs = %q, pending = %v", state.SessionHubs, state.PendingRetirements)
 	}
 }
 

@@ -262,6 +262,7 @@ func (e *Exporter) Export() (*ExportResult, error) {
 	// ── Filter and export observations ────────────────────────────────────────
 	// sessionObsRefs tracks obs per session for hub generation.
 	sessionObsRefs := make(map[string][]ObsRef)
+	sessionObsID := make(map[string]int64) // one exported observation per session
 	// topicObsRefs tracks obs per topic prefix for hub generation.
 	topicObsRefs := make(map[string][]ObsRef)
 	// Live counts protect existing hubs even when exporting their notes fails.
@@ -271,6 +272,7 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		ref := obsToRef(obs)
 		if obs.SessionID != "" {
 			sessionObsRefs[obs.SessionID] = append(sessionObsRefs[obs.SessionID], ref)
+			sessionObsID[obs.SessionID] = obs.ID
 		}
 		if prefix := obsTopicPrefix(obs); prefix != "" {
 			topicObsRefs[prefix] = append(topicObsRefs[prefix], ref)
@@ -474,15 +476,17 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			continue
 		}
 		result.HubsCreated++
-		// Older versions kept the ":" in the filename. Retire exactly that file,
-		// and keep it tracked when that fails so the next export retries.
+		// Older versions kept the ":" in the filename. Retire exactly that file;
+		// a failed removal waits with the other pending retirements.
 		legacyPath := filepath.Join("_sessions", sessionID+".md")
 		if hubName != sessionID+".md" && state.SessionHubs[sessionID] == legacyPath {
 			if err := e.removeExportFile(engRoot, legacyPath); err != nil {
 				result.Errors = append(result.Errors, err)
-				continue
+				id := sessionObsID[sessionID]
+				state.PendingRetirements[id] = append(state.PendingRetirements[id], legacyPath)
+			} else {
+				result.Deleted++
 			}
-			result.Deleted++
 		}
 		state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
 	}
