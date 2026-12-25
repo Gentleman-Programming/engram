@@ -262,7 +262,6 @@ func (e *Exporter) Export() (*ExportResult, error) {
 	// ── Filter and export observations ────────────────────────────────────────
 	// sessionObsRefs tracks obs per session for hub generation.
 	sessionObsRefs := make(map[string][]ObsRef)
-	sessionObsID := make(map[string]int64) // one exported observation per session
 	// topicObsRefs tracks obs per topic prefix for hub generation.
 	topicObsRefs := make(map[string][]ObsRef)
 	// Live counts protect existing hubs even when exporting their notes fails.
@@ -272,7 +271,6 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		ref := obsToRef(obs)
 		if obs.SessionID != "" {
 			sessionObsRefs[obs.SessionID] = append(sessionObsRefs[obs.SessionID], ref)
-			sessionObsID[obs.SessionID] = obs.ID
 		}
 		if prefix := obsTopicPrefix(obs); prefix != "" {
 			topicObsRefs[prefix] = append(topicObsRefs[prefix], ref)
@@ -470,24 +468,22 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			result.Errors = append(result.Errors, fmt.Errorf("unsafe session hub path rejected (would escape sessions dir): %s", cleanHubPath))
 			continue
 		}
+		// Older versions kept the ":" in the filename: rename that hub, so there is
+		// never a second file to remove or to lose track of.
+		legacyName := sessionID + ".md"
+		if hubName != legacyName && state.SessionHubs[sessionID] == filepath.Join("_sessions", legacyName) {
+			if err := renameSessionHub(sessionsDir, legacyName, hubName); err != nil {
+				result.Errors = append(result.Errors, fmt.Errorf("rename session hub %s: %w", hubPath, err))
+				continue
+			}
+			state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
+		}
 		content := SessionHubMarkdown(sessionID, refs)
 		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
 			result.Errors = append(result.Errors, fmt.Errorf("write session hub %s: %w", hubPath, err))
 			continue
 		}
 		result.HubsCreated++
-		// Older versions kept the ":" in the filename. Retire exactly that file;
-		// a failed removal waits with the other pending retirements.
-		legacyPath := filepath.Join("_sessions", sessionID+".md")
-		if hubName != sessionID+".md" && state.SessionHubs[sessionID] == legacyPath {
-			if err := e.removeExportFile(engRoot, legacyPath); err != nil {
-				result.Errors = append(result.Errors, err)
-				id := sessionObsID[sessionID]
-				state.PendingRetirements[id] = append(state.PendingRetirements[id], legacyPath)
-			} else {
-				result.Deleted++
-			}
-		}
 		state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
 	}
 
@@ -639,6 +635,20 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 	_ = root.Close()
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("delete %s: %w", cleanPath, err)
+	}
+	return nil
+}
+
+// renameSessionHub moves a hub to its new name; one that is already gone is not
+// an error, because the caller writes the hub again.
+func renameSessionHub(sessionsDir, oldName, newName string) error {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Rename(oldName, newName); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }

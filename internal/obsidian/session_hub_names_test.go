@@ -92,7 +92,7 @@ func TestSessionHubRenameRetiresOnlyTrackedHubsInScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 0 || r.Deleted != 1 || r.HubsCreated != 1 || r.Skipped != 1 {
+	if len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 1 || r.Skipped != 1 {
 		t.Fatalf("scoped export: %+v", r)
 	}
 	if got, want := sessionHubNames(t, root), []string{"mine--resume--2.md", "theirs:resume:2.md", "untracked:resume:2.md"}; !reflect.DeepEqual(got, want) {
@@ -109,7 +109,7 @@ func TestSessionHubRenameRetiresOnlyTrackedHubsInScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 0 || r.Deleted != 1 || r.HubsCreated != 2 {
+	if len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 2 {
 		t.Fatalf("full export: %+v", r)
 	}
 	if got, want := sessionHubNames(t, root), []string{"mine--resume--2.md", "theirs--resume--2.md", "untracked:resume:2.md"}; !reflect.DeepEqual(got, want) {
@@ -117,76 +117,7 @@ func TestSessionHubRenameRetiresOnlyTrackedHubsInScope(t *testing.T) {
 	}
 }
 
-func TestSessionHubRenameRetriesFailedRemoval(t *testing.T) {
-	t.Run("session still has notes", func(t *testing.T) { testRetriesFailedRemoval(t, false) })
-	t.Run("session lost its notes", func(t *testing.T) { testRetriesFailedRemoval(t, true) })
-}
-
-func testRetriesFailedRemoval(t *testing.T, deletedToo bool) {
-	t.Helper()
-	dir, root := newReconcileVault(t)
-	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
-		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
-	}}}
-	seedColonHubs(t, ms, dir, root)
-	old := filepath.Join(root, "_sessions", "s:resume:2.md")
-	saved := filepath.Join(root, "saved-hub")
-	if err := os.Rename(old, saved); err != nil {
-		t.Fatal(err)
-	}
-	// A non-empty directory in the hub's place cannot be removed.
-	if err := os.MkdirAll(filepath.Join(old, "blocker"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "delete ") || r.Deleted != 0 || r.HubsCreated != 1 {
-		t.Fatalf("failed removal must be reported: %+v", r)
-	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md", "s:resume:2.md"}) {
-		t.Fatalf("after failed removal: hubs = %q", got)
-	}
-	oldPath, newPath := filepath.Join("_sessions", "s:resume:2.md"), filepath.Join("_sessions", "s--resume--2.md")
-	state := readStateFiles(t, root)
-	if state.SessionHubs["s:resume:2"] != newPath || !reflect.DeepEqual(state.PendingRetirements, map[int64][]string{1: {oldPath}}) {
-		t.Fatalf("both files must stay tracked: hubs = %q, pending = %v", state.SessionHubs, state.PendingRetirements)
-	}
-
-	if err := os.Rename(old, filepath.Join(root, "blocker")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(saved, old); err != nil {
-		t.Fatal(err)
-	}
-	// The session loses its last note before the retry: neither hub may stay.
-	if deletedToo {
-		deletedAt := "2026-01-02T10:00:00Z"
-		ms.exportData.Observations[0].DeletedAt = &deletedAt
-	}
-	r, err = NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantHubs, wantTracked := []string{"s--resume--2.md"}, map[string]string{"s:resume:2": newPath}
-	if deletedToo {
-		wantHubs, wantTracked = []string{}, map[string]string{}
-	}
-	if len(r.Errors) != 0 {
-		t.Fatalf("retry: %+v", r)
-	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, wantHubs) {
-		t.Fatalf("after retry: hubs = %q, want %q", got, wantHubs)
-	}
-	state = readStateFiles(t, root)
-	if !reflect.DeepEqual(state.SessionHubs, wantTracked) || len(state.PendingRetirements) != 0 {
-		t.Fatalf("after retry: hubs = %q, pending = %v", state.SessionHubs, state.PendingRetirements)
-	}
-}
-
-func TestSessionHubRenameRecoversFromFailedWrite(t *testing.T) {
+func TestSessionHubRenameRetriesAfterFailure(t *testing.T) {
 	dir, root := newReconcileVault(t)
 	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
 		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
@@ -201,11 +132,11 @@ func TestSessionHubRenameRecoversFromFailedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "write session hub") || r.Deleted != 0 || r.HubsCreated != 0 {
-		t.Fatalf("failed write must be reported: %+v", r)
+	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "rename session hub") || r.Deleted != 0 || r.HubsCreated != 0 {
+		t.Fatalf("failed rename must be reported: %+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(root, "_sessions", "s:resume:2.md")); err != nil {
-		t.Fatalf("a failed write must keep the old hub: %v", err)
+		t.Fatalf("a failed rename must keep the old hub: %v", err)
 	}
 	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s:resume:2.md") {
 		t.Fatalf("old hub no longer tracked: %q", got)
@@ -218,7 +149,7 @@ func TestSessionHubRenameRecoversFromFailedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 0 || r.Deleted != 1 || r.HubsCreated != 1 {
+	if len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 1 {
 		t.Fatalf("recovery: %+v", r)
 	}
 	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md"}) {
@@ -260,5 +191,28 @@ func TestSessionHubRenameRemovesOnlyTheSessionsOldHub(t *testing.T) {
 		"plain":      filepath.Join("_sessions", "plain.md"),
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("tracked = %q, want %q", got, want)
+	}
+}
+
+// A link left under the new name must not end up pointing at a hub that is gone.
+func TestSessionHubRenameReplacesLinkToOldHub(t *testing.T) {
+	dir, root := newReconcileVault(t)
+	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
+		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
+	}}}
+	seedColonHubs(t, ms, dir, root)
+	hub := filepath.Join(root, "_sessions", "s--resume--2.md")
+	if err := os.Symlink("s:resume:2.md", hub); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
+	if err != nil || len(r.Errors) != 0 {
+		t.Fatalf("export: %+v %v", r, err)
+	}
+	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md"}) {
+		t.Fatalf("hubs = %q", got)
+	}
+	if content, err := os.ReadFile(hub); err != nil || !strings.Contains(string(content), "[[live-1]]") {
+		t.Fatalf("hub content = %q %v", content, err)
 	}
 }
