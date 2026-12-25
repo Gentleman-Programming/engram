@@ -460,12 +460,7 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		if len(refs) == 0 {
 			continue
 		}
-		// Windows rejects ":" in filenames (resumed sessions: "<id>:resume:<n>").
-		// Elsewhere, a hub already tracked under the old name keeps it.
-		hubName := strings.ReplaceAll(sessionID, ":", "--") + ".md"
-		if oldName := sessionID + ".md"; runtime.GOOS != "windows" && state.SessionHubs[sessionID] == filepath.Join("_sessions", oldName) {
-			hubName = oldName
-		}
+		hubName := sessionHubName(runtime.GOOS, sessionID)
 		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)
 		cleanHubPath := filepath.Clean(hubPath)
@@ -632,6 +627,16 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 		return fmt.Errorf("delete %s: %w", cleanPath, err)
 	}
 	return nil
+}
+
+// sessionHubName returns the hub filename for a session. Windows rejects ":",
+// which resumed sessions carry ("<id>:resume:<n>"); other systems keep the ID,
+// so hubs already in a vault stay where they are.
+func sessionHubName(goos, sessionID string) string {
+	if goos == "windows" {
+		sessionID = strings.ReplaceAll(sessionID, ":", "--")
+	}
+	return sessionID + ".md"
 }
 
 func writeSessionHub(sessionsDir, name, content string) error {
