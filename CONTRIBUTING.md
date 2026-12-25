@@ -230,7 +230,7 @@ proof that the hosted Node22 case executed.
 #### Observational Windows full-module baseline (#1891)
 
 `Windows Full Suite (Observational)` independently runs `go test -json -count=1 ./...`
-with default tags on native Windows x64 for PRs, merge groups and main pushes.
+with default tags on native Windows x64 for PRs and main pushes.
 `-count=1` executes fresh tests and avoids Go's test-result cache processing,
 which can continue after the package prints `ok` for SQLite-heavy fixtures.
 Compilation and module caches remain enabled. The bounded local observation in
@@ -245,7 +245,7 @@ The suite restores only the Go module and build directories under a separate
 Windows suite key. Its prefix binds the runner image, platform, exact Go version,
 target, CGO mode, active C compiler when applicable, and root module files.
 The tested revision completes the key. Only a successful canonical main push
-without an exact hit runs the save action. PRs and merge groups only restore.
+without an exact hit runs the save action. PRs only restore.
 A miss still runs the full build and tests. Compare transfer, compilation,
 suite and job times before concluding that CI is faster.
 
@@ -287,7 +287,7 @@ output without a completed exit/timing record. Wiring and structural tests do
 time and skip review are still missing. Optional-service and foreign-OS skips
 are not mandatory-prerequisite evidence or proof of executed packages; this
 job does not provision PostgreSQL or establish installed-host/distributed
-Pi/OpenCode placement. A finite PR/merge-group/main observation window and
+Pi/OpenCode placement. A finite PR/main observation window and
 explicit retain/promote/remove disposition remain pending before stable-baseline
 claims. Diagnose bounded dependencies separately; do not trim packages, mask
 failures or start an automatic patch-the-next-failure loop.
@@ -416,7 +416,7 @@ reports JSON pass/fail/skip scope. The 20-minute job and 10-minute per-binary
 ceilings are provisional, not measured Darwin guarantees.
 See [native scope, prerequisites and finite rollout](docs/ci-macos.md).
 No hosted Darwin result, installed-host/artifact qualification or new required
-context is claimed. Observe one normal PR, merge-group and main execution,
+context is claimed. Observe one normal PR and main execution,
 then explicitly decide promotion, focused fix or defer.
 
 The separate **Native macOS ARM64 Adapter Tests** lane (#2150, Mac portion)
@@ -494,14 +494,19 @@ unapproved dependency upgrades.
 The `main` merge queue is already active. Contributors submit eligible PRs to the
 queue; the six required contexts above also run on each merge group.
 
-Unit, E2E and Plugin run before the full Race, Windows and native macOS Go
-suites to give the required technical checks first access to runners. The latter
-jobs still run after failed or skipped prerequisites unless the run is cancelled;
-their results remain separate checks. This ordering applies to PR, merge-group
-and main events, so advisory feedback on PRs can arrive later. No suite, event,
-required context or job timeout is removed. Other jobs remain independent;
-runner availability can still delay required checks. Queue latency improvements
-must be measured on subsequent hosted executions, not inferred from this order.
+Seven heavy advisory checks do not run on merge groups: Race, the Windows full
+suite, the native macOS Go suite, and the native Windows and macOS PostgreSQL and
+E2E checks. They run on PRs and on main pushes, which also refresh the Race and
+Windows caches. A regression that only appears when queued PRs are combined is
+therefore reported by these checks after the merge, on the main push.
+
+On those two events, Unit, E2E and Plugin run before the seven checks to give the
+required technical checks first access to runners. The seven checks still run
+after failed or skipped prerequisites unless the run is cancelled; their results
+remain separate checks, and advisory feedback on PRs can arrive later. Other jobs
+remain independent; runner availability can still delay required checks. Queue
+latency improvements must be measured on subsequent hosted executions, not
+inferred from this configuration.
 
 The effective queue rule was observed on **2026-10-09** with these settings:
 

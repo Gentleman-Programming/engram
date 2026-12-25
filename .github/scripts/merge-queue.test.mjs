@@ -249,12 +249,20 @@ function assertSingleContext(workflow, context) {
   assert.equal(matches.length, 1, `${context} must have exactly one job`);
 }
 
+const heavySuites = ['race-tests', 'windows-suite', 'macos-native-tests', 'native-postgres-tests', 'native-e2e-tests'];
+
 function assertSuitePriority(workflow) {
-  for (const id of ['race-tests', 'windows-suite', 'macos-native-tests']) {
+  for (const id of heavySuites) {
     const body = jobBody(workflow, id).replaceAll('\r\n', '\n');
     assert.match(body, /^    needs: \[unit-tests, e2e-tests, plugin-tests\]$/m, id);
-    assert.match(body, /^    if: \$\{\{ !cancelled\(\) \}\}$/m,
-      `${id} must still execute after failed or skipped prerequisites`);
+    const condition = body.match(/^    if: \$\{\{ (.+) \}\}$/m)?.[1];
+    assert.equal(condition, "!cancelled() && github.event_name != 'merge_group'", id);
+    const runs = new Function('cancelled', 'github', `return ${condition};`);
+    for (const [event_name, expected] of [['pull_request', true], ['push', true], ['merge_group', false]]) {
+      assert.equal(runs(() => false, { event_name }), expected,
+        `${id} on ${event_name}, even after failed or skipped prerequisites`);
+      assert.equal(runs(() => true, { event_name }), false, `${id} on cancelled ${event_name}`);
+    }
     assert.equal((body.match(/^    (?:needs|if):/gm) ?? []).length, 2, id);
   }
   for (const id of ['unit-tests', 'e2e-tests', 'plugin-tests']) {
@@ -263,18 +271,20 @@ function assertSuitePriority(workflow) {
   }
 }
 
-test('long advisory suites yield runners to required technical checks without suppressing failures', () => {
+test('long advisory suites run on PRs and main pushes after the required checks, not on merge groups', () => {
   assertSuitePriority(ciWorkflow);
 });
 
 test('priority contract rejects missing dependencies, suppression and dependency cycles', () => {
-  for (const id of ['race-tests', 'windows-suite', 'macos-native-tests']) {
+  for (const id of heavySuites) {
     const body = jobBody(ciWorkflow, id);
     for (const [before, after] of [
       ['needs: [unit-tests, e2e-tests, plugin-tests]', 'needs: [unit-tests]'],
       ['!cancelled()', 'success()'],
       ['!cancelled()', "github.event_name == 'push'"],
       ['!cancelled()', 'always()'],
+      [" && github.event_name != 'merge_group'", ''],
+      ["github.event_name != 'merge_group'", "github.event_name == 'pull_request'"],
     ]) assert.throws(() => assertSuitePriority(ciWorkflow.replace(body, () => body.replace(before, after))));
   }
   for (const id of ['unit-tests', 'e2e-tests', 'plugin-tests']) {

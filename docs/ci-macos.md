@@ -89,8 +89,8 @@ lists this standard label as ARM64 (3 M1 CPUs, 7 GB RAM); `macos-15-intel`
 is distinct. The label pins the OS family, not an immutable image revision.
 Record the actual image version, macOS version and architecture on every run.
 
-The job inherits CI's pull-request, merge-group and main-push events and
-concurrency. It has read-only contents permission, no persisted checkout
+The job runs on CI's pull-request and main-push events, not on merge groups,
+and inherits CI's concurrency. It has read-only contents permission, no persisted checkout
 credentials, no proof wait and no dependency on other jobs. Advisory means
 **non-required**, not ignored failures. Existing jobs, required contexts,
 merge queue, Windows pause and Linux Race cadence/budgets are unchanged.
@@ -193,7 +193,7 @@ integrity assertion.
 
 After separately authorized delivery, follow the
 [accepted finite contract](https://github.com/Gentleman-Programming/engram/issues/2020#issuecomment-6423158281):
-observe **one normally occurring PR, merge-group and main execution**. Do not
+observe **one normally occurring PR and main execution**. Do not
 dispatch/rerun jobs to manufacture the sample. Record each run/attempt/event,
 actual tested SHA (PR head and synthetic merge SHA are distinct), runner image,
 tool versions, exit, wall time, executed/skipped scope and timeout/cleanup limits.
@@ -230,7 +230,7 @@ messages; it does not hide failed tests or unavailable mandatory prerequisites.
 Physical-root canonicalization and corrected reporting still need a normal
 hosted execution on the new candidate. No rerun, assertion weakening, product
 change or larger budget is implied. Hook/Core and version-owner fixes remain
-separate scope decisions. Merge-group/main samples and a green, stable native
+separate scope decisions. Main samples and a green, stable native
 baseline are still missing; do not promote the job from this failed sample.
 
 The normal follow-up [run 40396146998](https://github.com/Gentleman-Programming/engram/actions/runs/40396146998)

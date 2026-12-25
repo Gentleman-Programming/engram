@@ -17,7 +17,7 @@ test('independent technical discovery in the existing Policy Helper Tests job', 
 
 const nativeRunner = readFileSync(new URL('./native-e2e.mjs', import.meta.url), 'utf8');
 function nativeE2E(body, runner) {
-  assert.match(body, /needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(body, /needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}\n/);
   assert.match(body, /name: \$\{\{ matrix.name \}\}\n    runs-on: \$\{\{ matrix.runner \}\}\n    timeout-minutes: 15/);
   assert.match(body, /fail-fast: false\n      matrix:\n        include:/);
   assert.deepEqual([...body.matchAll(/- name: (Native .+)\n +runner: (.+)\n +target: (.+)/g)].map(m => m.slice(1)), [
@@ -72,6 +72,19 @@ function race(text) {
   assert.doesNotMatch(unconditional, /continue-on-error|needs:|\n\s+if:|\|\| true| -run | -short| -skip|secrets\.|: write|environment:/);
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
+
+test('suite priority exemption accepts only the exact scheduling preamble', () => {
+  race(source);
+  const body = job(source, 'race-tests');
+  for (const [before, after] of [
+    ['    needs: [unit-tests, e2e-tests, plugin-tests]\n', ''],
+    ['!cancelled() && ', ''],
+    [" && github.event_name != 'merge_group'", ''],
+  ]) {
+    assert.ok(body.includes(before), before);
+    assert.throws(() => race(source.replace(body, () => body.replace(before, after))), undefined, before);
+  }
+});
 
 // This is deliberately the Race step layout, not a general YAML parser.
 const raceSteps = body => body.match(/^      - name: .*\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/gm) ?? [];

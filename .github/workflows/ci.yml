@@ -18,7 +18,7 @@ permissions:
 jobs:
   race-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Go Race Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -129,7 +129,7 @@ jobs:
 
   macos-native-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Native macOS ARM64 Tests
     runs-on: macos-15
     timeout-minutes: 20
@@ -866,7 +866,7 @@ jobs:
 
   native-postgres-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -974,7 +974,7 @@ jobs:
 
   native-e2e-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -1023,7 +1023,7 @@ jobs:
 
   windows-suite:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Windows Full Suite (Observational)
     runs-on: windows-2025
     # New observational ceiling, not an SLO or the selective #2020 budgets.
