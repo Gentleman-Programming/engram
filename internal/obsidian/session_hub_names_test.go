@@ -132,11 +132,11 @@ func TestSessionHubRenameRetriesAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "rename session hub") || r.Deleted != 0 || r.HubsCreated != 0 {
-		t.Fatalf("failed rename must be reported: %+v", r)
+	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "write session hub") || r.Deleted != 0 || r.HubsCreated != 0 {
+		t.Fatalf("failed write must be reported: %+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(root, "_sessions", "s:resume:2.md")); err != nil {
-		t.Fatalf("a failed rename must keep the old hub: %v", err)
+		t.Fatalf("a failed write must keep the old hub: %v", err)
 	}
 	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s:resume:2.md") {
 		t.Fatalf("old hub no longer tracked: %q", got)
@@ -194,25 +194,42 @@ func TestSessionHubRenameRemovesOnlyTheSessionsOldHub(t *testing.T) {
 	}
 }
 
-// A link left under the new name must not end up pointing at a hub that is gone.
-func TestSessionHubRenameReplacesLinkToOldHub(t *testing.T) {
-	dir, root := newReconcileVault(t)
-	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
-		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
-	}}}
-	seedColonHubs(t, ms, dir, root)
-	hub := filepath.Join(root, "_sessions", "s--resume--2.md")
-	if err := os.Symlink("s:resume:2.md", hub); err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
-	if err != nil || len(r.Errors) != 0 {
-		t.Fatalf("export: %+v %v", r, err)
-	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md"}) {
-		t.Fatalf("hubs = %q", got)
-	}
-	if content, err := os.ReadFile(hub); err != nil || !strings.Contains(string(content), "[[live-1]]") {
-		t.Fatalf("hub content = %q %v", content, err)
+// A user may have linked one name to the other to work around the old filename.
+// Neither direction may lose the hub.
+func TestSessionHubRenameKeepsUserLinks(t *testing.T) {
+	const oldName, newName = "s:resume:2.md", "s--resume--2.md"
+	for _, link := range []string{newName, oldName} {
+		t.Run("link at "+strings.ReplaceAll(link, ":", "_"), func(t *testing.T) {
+			dir, root := newReconcileVault(t)
+			ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
+				makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
+			}}}
+			seedColonHubs(t, ms, dir, root)
+			sessions := filepath.Join(root, "_sessions")
+			target := oldName
+			if link == oldName {
+				target = newName
+				if err := os.Rename(filepath.Join(sessions, oldName), filepath.Join(sessions, newName)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(sessions, link)); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
+				if err != nil || len(r.Errors) != 0 || r.HubsCreated != 1 || r.Deleted != 0 {
+					t.Fatalf("export: %+v %v", r, err)
+				}
+				for _, name := range []string{oldName, newName} {
+					if content, err := os.ReadFile(filepath.Join(sessions, name)); err != nil || !strings.Contains(string(content), "[[live-1]]") {
+						t.Fatalf("%s = %q %v", name, content, err)
+					}
+				}
+				if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", newName) {
+					t.Fatalf("tracked = %q", got)
+				}
+			}
+		})
 	}
 }

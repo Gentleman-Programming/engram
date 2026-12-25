@@ -472,11 +472,14 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		// never a second file to remove or to lose track of.
 		legacyName := sessionID + ".md"
 		if hubName != legacyName && state.SessionHubs[sessionID] == filepath.Join("_sessions", legacyName) {
-			if err := renameSessionHub(sessionsDir, legacyName, hubName); err != nil {
+			renamed, err := renameSessionHub(sessionsDir, legacyName, hubName)
+			if err != nil {
 				result.Errors = append(result.Errors, fmt.Errorf("rename session hub %s: %w", hubPath, err))
 				continue
 			}
-			state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
+			if renamed {
+				state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
+			}
 		}
 		content := SessionHubMarkdown(sessionID, refs)
 		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
@@ -639,18 +642,23 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 	return nil
 }
 
-// renameSessionHub moves a hub to its new name; one that is already gone is not
-// an error, because the caller writes the hub again.
-func renameSessionHub(sessionsDir, oldName, newName string) error {
+// renameSessionHub moves a hub to its new name. It never renames over something
+// that already exists (a file or link the user put there), and a hub that is
+// already gone is not an error: the caller writes the new name either way.
+func renameSessionHub(sessionsDir, oldName, newName string) (bool, error) {
 	root, err := os.OpenRoot(sessionsDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.Rename(oldName, newName); err != nil && !os.IsNotExist(err) {
-		return err
+	if _, err := root.Lstat(newName); !os.IsNotExist(err) {
+		return false, err
 	}
-	return nil
+	err = root.Rename(oldName, newName)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func writeSessionHub(sessionsDir, name, content string) error {
