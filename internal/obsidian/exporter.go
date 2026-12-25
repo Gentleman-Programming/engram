@@ -459,19 +459,32 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		if len(refs) == 0 {
 			continue
 		}
-		hubPath := filepath.Join(sessionsDir, sessionID+".md")
+		// Windows and Obsidian reject ":" (resumed sessions: "<id>:resume:<n>").
+		hubName := strings.ReplaceAll(sessionID, ":", "--") + ".md"
+		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)
 		cleanHubPath := filepath.Clean(hubPath)
 		if !strings.HasPrefix(cleanHubPath, cleanSessionsDir+string(filepath.Separator)) {
 			result.Errors = append(result.Errors, fmt.Errorf("unsafe session hub path rejected (would escape sessions dir): %s", cleanHubPath))
 			continue
 		}
+		relPath := filepath.Join("_sessions", hubName)
+		// Retire a hub tracked under an older name first: a failed removal keeps
+		// it as the only hub, still tracked, so the next export retries.
+		if old, tracked := state.SessionHubs[sessionID]; tracked && filepath.Clean(old) != relPath {
+			if err := e.removeExportFile(engRoot, old); err != nil {
+				result.Errors = append(result.Errors, err)
+				continue
+			}
+			result.Deleted++
+			delete(state.SessionHubs, sessionID)
+		}
 		content := SessionHubMarkdown(sessionID, refs)
-		if err := writeSessionHub(sessionsDir, sessionID+".md", content); err != nil {
+		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
 			result.Errors = append(result.Errors, fmt.Errorf("write session hub %s: %w", hubPath, err))
 			continue
 		}
-		state.SessionHubs[sessionID] = filepath.Join("_sessions", sessionID+".md")
+		state.SessionHubs[sessionID] = relPath
 		result.HubsCreated++
 	}
 
