@@ -137,11 +137,11 @@ func TestSessionHubRenameRetriesFailedRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "delete ") || r.Deleted != 0 || r.HubsCreated != 0 {
+	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "delete ") || r.Deleted != 0 || r.HubsCreated != 1 {
 		t.Fatalf("failed removal must be reported: %+v", r)
 	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s:resume:2.md"}) {
-		t.Fatalf("failed removal must not leave two hubs: %q", got)
+	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md", "s:resume:2.md"}) {
+		t.Fatalf("after failed removal: hubs = %q", got)
 	}
 	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s:resume:2.md") {
 		t.Fatalf("failed removal forgotten: tracked = %q", got)
@@ -183,11 +183,14 @@ func TestSessionHubRenameRecoversFromFailedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "write session hub") || r.Deleted != 1 || r.HubsCreated != 0 {
+	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "write session hub") || r.Deleted != 0 || r.HubsCreated != 0 {
 		t.Fatalf("failed write must be reported: %+v", r)
 	}
-	if hubs := readStateFiles(t, root).SessionHubs; len(hubs) != 0 {
-		t.Fatalf("a removed hub is still tracked: %q", hubs)
+	if _, err := os.Stat(filepath.Join(root, "_sessions", "s:resume:2.md")); err != nil {
+		t.Fatalf("a failed write must keep the old hub: %v", err)
+	}
+	if got := readStateFiles(t, root).SessionHubs["s:resume:2"]; got != filepath.Join("_sessions", "s:resume:2.md") {
+		t.Fatalf("old hub no longer tracked: %q", got)
 	}
 
 	if err := os.Rename(blocked, filepath.Join(root, "blocker")); err != nil {
@@ -197,10 +200,47 @@ func TestSessionHubRenameRecoversFromFailedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 1 {
+	if len(r.Errors) != 0 || r.Deleted != 1 || r.HubsCreated != 1 {
 		t.Fatalf("recovery: %+v", r)
 	}
 	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md"}) {
 		t.Fatalf("after recovery: hubs = %q", got)
+	}
+}
+
+// The sync state is a file in the user's vault: a hub entry that points anywhere
+// but the session's own old hub must never cause a removal.
+func TestSessionHubRenameRemovesOnlyTheSessionsOldHub(t *testing.T) {
+	dir, root := newReconcileVault(t)
+	ms := &mockStore{exportData: &store.ExportData{Observations: []store.Observation{
+		makeObs(1, "s:resume:2", "demo", "manual", "live", "", "2026-01-01T10:00:00Z"),
+		makeObs(2, "plain", "demo", "manual", "other", "", "2026-01-01T10:00:00Z"),
+	}}}
+	if _, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export(); err != nil {
+		t.Fatal(err)
+	}
+	state := readStateFiles(t, root)
+	note := state.Files[1]
+	state.SessionHubs["s:resume:2"] = note
+	state.SessionHubs["plain"] = note
+	if err := WriteState(filepath.Join(root, ".engram-sync-state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 2 {
+		t.Fatalf("export: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(root, note)); err != nil {
+		t.Fatalf("a live note was removed: %v", err)
+	}
+	if got, want := readStateFiles(t, root).SessionHubs, map[string]string{
+		"s:resume:2": filepath.Join("_sessions", "s--resume--2.md"),
+		"plain":      filepath.Join("_sessions", "plain.md"),
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tracked = %q, want %q", got, want)
 	}
 }

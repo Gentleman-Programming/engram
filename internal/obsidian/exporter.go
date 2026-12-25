@@ -468,24 +468,23 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			result.Errors = append(result.Errors, fmt.Errorf("unsafe session hub path rejected (would escape sessions dir): %s", cleanHubPath))
 			continue
 		}
-		relPath := filepath.Join("_sessions", hubName)
-		// Retire a hub tracked under an older name first: a failed removal keeps
-		// it as the only hub, still tracked, so the next export retries.
-		if old, tracked := state.SessionHubs[sessionID]; tracked && filepath.Clean(old) != relPath {
-			if err := e.removeExportFile(engRoot, old); err != nil {
-				result.Errors = append(result.Errors, err)
-				continue
-			}
-			result.Deleted++
-			delete(state.SessionHubs, sessionID)
-		}
 		content := SessionHubMarkdown(sessionID, refs)
 		if err := writeSessionHub(sessionsDir, hubName, content); err != nil {
 			result.Errors = append(result.Errors, fmt.Errorf("write session hub %s: %w", hubPath, err))
 			continue
 		}
-		state.SessionHubs[sessionID] = relPath
 		result.HubsCreated++
+		// Older versions kept the ":" in the filename. Retire exactly that file,
+		// and keep it tracked when that fails so the next export retries.
+		legacyPath := filepath.Join("_sessions", sessionID+".md")
+		if hubName != sessionID+".md" && state.SessionHubs[sessionID] == legacyPath {
+			if err := e.removeExportFile(engRoot, legacyPath); err != nil {
+				result.Errors = append(result.Errors, err)
+				continue
+			}
+			result.Deleted++
+		}
+		state.SessionHubs[sessionID] = filepath.Join("_sessions", hubName)
 	}
 
 	// ── Generate topic hub notes ──────────────────────────────────────────────
