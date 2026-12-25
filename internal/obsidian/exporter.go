@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -460,12 +461,10 @@ func (e *Exporter) Export() (*ExportResult, error) {
 			continue
 		}
 		// Windows rejects ":" in filenames (resumed sessions: "<id>:resume:<n>").
-		// A hub an older version already wrote with it keeps its name.
+		// Elsewhere, a hub already tracked under the old name keeps it.
 		hubName := strings.ReplaceAll(sessionID, ":", "--") + ".md"
-		if oldName := sessionID + ".md"; state.SessionHubs[sessionID] == filepath.Join("_sessions", oldName) {
-			if _, err := os.Lstat(filepath.Join(sessionsDir, oldName)); err == nil {
-				hubName = oldName
-			}
+		if oldName := sessionID + ".md"; runtime.GOOS != "windows" && state.SessionHubs[sessionID] == filepath.Join("_sessions", oldName) {
+			hubName = oldName
 		}
 		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)

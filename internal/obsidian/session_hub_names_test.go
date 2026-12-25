@@ -81,32 +81,26 @@ func TestResumedSessionHubKeepsItsExistingName(t *testing.T) {
 	}
 
 	ms.exportData.Observations = append(ms.exportData.Observations, makeObs(2, session, "demo", "manual", "later", "", "2026-01-02T10:00:00Z"))
-	r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
-	if err != nil || len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 1 {
-		t.Fatalf("export: %+v %v", r, err)
-	}
-	if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md", "s:resume:2.md"}) {
-		t.Fatalf("hubs = %q", got)
-	}
-	if content, err := os.ReadFile(filepath.Join(root, oldPath)); err != nil || !strings.Contains(string(content), "[[later-2]]") {
-		t.Fatalf("existing hub was not updated: %q %v", content, err)
-	}
-	if content, err := os.ReadFile(filepath.Join(root, newPath)); err != nil || string(content) != "my copy" {
-		t.Fatalf("the user's file changed: %q %v", content, err)
-	}
-	if got := readStateFiles(t, root).SessionHubs[session]; got != oldPath {
-		t.Fatalf("tracked = %q", got)
-	}
-
-	// Without the old file, as when the vault moves to Windows, the new name is used.
-	if err := os.Rename(filepath.Join(root, oldPath), filepath.Join(root, "elsewhere")); err != nil {
-		t.Fatal(err)
-	}
-	r, err = NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
-	if err != nil || len(r.Errors) != 0 || r.HubsCreated != 1 {
-		t.Fatalf("export: %+v %v", r, err)
-	}
-	if got := readStateFiles(t, root).SessionHubs[session]; got != newPath {
-		t.Fatalf("tracked = %q, want %q", got, newPath)
+	// The second run starts without the old hub: it is written again in place.
+	for range 2 {
+		r, err := NewExporter(ms, ExportConfig{VaultPath: dir}).Export()
+		if err != nil || len(r.Errors) != 0 || r.Deleted != 0 || r.HubsCreated != 1 {
+			t.Fatalf("export: %+v %v", r, err)
+		}
+		if got := sessionHubNames(t, root); !reflect.DeepEqual(got, []string{"s--resume--2.md", "s:resume:2.md"}) {
+			t.Fatalf("hubs = %q", got)
+		}
+		if content, err := os.ReadFile(filepath.Join(root, oldPath)); err != nil || !strings.Contains(string(content), "[[later-2]]") {
+			t.Fatalf("existing hub was not updated: %q %v", content, err)
+		}
+		if content, err := os.ReadFile(filepath.Join(root, newPath)); err != nil || string(content) != "my copy" {
+			t.Fatalf("the user's file changed: %q %v", content, err)
+		}
+		if got := readStateFiles(t, root).SessionHubs[session]; got != oldPath {
+			t.Fatalf("tracked = %q", got)
+		}
+		if err := os.Rename(filepath.Join(root, oldPath), filepath.Join(root, "elsewhere")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
