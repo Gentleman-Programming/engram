@@ -515,83 +515,68 @@ func TestCmdServeAutosyncLifecycleGating(t *testing.T) {
 	})
 }
 
-func TestAutosyncEnvAbsent(t *testing.T) {
-	// REQ-210: ENGRAM_CLOUD_AUTOSYNC not set → autosync does not start.
+// serveWithAutosyncEnv runs cmdServe with the given autosync environment and
+// reports how many managers were created and what was logged. It fails unless
+// serve reaches the HTTP server and returns cleanly.
+func serveWithAutosyncEnv(t *testing.T, enabled, token, serverURL string) (managers int, logged string) {
+	t.Helper()
 	stubRuntimeHooks(t)
 	stubExitWithPanic(t)
 	cfg := testConfig(t)
-	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", "")
-	t.Setenv("ENGRAM_CLOUD_TOKEN", "tok")
-	t.Setenv("ENGRAM_CLOUD_SERVER", "http://localhost:9999")
+	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", enabled)
+	t.Setenv("ENGRAM_CLOUD_TOKEN", token)
+	t.Setenv("ENGRAM_CLOUD_SERVER", serverURL)
+
+	oldManager := newAutosyncManager
+	t.Cleanup(func() { newAutosyncManager = oldManager })
+	newAutosyncManager = func(*store.Store, autosync.CloudTransport, autosync.Config) startableAutosyncManager {
+		managers++
+		return &fakeStartableManager{}
+	}
+	served := false
+	startHTTP = func(*engramsrv.Server) error { served = true; return nil }
+	var diagnostic bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&diagnostic)
+	t.Cleanup(func() { log.SetOutput(oldLog) })
 
 	withArgs(t, "engram", "serve", "9111")
-	_, _, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if _, ok := recovered.(exitCode); ok {
-		t.Fatal("serve should not fatal when autosync is absent")
+	_, stderr, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
+	if recovered != nil || !served {
+		t.Fatalf("serve must continue: served=%v panic=%v stderr=%q", served, recovered, stderr)
+	}
+	return managers, diagnostic.String()
+}
+
+func TestAutosyncEnvAbsent(t *testing.T) {
+	// REQ-210: ENGRAM_CLOUD_AUTOSYNC not set → autosync does not start.
+	managers, logged := serveWithAutosyncEnv(t, "", "tok", "https://localhost:9999")
+	if managers != 0 || strings.Contains(logged, "[autosync]") {
+		t.Fatalf("autosync must stay silently off: managers=%d log=%q", managers, logged)
 	}
 }
 
 func TestAutosyncEnvNotOne(t *testing.T) {
 	// REQ-210: ENGRAM_CLOUD_AUTOSYNC=true (not "1") → autosync does not start.
-	stubRuntimeHooks(t)
-	stubExitWithPanic(t)
-	cfg := testConfig(t)
-	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", "true")
-	t.Setenv("ENGRAM_CLOUD_TOKEN", "tok")
-	t.Setenv("ENGRAM_CLOUD_SERVER", "http://localhost:9999")
-
-	withArgs(t, "engram", "serve", "9111")
-	_, _, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if _, ok := recovered.(exitCode); ok {
-		t.Fatal("serve should not fatal when ENGRAM_CLOUD_AUTOSYNC=true (not '1')")
+	managers, logged := serveWithAutosyncEnv(t, "true", "tok", "https://localhost:9999")
+	if managers != 0 || strings.Contains(logged, "[autosync]") {
+		t.Fatalf("autosync must stay silently off: managers=%d log=%q", managers, logged)
 	}
 }
 
 func TestAutosyncGatingTokenMissing(t *testing.T) {
 	// REQ-211: token missing → skip autosync with error log, serve continues.
-	stubRuntimeHooks(t)
-	stubExitWithPanic(t)
-	cfg := testConfig(t)
-	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", "1")
-	t.Setenv("ENGRAM_CLOUD_TOKEN", "")
-	t.Setenv("ENGRAM_CLOUD_SERVER", "http://localhost:9999")
-
-	withArgs(t, "engram", "serve", "9112")
-	_, _, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if _, ok := recovered.(exitCode); ok {
-		t.Fatal("serve should continue even when token is missing")
+	managers, logged := serveWithAutosyncEnv(t, "1", "", "https://localhost:9999")
+	if managers != 0 || !strings.Contains(logged, "[autosync] ERROR: cloud token is not configured") {
+		t.Fatalf("missing token must log and skip autosync: managers=%d log=%q", managers, logged)
 	}
 }
 
 func TestAutosyncGatingServerMissing(t *testing.T) {
 	// REQ-211: server URL missing → skip autosync with error log, serve continues.
-	stubRuntimeHooks(t)
-	stubExitWithPanic(t)
-	cfg := testConfig(t)
-	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", "1")
-	t.Setenv("ENGRAM_CLOUD_TOKEN", "tok")
-	t.Setenv("ENGRAM_CLOUD_SERVER", "")
-
-	withArgs(t, "engram", "serve", "9113")
-	_, _, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if _, ok := recovered.(exitCode); ok {
-		t.Fatal("serve should continue even when server URL is missing")
-	}
-}
-
-func TestAutosyncGatingBothPresent(t *testing.T) {
-	// REQ-211: both token and server set → tryStartAutosync returns non-nil manager.
-	stubRuntimeHooks(t)
-	stubExitWithPanic(t)
-	cfg := testConfig(t)
-	t.Setenv("ENGRAM_CLOUD_AUTOSYNC", "1")
-	t.Setenv("ENGRAM_CLOUD_TOKEN", "tok")
-	t.Setenv("ENGRAM_CLOUD_SERVER", "http://localhost:9999")
-
-	withArgs(t, "engram", "serve", "9114")
-	_, _, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if _, ok := recovered.(exitCode); ok {
-		t.Fatal("serve should not fatal when both token and server are present")
+	managers, logged := serveWithAutosyncEnv(t, "1", "tok", "")
+	if managers != 0 || !strings.Contains(logged, "[autosync] ERROR: cloud server URL is not configured") {
+		t.Fatalf("missing server URL must log and skip autosync: managers=%d log=%q", managers, logged)
 	}
 }
 
