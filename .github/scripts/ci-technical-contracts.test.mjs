@@ -15,6 +15,16 @@ function discovery(text) {
 
 test('independent technical discovery in the existing Policy Helper Tests job', () => discovery(source));
 
+// go test -run ignores unknown names, so a renamed or deleted test would silently leave the Windows filter.
+test('every test named by the Windows setup filter exists', () => {
+  const names = job(source, 'windows-setup-test').match(/go test \.\/internal\/setup\/ -run '([^']+)'/)?.[1].split('|');
+  assert.ok(names, 'Windows setup filter');
+  const dir = new URL('../../internal/setup/', import.meta.url);
+  const tests = readdirSync(dir).filter(file => file.endsWith('_test.go'))
+    .map(file => readFileSync(new URL(file, dir), 'utf8')).join('\n');
+  assert.deepEqual(names.filter(name => !tests.includes(`func ${name}(t *testing.T)`)), []);
+});
+
 // Each step after the first check of a merged job carries the guard, so an earlier failure cannot hide it.
 const mergedChecks = {
   'scanner-runtime-checks': [

@@ -18622,26 +18622,6 @@ func TestActiveRuntimeSessionsNoSessionsReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestActiveRuntimeSessionsReturnsAllMatchingActiveSessions(t *testing.T) {
-	s := newTestStore(t)
-
-	// Two un-ended UUID sessions for the same project and directory are ambiguous.
-	if err := s.CreateSession("uuid-old", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create old session: %v", err)
-	}
-	if err := s.CreateSession("uuid-new", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create new session: %v", err)
-	}
-
-	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")
-	if err != nil {
-		t.Fatalf("ActiveRuntimeSessions: %v", err)
-	}
-	if !reflect.DeepEqual(ids, []string{"uuid-new", "uuid-old"}) {
-		t.Fatalf("expected both matching active sessions, got %#v", ids)
-	}
-}
-
 // ageSession backdates a session's started_at so recency-bound behavior can be
 // exercised without waiting. Observations are backdated the same way.
 func ageSession(t *testing.T, s *Store, id, startedAt string) {
@@ -18784,11 +18764,12 @@ func TestActiveRuntimeSessionsExcludesSessionWhoseLastObservationIsStale(t *test
 func TestActiveRuntimeSessionsStillFailsClosedForConcurrentSessions(t *testing.T) {
 	s := newTestStore(t)
 
-	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create session a: %v", err)
-	}
+	// Created out of ID order: results are sorted by ID, not by creation.
 	if err := s.CreateSession("uuid-live-b", "engram", "/work/engram"); err != nil {
 		t.Fatalf("create session b: %v", err)
+	}
+	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
+		t.Fatalf("create session a: %v", err)
 	}
 
 	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")
