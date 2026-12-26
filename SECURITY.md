@@ -38,7 +38,14 @@ Report security issues privately via one of these channels:
 Engram is a local-first CLI tool that writes to a local SQLite database. The attack surface is intentionally small:
 
 - **In scope**: privilege escalation, data corruption, path traversal, injection in MCP/HTTP API inputs, memory leaks exposing sensitive data
-- **Out of scope**: issues requiring physical access to the machine where engram is installed, or issues that require the attacker to already have access to the user's home directory
+- **Out of scope**: issues requiring physical access to the machine where engram is installed, or issues that require the attacker to already have access to the user's home directory, except as described for the credential vault below
+
+### Credential vault
+
+The credential vault (`engram vault`, `docs/VAULT.md`) is used by AI agents that run as the same operating-system user as the vault, so for the vault that actor is in scope. Its guarantee is that the model is never given a stored secret; it is not that a hostile process of the same user cannot take one. `docs/VAULT-DESIGN.md` lists each threat with its mitigation and what remains ("Threat model" and "Honest limit").
+
+- **In scope**: any way for an agent, through the commands and tools it is given, to read a stored secret or the passphrase, to use an entry it was not granted, to grant itself an entry, to send a credential to a destination the entry does not allow, or to obtain a credential from a response, log, error message or file the vault writes
+- **Out of scope**: a process of the same user that reads the memory of the broker or the harness, replaces their binaries, records the terminal, or tries passphrases against a copy of the vault file; what an agent does with access the user granted it
 
 ## Maintainer Policies
 
