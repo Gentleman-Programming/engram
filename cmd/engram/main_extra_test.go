@@ -541,9 +541,10 @@ func serveWithAutosyncEnv(t *testing.T, enabled, token, serverURL string) (manag
 	t.Cleanup(func() { log.SetOutput(oldLog) })
 
 	withArgs(t, "engram", "serve", "9111")
-	_, stderr, recovered := captureOutputAndRecover(t, func() { cmdServe(cfg) })
-	if recovered != nil || !served {
-		t.Fatalf("serve must continue: served=%v panic=%v stderr=%q", served, recovered, stderr)
+	var serveErr error
+	_, stderr, recovered := captureOutputAndRecover(t, func() { serveErr = cmdServe(cfg) })
+	if serveErr != nil || recovered != nil || !served {
+		t.Fatalf("serve must continue: served=%v err=%v panic=%v stderr=%q", served, serveErr, recovered, stderr)
 	}
 	return managers, diagnostic.String()
 }
