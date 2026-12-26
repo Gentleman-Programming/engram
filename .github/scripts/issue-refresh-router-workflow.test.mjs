@@ -84,12 +84,14 @@ test('workflow baselines retain readiness guards and pin original-event identity
   // #2517 adds native server E2E checks alongside the unchanged Linux gate.
   // #2517 adds native PostgreSQL jobs and tests the fixture helper in policy CI.
   // #2192 isolates only the observational Windows suite Go cache.
+  // The seven heavy advisory checks skip merge groups; PR and main-push runs stay exact.
+  // Six small jobs run in two; each check keeps its command, pins and failure result.
   // Normalize to LF for Windows and archives; retain strict full-file hash comparisons.
   const baseline = {
     '.github/workflows/pr-check.yml': '57fecdfa8eda8c3495c68068f8358da8bf74fe362ef569b50517e2a4dab9cd58',
     '.github/workflows/issue-validation.yml': 'd996ffae8e1341390b818e294a1a34a70f1b06f5eabda03cb96c0f065f7115b8',
     '.github/workflows/issue-policy.yml': '5f8bfbd9ab354f6b60d3ef35d30d5f4ee43a97eb83f61d8e0a955da37947adfd',
-    '.github/workflows/ci.yml': '68c099d8bca8db56f75b599134f6aaf5b2393f567cbc3b500f0705b5c52466e3',
+    '.github/workflows/ci.yml': '6ae58046d13cdd576b9e96dc6b4f194fb76a431f49ebdd8b868f801945362e18',
   };
   for (const [path, expected] of Object.entries(baseline)) {
     const source = path.endsWith('/pr-check.yml') ? read(path).replace(/^                  if \(!Array\.isArray\(issue\.labels\).+\n                    throw new Error\('issue labels are malformed'\);\n                  }\n/m, '').replace(/^                  if \(!Array\.isArray\(issue\.assignees\).+\n                    throw new Error\('issue assignees are malformed'\);\n                  }\n                  if \(issue\.assignees\.length === 0\) \{\n                    errors\.push\(.+\);\n                  }\n/m, '') : read(path);

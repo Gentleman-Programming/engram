@@ -13,17 +13,17 @@ for (const [id, name, version] of [
   ['govulncheck', 'Go Vulnerability Check', 'golang.org/x/vuln/cmd/govulncheck@v1.7.0'],
   ['actionlint', 'Workflow Validation', 'github.com/rhysd/actionlint/cmd/actionlint@v1.7.12'],
 ]) {
-  test(`${name} is independent, read-only, pinned and does not mask failures`, () => {
-    const body = job(id);
-    assert.ok(body, `${id} job missing`);
-    assert.match(body, new RegExp(`name: ${name}`));
+  test(`${name} is read-only, pinned and does not mask failures`, () => {
+    const body = job('scanner-runtime-checks');
+    assert.ok(body, 'scanner job missing');
+    assert.match(body, new RegExp(`      - name: ${name}\\n`));
     assert.match(body, /permissions:\n      contents: read\n/);
     assert.match(body, /persist-credentials: false/);
     assert.match(body, /timeout-minutes: 15/);
     assert.ok(body.includes(version));
     assert.match(body, /go-version: "1.26.12"/);
     assert.match(body, /GOTOOLCHAIN: local/);
-    assert.match(body, /      - name: Install pinned (?:scanner|validator)\n        env:\n          GOBIN: \$\{\{ runner.temp \}\}\/ci-scanners/);
+    assert.equal((body.match(/      - name: Install pinned (?:scanner|validator)\n(?:        if: .+\n)?        env:\n          GOBIN: \$\{\{ runner.temp \}\}\/ci-scanners/g) ?? []).length, 2);
     assert.doesNotMatch(body.split('    steps:')[0], /runner\.temp/);
     assert.doesNotMatch(body, /continue-on-error|needs:|\n    if:|secrets\.|write|\|\| true/);
     for (const action of body.matchAll(/uses: (.+)/g)) {
@@ -34,9 +34,14 @@ for (const [id, name, version] of [
 }
 
 test('scanner inputs and existing CI triggers remain explicit', () => {
-  assert.match(job('govulncheck') ?? '', /govulncheck" -format=text -scan=symbol \.\/\.\.\./);
-  assert.match(job('govulncheck') ?? '', /GOOS: linux\n      GOARCH: amd64\n      CGO_ENABLED: "0"/);
-  assert.match(job('actionlint') ?? '', /actionlint" -shellcheck= -pyflakes= \.github\/workflows\/\*\.yml \.github\/workflows\/\*\.yaml/);
+  const body = job('scanner-runtime-checks') ?? '';
+  assert.match(body, /govulncheck" -format=text -scan=symbol \.\/\.\.\./);
+  const target = /          GOOS: linux\n          GOARCH: amd64\n          CGO_ENABLED: "0"\n/;
+  const scoped = body.split(/^      - name: /m).filter(step => /GOOS|GOARCH|CGO_ENABLED/.test(step));
+  assert.deepEqual(scoped.map(step => step.split('\n')[0]), ['Install pinned scanner', 'Go Vulnerability Check'],
+    'the scan target must not reach the other checks');
+  for (const step of scoped) assert.match(step, target);
+  assert.match(body, /actionlint" -shellcheck= -pyflakes= \.github\/workflows\/\*\.yml \.github\/workflows\/\*\.yaml/);
   assert.match(workflow, /  pull_request:\n  merge_group:\n    types: \[checks_requested\]\n  push:\n    branches:\n      - main/);
   assert.match(workflow, /node --test \.github\/scripts\/ci-scanners.test.mjs/);
   for (const name of ['Unit Tests', 'E2E Tests', 'Plugin Tests']) assert.ok(workflow.includes(`name: ${name}`));

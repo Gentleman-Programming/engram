@@ -9,7 +9,7 @@ candidate is published and its job runs successfully.
 ## Native Windows and macOS jobs
 
 The `native-postgres-tests` matrix runs on `windows-2025` (x64) and
-`macos-15` (ARM64) on the same events as Linux. Both rows wait for the three
+`macos-15` (ARM64) on pull requests and main pushes, not on merge groups. Both rows wait for the three
 required test jobs and run even if a prerequisite fails, unless CI is cancelled.
 The rows have independent outcomes. Confirm each platform from its actual job
 and test evidence before claiming parity.
