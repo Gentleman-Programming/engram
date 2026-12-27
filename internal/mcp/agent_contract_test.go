@@ -189,7 +189,7 @@ func TestAgentContractSharedOperationsMetadataOnly(t *testing.T) {
 		required   []string
 		idempotent bool
 	}{
-		{"mem_judge_many", []string{"judgments"}, false},
+		{"mem_judge_many", []string{}, false}, // issue #2524: candidates alias makes judgments optional
 		{"mem_session_finalize", []string{"session_id", "summary"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,10 +204,19 @@ func TestAgentContractSharedOperationsMetadataOnly(t *testing.T) {
 				t.Fatal("operation missing from Go agent contract")
 			}
 			schema := operation["input_schema"].(map[string]any)
-			required := schema["required"].([]any)
+			required, _ := schema["required"].([]any)
 			for _, field := range tc.required {
 				if !slices.Contains(required, any(field)) {
 					t.Errorf("missing upstream required field %s", field)
+				}
+			}
+			if tc.name == "mem_judge_many" {
+				if slices.Contains(required, any("judgments")) {
+					t.Error("judgments must be optional so the candidates alias can carry the list")
+				}
+				properties := schema["properties"].(map[string]any)
+				if _, ok := properties["candidates"]; !ok {
+					t.Error("mem_judge_many schema must publish the candidates alias property")
 				}
 			}
 			annotations := operation["annotations"].(map[string]any)
