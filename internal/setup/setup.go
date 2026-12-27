@@ -14,6 +14,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -466,6 +467,11 @@ func readJSONConfig(path string) (map[string]json.RawMessage, error) {
 			return make(map[string]json.RawMessage), nil
 		}
 		return nil, err
+	}
+	// A file with no JSON content is equivalent to a missing one, matching
+	// how StaleMCPCommands treats an empty registration file.
+	if len(bytes.Trim(data, " \t\r\n")) == 0 {
+		return make(map[string]json.RawMessage), nil
 	}
 	var config map[string]json.RawMessage
 	if err := json.Unmarshal(data, &config); err != nil {
