@@ -202,7 +202,7 @@ func backfillAllowedProjectMutationChunks(ctx context.Context, cs *cloudstore.Cl
 		started := time.Now()
 		lastReport := started
 		fmt.Fprintf(os.Stderr, "engram cloud startup: checking mutation chunks for project=%q (%d/%d)\n", project, i+1, len(projects))
-		report, err := cs.BackfillMutationChunksWithProgress(ctx, project, true, func(phase string, rows int) {
+		report, err := cs.BackfillMutationChunksWithProgressRetry(ctx, project, true, func(phase string, rows int) {
 			now := time.Now()
 			if now.Sub(lastReport) < 5*time.Second {
 				return
@@ -319,7 +319,7 @@ func cmdCloudRepair() {
 		return
 	}
 	defer cs.Close()
-	report, err := cs.BackfillMutationChunks(context.Background(), project, apply)
+	report, err := cs.BackfillMutationChunksRetry(context.Background(), project, apply)
 	if err != nil {
 		fatal(err)
 		return
