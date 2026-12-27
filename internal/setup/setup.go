@@ -1688,17 +1688,18 @@ func installCodex() (*Result, error) {
 
 	// The additive memory protocol requires the plugin hooks. Files already
 	// written remain available for manual recovery if activation fails.
-	const pluginRecovery = "MCP config and instruction files were written, but the Engram plugin was not installed. Ensure codex is in PATH, then run:\n  codex plugin marketplace add " + codexMarketplace + " --ref main\n  codex plugin add engram@engram"
+	ref := codexMarketplaceRef()
+	pluginRecovery := "MCP config and instruction files were written, but the Engram plugin was not installed. Ensure codex is in PATH, then run:\n  codex plugin marketplace add " + codexMarketplace + " --ref " + ref + "\n  codex plugin add engram@engram"
 	codexBin, err := lookPathFn("codex")
 	if err != nil {
 		return nil, fmt.Errorf("codex CLI not found in PATH: %w; %s", err, pluginRecovery)
 	}
 
-	// Step 1: add the marketplace (idempotent — tolerate "already" in output).
-	addOut, err := runCommand(codexBin, "plugin", "marketplace", "add", codexMarketplace, "--ref", "main")
-	addOutputStr := strings.TrimSpace(string(addOut))
-	if err != nil && !strings.Contains(strings.ToLower(addOutputStr), "already") {
-		return nil, fmt.Errorf("codex plugin marketplace add failed: %w (output: %s); %s", err, addOutputStr, pluginRecovery)
+	// Step 1: add the marketplace at the binary's release tag, so the plugin
+	// hook scripts match this binary (idempotent; re-points a setup-added
+	// marketplace left on another ref, leaves forks and local pins alone).
+	if err := ensureCodexMarketplace(codexBin, path, ref); err != nil {
+		return nil, fmt.Errorf("%w; %s", err, pluginRecovery)
 	}
 
 	// Step 2: install the plugin (idempotent — tolerate "already" in output).
