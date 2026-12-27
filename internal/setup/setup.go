@@ -1633,17 +1633,20 @@ var unmarkedGeminiPromptSHA256 = []string{
 func writeGeminiSystemPrompt() error {
 	systemPath := geminiSystemPromptPath()
 
+	protocol := memoryProtocolMarkdown + geminiSessionCloseInstruction
+
 	// A file holding exactly what an earlier release wrote has no user content:
-	// reduce it to an empty managed block so the protocol is not duplicated.
-	// Read errors are reported by upsertMarkerBlock, which reads the file again.
+	// replace it whole so the protocol is not duplicated. Read errors are
+	// reported by upsertMarkerBlock, which reads the file again.
 	existing, err := readFileFn(systemPath)
 	if err == nil && slices.Contains(unmarkedGeminiPromptSHA256, fmt.Sprintf("%x", sha256.Sum256(existing))) {
-		if err := writeFileFn(systemPath, []byte(engramMarkerBegin+"\n"+engramMarkerEnd+"\n"), 0644); err != nil {
+		if err := writeFileFn(systemPath, []byte(renderMarkerBlock(engramMarkerBegin, engramMarkerEnd, protocol)), 0644); err != nil {
 			return fmt.Errorf("write gemini system prompt: %w", err)
 		}
+		return nil
 	}
 
-	if err := upsertMarkerBlock(systemPath, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+geminiSessionCloseInstruction); err != nil {
+	if err := upsertMarkerBlock(systemPath, engramMarkerBegin, engramMarkerEnd, protocol); err != nil {
 		return fmt.Errorf("write gemini system prompt: %w", err)
 	}
 

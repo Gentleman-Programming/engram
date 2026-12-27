@@ -293,6 +293,11 @@ func StaleMCPCommands() ([]StaleMCPCommand, error) {
 	return findings, nil
 }
 
+// renderMarkerBlock renders body as the managed block that upsertMarkerBlock maintains.
+func renderMarkerBlock(begin, end, body string) string {
+	return begin + "\n\n" + body + "\n" + end + "\n"
+}
+
 // upsertMarkerBlock writes body delimited by begin/end markers into the file at
 // path. If the markers already exist the managed block is replaced in place;
 // otherwise it is appended. Bytes outside the block, including line endings, are
@@ -301,7 +306,7 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("create dir for %s: %w", path, err)
 	}
-	block := begin + "\n\n" + body + "\n" + end + "\n"
+	block := renderMarkerBlock(begin, end, body)
 
 	existing, err := readFileFn(path)
 	if err != nil {
@@ -323,6 +328,9 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 	if start != -1 {
 		if rel := strings.Index(text[start:], end); rel != -1 {
 			stop = start + rel + len(end)
+			// The block opens at the last begin marker before its end: an earlier
+			// one is user content, and so is the text between the two.
+			start = strings.LastIndex(text[:stop], begin)
 		}
 	}
 	if start != -1 && stop != -1 {

@@ -310,6 +310,21 @@ func TestInstallGeminiCLISystemPromptOwnership(t *testing.T) {
 			existing: "before\r\n" + engramMarkerBegin + "\nold protocol\n" + engramMarkerEnd + "\r\nafter\r\n",
 			want:     "before\r\n" + strings.TrimSuffix(block, "\n") + "\r\nafter\r\n",
 		},
+		{
+			name:     "begin marker without an end",
+			existing: engramMarkerBegin + "\nmy rules\n",
+			want:     engramMarkerBegin + "\nmy rules\n\n" + block,
+		},
+		{
+			name:     "stray begin marker above the managed block",
+			existing: "uses " + engramMarkerBegin + "\nmy rules\n" + engramMarkerBegin + "\nold protocol\n" + engramMarkerEnd + "\n",
+			want:     "uses " + engramMarkerBegin + "\nmy rules\n" + block,
+		},
+		{
+			name:     "stray end marker above the managed block",
+			existing: engramMarkerEnd + "\nmy rules\n" + engramMarkerBegin + "\nold protocol\n" + engramMarkerEnd + "\n",
+			want:     engramMarkerEnd + "\nmy rules\n" + block,
+		},
 		{name: "unmarked v1.0.0 prompt", existing: legacy(t, "v1.0.0"), want: block},
 		{name: "unmarked v3.9.0 prompt", existing: legacy(t, "v3.9.0"), want: block},
 	}
@@ -341,6 +356,33 @@ func TestInstallGeminiCLISystemPromptOwnership(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("failed migration keeps the unmarked prompt", func(t *testing.T) {
+		resetSetupSeams(t)
+		useTestHome(t)
+		runtimeGOOS = "linux"
+		path := geminiSystemPromptPath()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		old := legacy(t, "v3.9.0")
+		if err := os.WriteFile(path, []byte(old), 0644); err != nil {
+			t.Fatal(err)
+		}
+		// Only a write that already holds the protocol may reach the file.
+		writeFileFn = func(name string, data []byte, perm os.FileMode) error {
+			if name == path && strings.Contains(string(data), memoryProtocolMarkdown) {
+				return os.ErrPermission
+			}
+			return os.WriteFile(name, data, perm)
+		}
+		if _, err := Install("gemini-cli"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("Install error = %v, want permission error", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != old {
+			t.Fatalf("system.md = %q, %v; want the earlier prompt", got, err)
+		}
+	})
 
 	t.Run("unreadable file is left untouched", func(t *testing.T) {
 		resetSetupSeams(t)
