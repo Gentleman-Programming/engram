@@ -220,3 +220,57 @@ func TestRemirrorProjectAvoidsRunSourceCollisions(t *testing.T) {
 		t.Fatalf("expected a fresh collision-safe replay mutation, got %+v", pending)
 	}
 }
+
+// Issue #2613: a stale pending upsert journaled before the remirror must not
+// be pushed ahead of (or alongside) the current-state snapshot.
+func TestRemirrorProjectSupersedesEarlierPendingMutations(t *testing.T) {
+	s := newTestStore(t)
+	const project = "remirror-stale"
+	if err := s.CreateSessionWithOwnershipMode("remirror-stale-session", project, "/tmp/remirror-stale", SessionOwnershipProjectOwned); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnrollProject(project); err != nil {
+		t.Fatal(err)
+	}
+	_, syncID := addTestObsSession(t, s, "remirror-stale-session", "stale", "decision", project, "project")
+	before, err := s.ListPendingSyncMutations(DefaultSyncTargetKey, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleSeq := int64(0)
+	for _, m := range before {
+		if m.Entity == SyncEntityObservation && m.EntityKey == syncID && m.Source == SyncSourceLocal {
+			staleSeq = m.Seq
+		}
+	}
+	if staleSeq == 0 {
+		t.Fatal("expected pending local observation upsert before remirror")
+	}
+	if err := s.RemirrorProject(project); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.ListPendingSyncMutations(DefaultSyncTargetKey, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen int
+	for _, m := range pending {
+		if m.Entity != SyncEntityObservation || m.EntityKey != syncID {
+			continue
+		}
+		seen++
+		if m.Seq == staleSeq || !strings.HasPrefix(m.Source, "remirror:") {
+			t.Fatalf("stale pending mutation still pushed: %+v", m)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("pending observation mutations = %d, want only the snapshot", seen)
+	}
+	var disposition, reason string
+	if err := s.db.QueryRow(`SELECT disposition, disposition_reason FROM sync_mutations WHERE seq = ?`, staleSeq).Scan(&disposition, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if disposition != SyncMutationDispositionSuperseded || reason != SyncMutationSupersededReasonRemirrorSnapshot {
+		t.Fatalf("stale row disposition=%q reason=%q", disposition, reason)
+	}
+}
