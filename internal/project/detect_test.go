@@ -1502,7 +1502,9 @@ func TestDetectProjectFull_AmbiguousChildrenStableOrder(t *testing.T) {
 					t.Fatalf("ReadDir count = %d, want 1", count)
 				}
 				if reads == len(tc.entries) {
-					t.Fatal("child scan continued after the second repository")
+					// The decision scan has consumed both entries; the second
+					// enumeration for the candidate list sees an exhausted
+					// directory and the detector falls back to the repos found.
 					return nil, io.EOF
 				}
 				entry := tc.entries[reads]
@@ -1598,5 +1600,58 @@ func TestChildScan_TimeoutFallsBackWithoutStartingReads(t *testing.T) {
 	res := DetectProjectFull(parent)
 	if res.Source != SourceDirBasename || res.Error != nil {
 		t.Fatalf("timeout result = %+v, want dir_basename fallback", res)
+	}
+}
+
+// TestAmbiguousListsEveryChildRepo asserts the ambiguous candidate list holds
+// every child repository, not only the two found by the decision scan.
+func TestAmbiguousListsEveryChildRepo(t *testing.T) {
+	parent := t.TempDir()
+	want := []string{"alpha", "beta", "delta", "gamma", "nuevo"}
+	for _, name := range want {
+		child := filepath.Join(parent, name)
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGit(t, child)
+	}
+
+	res := DetectProjectFull(parent)
+	if !errors.Is(res.Error, ErrAmbiguousProject) {
+		t.Fatalf("Error = %v; want ErrAmbiguousProject", res.Error)
+	}
+	if !reflect.DeepEqual(res.AvailableProjects, want) {
+		t.Fatalf("AvailableProjects = %v; want %v", res.AvailableProjects, want)
+	}
+}
+
+// TestAmbiguousListSkipsNonReposHiddenAndNoise asserts non-repos, hidden dirs
+// and noise dirs never appear in the ambiguous candidate list.
+func TestAmbiguousListSkipsNonReposHiddenAndNoise(t *testing.T) {
+	parent := t.TempDir()
+	for _, name := range []string{"one", "two", "three"} {
+		child := filepath.Join(parent, name)
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGit(t, child)
+	}
+	if err := os.MkdirAll(filepath.Join(parent, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".hidden", "node_modules"} {
+		dir := filepath.Join(parent, name)
+		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := DetectProjectFull(parent)
+	if !errors.Is(res.Error, ErrAmbiguousProject) {
+		t.Fatalf("Error = %v; want ErrAmbiguousProject", res.Error)
+	}
+	want := []string{"one", "three", "two"}
+	if !reflect.DeepEqual(res.AvailableProjects, want) {
+		t.Fatalf("AvailableProjects = %v; want %v", res.AvailableProjects, want)
 	}
 }

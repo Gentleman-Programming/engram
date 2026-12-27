@@ -85,9 +85,8 @@ func TestMemSave_RecoveryRejectsCollisionWithUnlistedSibling(t *testing.T) {
 	initial := call(args)
 	body := callResultJSON(t, initial)
 	choices, ok := body["available_projects"].([]any)
-	if !initial.IsError || body["error_code"] != "ambiguous_project" || !ok || len(choices) != 2 ||
-		((choices[0] != unrelated || choices[1] != visible) && (choices[1] != unrelated || choices[0] != visible)) {
-		t.Fatalf("expected native detector to report both visible choices and omit %q: %v", omitted, body)
+	if !initial.IsError || body["error_code"] != "ambiguous_project" || !ok || len(choices) != 3 {
+		t.Fatalf("expected native detector to report all three child repos: %v", body)
 	}
 	token, ok := body["recovery_token"].(string)
 	if !ok || token == "" {
