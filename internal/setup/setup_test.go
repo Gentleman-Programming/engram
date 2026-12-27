@@ -285,6 +285,89 @@ func TestInstallGeminiCLIInjectsMCPConfig(t *testing.T) {
 	}
 }
 
+func TestInstallGeminiCLISystemPromptOwnership(t *testing.T) {
+	legacy := func(t *testing.T, version string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("testdata", "gemini-system-"+version+".md"))
+		if err != nil {
+			t.Fatalf("read legacy prompt: %v", err)
+		}
+		// Released binaries always wrote LF; undo a CRLF checkout on Windows.
+		return strings.ReplaceAll(string(raw), "\r\n", "\n")
+	}
+	block := engramMarkerBegin + "\n\n" + memoryProtocolMarkdown + geminiSessionCloseInstruction + "\n" + engramMarkerEnd + "\n"
+
+	tests := []struct {
+		name     string
+		existing string
+		want     string
+	}{
+		{name: "no file", want: block},
+		{name: "user content", existing: "# My rules\n", want: "# My rules\n\n" + block},
+		{name: "user CRLF and trailing blank lines", existing: "# My rules\r\n\r\nkeep me\r\n\r\n\r\n", want: "# My rules\r\n\r\nkeep me\r\n\r\n\r\n\n" + block},
+		{
+			name:     "outdated managed block between user content",
+			existing: "before\r\n" + engramMarkerBegin + "\nold protocol\n" + engramMarkerEnd + "\r\nafter\r\n",
+			want:     "before\r\n" + strings.TrimSuffix(block, "\n") + "\r\nafter\r\n",
+		},
+		{name: "unmarked v1.0.0 prompt", existing: legacy(t, "v1.0.0"), want: block},
+		{name: "unmarked v3.9.0 prompt", existing: legacy(t, "v3.9.0"), want: block},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetSetupSeams(t)
+			useTestHome(t)
+			runtimeGOOS = "linux"
+			path := geminiSystemPromptPath()
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if tt.existing != "" {
+				if err := os.WriteFile(path, []byte(tt.existing), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for run := 1; run <= 2; run++ {
+				if _, err := Install("gemini-cli"); err != nil {
+					t.Fatalf("install %d: %v", run, err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != tt.want {
+					t.Fatalf("install %d: system.md = %q, want %q", run, got, tt.want)
+				}
+			}
+		})
+	}
+
+	t.Run("unreadable file is left untouched", func(t *testing.T) {
+		resetSetupSeams(t)
+		useTestHome(t)
+		runtimeGOOS = "linux"
+		path := geminiSystemPromptPath()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("keep me"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		readFileFn = func(name string) ([]byte, error) {
+			if name == path {
+				return nil, os.ErrPermission
+			}
+			return os.ReadFile(name)
+		}
+		if _, err := Install("gemini-cli"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("Install error = %v, want permission error", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "keep me" {
+			t.Fatalf("system.md = %q, %v; want it untouched", got, err)
+		}
+	})
+}
+
 func TestInstallCodexFailsClosedForWindowsRuntimeWhenExecutableCannotResolve(t *testing.T) {
 	tests := []struct {
 		name string
@@ -3216,7 +3299,7 @@ func TestGeminiAndCodexHelpersErrorPaths(t *testing.T) {
 		runtimeGOOS = "linux"
 
 		err := writeGeminiSystemPrompt()
-		if err == nil || !strings.Contains(err.Error(), "create gemini system prompt dir") {
+		if err == nil || !strings.Contains(err.Error(), "create dir for") {
 			t.Fatalf("expected create dir error, got %v", err)
 		}
 	})

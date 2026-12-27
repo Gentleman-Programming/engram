@@ -15,6 +15,7 @@ package setup
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -1613,13 +1614,36 @@ func isAbsoluteCodexCommand(path string) bool {
 	return len(path) >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' && (path[2] == '\\' || path[2] == '/') || strings.HasPrefix(path, `\\`)
 }
 
+// unmarkedGeminiPromptSHA256 lists every system.md body that releases wrote
+// before the managed block existed, keyed to the first release that shipped it.
+// The list is closed: setup now always writes markers.
+var unmarkedGeminiPromptSHA256 = []string{
+	"0f40c94aa459f8f3996230fe405bfd86da4ae380e512ca5abff523d269af9ece", // v1.0.0
+	"5f340f90d6d505ba3e12a7f71d45efd56bf51c50e761a00ee418197a5bc7ae14", // v1.2.0
+	"74176fb0847b06fb725ae8992c9a5fa12022ff347ca3ee2ef3e77c6d318d5fb3", // v1.6.0
+	"526ed1142e54a5f0dfb4cf71bcb41965015bf99ed135dfa8eb99a7ae339f6809", // v2.0.0-rc.3
+	"3cec293fef2496368c3145eb2d3e568be976afa9ba4beb0941fa39c7d59159f5", // v2.0.0-rc.5
+	"a15b50d134feca102b17551c21abebf7b55a596d55d8372c6dd81c051deffba0", // v2.0.0-rc.7
+	"a6adc53f06a662a03b917dab7888c8b1de596b6e944cc238e1e5652c0a4d2b57", // v3.5.0
+	"bade473f00d5491cf6c1d09b777212715e41d030d72973b9b69b2eb6b94b851c", // v3.6.1
+}
+
+// writeGeminiSystemPrompt upserts the managed Memory Protocol block in
+// system.md, which users may also edit.
 func writeGeminiSystemPrompt() error {
 	systemPath := geminiSystemPromptPath()
-	if err := os.MkdirAll(filepath.Dir(systemPath), 0755); err != nil {
-		return fmt.Errorf("create gemini system prompt dir: %w", err)
+
+	// A file holding exactly what an earlier release wrote has no user content:
+	// reduce it to an empty managed block so the protocol is not duplicated.
+	// Read errors are reported by upsertMarkerBlock, which reads the file again.
+	existing, err := readFileFn(systemPath)
+	if err == nil && slices.Contains(unmarkedGeminiPromptSHA256, fmt.Sprintf("%x", sha256.Sum256(existing))) {
+		if err := writeFileFn(systemPath, []byte(engramMarkerBegin+"\n"+engramMarkerEnd+"\n"), 0644); err != nil {
+			return fmt.Errorf("write gemini system prompt: %w", err)
+		}
 	}
 
-	if err := os.WriteFile(systemPath, []byte(memoryProtocolMarkdown+geminiSessionCloseInstruction), 0644); err != nil {
+	if err := upsertMarkerBlock(systemPath, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+geminiSessionCloseInstruction); err != nil {
 		return fmt.Errorf("write gemini system prompt: %w", err)
 	}
 
