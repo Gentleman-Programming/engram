@@ -20,7 +20,7 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "builtin-modules": "^5.4.0",
+    "builtin-modules": "^5.5.0",
     "esbuild": "^0.28.2",
     "lockfile-lint": "^4.14.1",
     "obsidian": "^1.16.0",
