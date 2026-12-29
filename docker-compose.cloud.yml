@@ -1,10 +1,11 @@
+# Put deployment values in .env or pass the same file to --env-file and ENGRAM_CLOUD_ENV_FILE.
 services:
   postgres:
     image: postgres:16-alpine
     container_name: engram-cloud-postgres
     environment:
       POSTGRES_USER: engram
-      POSTGRES_PASSWORD: engram_dev
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
       POSTGRES_DB: engram_cloud
     ports:
       - "127.0.0.1:5433:5432"
@@ -21,16 +22,19 @@ services:
       context: .
       dockerfile: docker/cloud/Dockerfile
     container_name: engram-cloud
+    env_file:
+      - "${ENGRAM_CLOUD_ENV_FILE:-.env}"
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      ENGRAM_DATABASE_URL: postgres://engram:engram_dev@postgres:5432/engram_cloud?sslmode=disable
-      ENGRAM_JWT_SECRET: your-secure-jwt-secret
-      ENGRAM_CLOUD_TOKEN: your-secure-cloud-token
-      ENGRAM_CLOUD_ALLOWED_PROJECTS: erpperu2-automation
+      ENGRAM_DATABASE_URL: "${ENGRAM_DATABASE_URL:?Set ENGRAM_DATABASE_URL}"
+      ENGRAM_JWT_SECRET: "${ENGRAM_JWT_SECRET:?Set ENGRAM_JWT_SECRET}"
+      ENGRAM_CLOUD_TOKEN: "${ENGRAM_CLOUD_TOKEN:?Set ENGRAM_CLOUD_TOKEN}"
+      ENGRAM_CLOUD_ALLOWED_PROJECTS: "${ENGRAM_CLOUD_ALLOWED_PROJECTS:?Set ENGRAM_CLOUD_ALLOWED_PROJECTS}"
       ENGRAM_CLOUD_HOST: 0.0.0.0
       ENGRAM_PORT: "18080"
+      ENGRAM_CLOUD_APPROVAL_PILOT: "${ENGRAM_CLOUD_APPROVAL_PILOT:-false}"
       # ENGRAM_CLOUD_TOKEN_PEPPER: replace-with-dedicated-managed-token-pepper
       # Required both to run `engram cloud bootstrap admin --issue-token`
       # against this stack AND to make the resulting managed tokens actually
