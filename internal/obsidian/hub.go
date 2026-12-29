@@ -24,6 +24,7 @@ func ShouldCreateTopicHub(count int) bool {
 // It lists all observations in the session as wikilinks.
 //
 // Output path: {vault}/engram/_sessions/{sessionID}.md
+// where sessionID uses "--" instead of ":" on Windows.
 func SessionHubMarkdown(sessionID string, obs []ObsRef) string {
 	var sb strings.Builder
 

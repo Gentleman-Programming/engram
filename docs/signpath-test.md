@@ -21,4 +21,4 @@ The verifier never opens or modifies any certificate store (store writes can blo
 
 ## Next step
 
-Production certificate issuance remains pending Foundation review. PE product/version resources, public code-signing and privacy policies, and dependency eligibility remain later prerequisites; this pilot does not claim production compliance or modify the separate metadata work. See [release policy](RELEASE-POLICY.md) and [release staging](RELEASE-STAGING.md) for existing release boundaries.
+Production certificate issuance remains pending Foundation review. The public [code signing policy](code-signing-policy.md) and [privacy policy](privacy.md) are published. PE product/version resources and dependency eligibility remain later prerequisites; this pilot does not claim production compliance or modify the separate metadata work. See [release policy](RELEASE-POLICY.md) and [release staging](RELEASE-STAGING.md) for existing release boundaries.

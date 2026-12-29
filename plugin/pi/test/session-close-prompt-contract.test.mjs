@@ -68,8 +68,7 @@ test("recall remains progressive and selective without project-mention ceremony"
   assert.match(recall, /(mere|ordinary) project mentions?[\s\S]{0,100}(not|no|never)/i);
   assert.match(recall, /mem_context[\s\S]*mem_search[\s\S]*mem_get_observation/);
   assert.match(recall, /match_mode:"all"/);
-  assert.match(recall, /match_mode:"any"[\s\S]*all_projects:true/);
-  assert.match(recall, /If a scoped search is empty, retry once/);
+  assert.match(recall, /If a scoped search is empty or still off topic, search once more with\s+`all_projects:true`/);
   assert.match(recall, /narrow follow-up searches by project, type/);
 });
 

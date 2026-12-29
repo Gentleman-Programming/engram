@@ -337,12 +337,12 @@ func cmdConflictsScan(cfg store.Config) {
 		case "--apply":
 			apply = true
 		case "--max-insert":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil {
-					maxInsert = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(args, i, "--max-insert")
+			if !ok {
+				return
 			}
+			maxInsert = value
+			i++
 		case "--limit":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "error: --limit requires a value")
@@ -374,28 +374,35 @@ func cmdConflictsScan(cfg store.Config) {
 		case "--semantic":
 			semantic = true
 		case "--concurrency":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil {
-					concurrency = n
-				}
-				i++
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "error: --concurrency requires a value")
+				exitFunc(1)
+				return
 			}
+			value, err := strconv.Atoi(args[i+1])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error: --concurrency must be between 1 and 20; got %s\n", args[i+1])
+				exitFunc(1)
+				return
+			}
+			concurrency = value
+			i++
 		case "--timeout-per-call":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil {
-					timeoutPerCall = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(args, i, "--timeout-per-call")
+			if !ok {
+				return
 			}
+			timeoutPerCall = value
+			i++
 		case "--yes":
 			yesFlag = true
 		case "--max-semantic":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil {
-					maxSemantic = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(args, i, "--max-semantic")
+			if !ok {
+				return
 			}
+			maxSemantic = value
+			i++
 		}
 	}
 

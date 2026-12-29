@@ -120,7 +120,9 @@ Expand-Archive engram_*_windows_amd64.zip -DestinationPath "$env:USERPROFILE\bin
 > same alert has been observed on Claude Code's own MSIX installer, which confirms this is an
 > AV heuristic issue, not a code problem.
 >
-> **Maintainer stance:** We will not pay for a code signing certificate at this time. This is a
+> **Maintainer stance:** SignPath Foundation accepted Engram into its free code signing program for
+> open source, but the production certificate has not been issued yet, so current Windows binaries
+> are still unsigned. See the [Code signing policy](code-signing-policy.md). This is a
 > distribution trust problem, not a security problem. The source code is fully auditable.
 >
 > **Recommended workaround:** Technical Windows users should prefer **Option A (`go install`)** or

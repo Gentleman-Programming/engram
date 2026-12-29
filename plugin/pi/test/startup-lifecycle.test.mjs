@@ -737,6 +737,32 @@ test("an initially healthy Engram provider publishes ready status", async () => 
   });
 });
 
+test("a successful self-heal restores the ready status instead of clearing it", { timeout: 60_000, concurrency: false }, async () => {
+  await withFixture({ readyServer: true }, async ({ hooks, tools, ctx, statusCalls }) => {
+    await hooks.get("session_start")({}, ctx);
+    assert.deepEqual(statusCalls, [["engram", "🧠 fake-project · ready"]]);
+
+    // One tool call observes an unreachable transport while the server itself stays healthy,
+    // so the health probe self-heal waits for succeeds on its first attempt.
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (new URL(url).pathname === "/health") return new Response(JSON.stringify({ instance_id: "0".repeat(32) }), { status: 200 });
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    };
+    try {
+      const result = await tools.get("mem_search").execute("self-heal", { query: "status" }, undefined, undefined, ctx);
+      assert.equal(result.isError, true, JSON.stringify(result));
+    } finally { globalThis.fetch = originalFetch; }
+    assert.deepEqual(statusCalls.at(-1), ["engram", "🧠 fake-project · error"], "the failed call publishes the error label");
+
+    const ready = () => statusCalls.at(-1)?.[1] === "🧠 fake-project · ready";
+    const deadline = Date.now() + 20_000;
+    while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(statusCalls.at(-1), ["engram", "🧠 fake-project · ready"],
+      `self-heal must restore the ready label, got ${JSON.stringify(statusCalls)}`);
+  });
+});
+
 test("an initially unavailable Engram provider publishes offline status", async () => {
   await withFixture({ exitCode: 1 }, async ({ hooks, ctx, statusCalls, dir }) => {
     await hooks.get("session_start")({}, ctx);
@@ -866,11 +892,10 @@ test("before_agent_start injects actionable mem_search recall guidance", async (
     assert.ok(beforeAgentStart, "before_agent_start is registered");
 
     const result = await beforeAgentStart({ systemPrompt: "base", prompt: "recall past work" }, ctx);
-    assert.match(result.systemPrompt, /Start with `mem_context`, then search with 1–2 distinctive keywords/);
+    assert.match(result.systemPrompt, /Start with `mem_context`, then search with 2–3 distinctive keywords/);
     assert.match(result.systemPrompt, /Ordinary `mem_search` is scoped to the detected active project/);
-    assert.match(result.systemPrompt, /`match_mode:"all"` means AND/);
-    assert.match(result.systemPrompt, /`match_mode:"any"` with\s+`all_projects:true`/);
-    assert.match(result.systemPrompt, /If a scoped search is empty, retry once this way/);
+    assert.match(result.systemPrompt, /returns memories with any term,\s+best full matches first; hits do not prove the topic exists/);
+    assert.match(result.systemPrompt, /If a scoped search is empty or still off topic, search once more with\s+`all_projects:true`/);
     assert.match(result.systemPrompt, /After hits, narrow follow-up searches by project, type, or `match_mode:"all"`/);
     assert.match(result.systemPrompt, /then use `mem_get_observation` for full content/);
     assert.match(result.systemPrompt, /Memory operations are internal bookkeeping, never the user-facing answer/);

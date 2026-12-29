@@ -419,7 +419,7 @@ Old clients that read only the `result` string continue to work — these fields
 
 If no current prompt is available to the MCP process, or if best-effort prompt capture fails, `mem_save` still succeeds and no prompt is invented from the observation content. Plugins/protocol hooks that can observe user prompts must feed that prompt context before relying on automatic capture. Calling `mem_save_prompt` in the same MCP process records the prompt and makes it available to later `mem_save` calls for the same project/session; a different MCP process lifecycle does not inherit that in-memory prompt context.
 
-Native Pi supplies the current eligible turn's already-redacted, truncated prompt with `/observations` as `current_prompt`, alongside `capture_prompt`. It does not infer current context from stored history or reuse a prompt from another session/project. Pi's independent `before_agent_start` lifecycle capture remains enabled even when a later save opts out; opting out does not remove an existing prompt row. The Go dedupe policy prevents a per-save attempt from duplicating a lifecycle-captured row.
+Native Pi supplies the current eligible turn's already-redacted, full prompt with `/observations` as `current_prompt`, alongside `capture_prompt`. It does not infer current context from stored history or reuse a prompt from another session/project. Pi's independent `before_agent_start` lifecycle capture remains enabled even when a later save opts out; opting out does not remove an existing prompt row. The Go dedupe policy prevents a per-save attempt from duplicating a lifecycle-captured row.
 
 ### Pi observation-save recovery
 

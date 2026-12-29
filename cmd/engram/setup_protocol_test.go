@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,19 +153,19 @@ func TestCmdSetupMCPOnly(t *testing.T) {
 	stubExitWithPanic(t)
 	cfg := testConfig(t)
 
-	oldEnsure := setupEnsureClaudeCodeUserMCP
-	t.Cleanup(func() { setupEnsureClaudeCodeUserMCP = oldEnsure })
+	oldEnsure := setupEnsureMCPOnly
+	t.Cleanup(func() { setupEnsureMCPOnly = oldEnsure })
 
 	t.Run("success", func(t *testing.T) {
 		called := false
-		setupEnsureClaudeCodeUserMCP = func() error {
-			called = true
-			return nil
+		setupEnsureMCPOnly = func(agent string) (string, error) {
+			called = agent == "claude-code"
+			return "registered", nil
 		}
 
 		withArgs(t, "engram", "setup", "claude-code", "--mcp-only")
 		stdout, stderr, recovered := captureOutputAndRecover(t, func() { cmdSetup(cfg) })
-		if recovered != nil || stdout != "" || stderr != "" {
+		if recovered != nil || stdout != "registered\n" || stderr != "" {
 			t.Fatalf("success panic=%v stdout=%q stderr=%q", recovered, stdout, stderr)
 		}
 		if !called {
@@ -173,20 +174,37 @@ func TestCmdSetupMCPOnly(t *testing.T) {
 	})
 
 	t.Run("invalid slug", func(t *testing.T) {
-		setupEnsureClaudeCodeUserMCP = func() error {
-			t.Fatal("MCP-only setup must reject an invalid slug before ensuring")
-			return nil
-		}
-
-		withArgs(t, "engram", "setup", "codex", "--mcp-only")
+		setupEnsureMCPOnly = setup.EnsureMCPOnly
+		withArgs(t, "engram", "setup", "pi", "--mcp-only")
 		_, stderr, recovered := captureOutputAndRecover(t, func() { cmdSetup(cfg) })
 		if _, ok := recovered.(exitCode); !ok || !strings.Contains(stderr, "--mcp-only requires claude-code") {
 			t.Fatalf("invalid slug panic=%v stderr=%q", recovered, stderr)
 		}
 	})
 
+	for _, args := range [][]string{
+		{"--mcp-only"},
+		{"codex", "--mcp-only", "--unknown"},
+		{"opencode", "--mcp-only", "extra"},
+		{"codex", "--protocol=slim", "--mcp-only"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			setupEnsureMCPOnly = func(agent string) (string, error) {
+				if agent != "" {
+					t.Fatalf("invalid flags reached setup for %s", agent)
+				}
+				return setup.EnsureMCPOnly(agent)
+			}
+			withArgs(t, append([]string{"engram", "setup"}, args...)...)
+			_, stderr, recovered := captureOutputAndRecover(t, func() { cmdSetup(cfg) })
+			if _, ok := recovered.(exitCode); !ok || !strings.Contains(stderr, "--mcp-only") {
+				t.Fatalf("invalid MCP-only invocation: panic=%v stderr=%q", recovered, stderr)
+			}
+		})
+	}
+
 	t.Run("ensure failure", func(t *testing.T) {
-		setupEnsureClaudeCodeUserMCP = func() error { return errors.New("MCP config unavailable") }
+		setupEnsureMCPOnly = func(string) (string, error) { return "", errors.New("MCP config unavailable") }
 
 		withArgs(t, "engram", "setup", "claude-code", "--mcp-only")
 		_, stderr, recovered := captureOutputAndRecover(t, func() { cmdSetup(cfg) })

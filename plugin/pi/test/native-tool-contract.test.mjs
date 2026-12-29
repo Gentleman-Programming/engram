@@ -4696,7 +4696,7 @@ test("registered Pi-native mem_pin and mem_unpin target the observation pin rout
   }
 });
 
-test("automatic prompt capture redacts a private block that straddles the truncation limit", async () => {
+test("automatic prompt capture sends a long prompt whole with its private block redacted", async () => {
   const originalFetch = globalThis.fetch;
   const originalUrl = process.env.ENGRAM_URL;
   const calls = [];
@@ -4717,7 +4717,7 @@ test("automatic prompt capture redacts a private block that straddles the trunca
     await withPluginSandbox("engram-pi-contract-", async ({ sandbox }) => {
       const { eventHandlers } = await loadPluginHarness(sandbox);
       await eventHandlers.get("before_agent_start")(
-        { systemPrompt: "base", prompt: `${"a".repeat(1980)}<private>PIN=42</private> trailing` },
+        { systemPrompt: "base", prompt: `${"a".repeat(1980)}<private>PIN=42</private> ${"b".repeat(3000)} final decision` },
         runtimeContext("straddle-session"),
       );
     });
@@ -4725,7 +4725,7 @@ test("automatic prompt capture redacts a private block that straddles the trunca
     const prompts = calls.filter((call) => call.method === "POST" && call.path === "/prompts");
     assert.equal(prompts.length, 1, "the prompt must still be captured");
     assert.equal(JSON.stringify(prompts[0].body).includes("PIN=42"), false, "private content must never reach the wire");
-    assert.match(prompts[0].body.content, /\[REDACTED\]/);
+    assert.equal(prompts[0].body.content, `${"a".repeat(1980)}[REDACTED] ${"b".repeat(3000)} final decision`);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalUrl === undefined) delete process.env.ENGRAM_URL;

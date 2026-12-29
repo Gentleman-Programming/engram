@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { runtimeMetadataResponse } from "./support/runtime-contract-fixture.mjs";
 import { test } from "node:test";
 import { importPluginFromSandbox, withPluginSandbox } from "./plugin-sandbox.mjs";
@@ -57,6 +58,16 @@ test("mem_search exposes response_format as an optional string, leaving semantic
     assert.ok(field, "response_format must be exposed");
     assert.equal(field.kind, "Optional");
     assert.equal(field.args[0].kind, "String");
+  });
+});
+
+test("mem_search asks for the same query keywords as the Go-owned contract", async () => {
+  const contract = JSON.parse(await readFile(new URL("../../../docs/contracts/agent-contract-v1.json", import.meta.url), "utf8"));
+  const expected = contract.operations.mem_search.input_schema.properties.query.description;
+  assert.match(expected, /^2-3 distinctive keywords, not a full sentence/);
+  await withSearch(async ({ tool }) => {
+    const { description } = tool.parameters.args[0].query.args[0];
+    assert.ok(description.startsWith(expected), description);
   });
 });
 

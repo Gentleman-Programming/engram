@@ -11,7 +11,6 @@ const budgets = {
   'e2e-tests': 15,
   'windows-setup-test': 20,
   'wrapper-tests-windows': 15,
-  'obsidian-build': 10,
   'perf-ratchet': 20,
 };
 const job = (source, id) => source.match(
@@ -48,15 +47,13 @@ for (const [id, minutes] of Object.entries(budgets)) {
 test('previously bounded jobs retain their exact outer ceilings', () => {
   for (const [id, minutes] of Object.entries({
     'race-tests': 30,
-    govulncheck: 15,
-    actionlint: 15,
-    'claude-jq16-compatibility': 10,
+    'scanner-runtime-checks': 15,
     'postgres-tests': 20,
     'plugin-tests': 10,
   })) assertBudget(workflow, id, minutes);
 });
 
-test('the contributor timeout table matches all eight accepted ceilings', () => {
+test('the contributor timeout table matches every accepted ceiling', () => {
   const docs = read('../../CONTRIBUTING.md');
   for (const [id, minutes] of Object.entries(budgets)) {
     assert.ok(docs.includes(`| \`${id}\` | ${minutes} |`), `${id}: documented ceiling`);

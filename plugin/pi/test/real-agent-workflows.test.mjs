@@ -347,3 +347,32 @@ realTest("real Pi finalization returns Go's original summary receipt and leaves 
     assert.deepEqual(await request("/sessions/real-host"), session);
   });
 });
+
+realTest("core profile traverses all six native tools against a real Go store", async () => {
+  const previous = process.env.ENGRAM_PROFILE;
+  process.env.ENGRAM_PROFILE = "core";
+  try {
+    await fixture(async ({ tool, calls }) => {
+      const invoke = async (name, args) => {
+        const result = await tool(name, args);
+        assert.notEqual(result.isError, true, JSON.stringify(result));
+        return result.details.data;
+      };
+      const id = await save(tool, "Aurora", "initial");
+      const search = await invoke("mem_search", { query: "Aurora", project, response_format: "compact" });
+      assert.deepEqual(search.results.map(hit => hit.id), [id]);
+      const updated = await invoke("mem_update", { id, expected_project: project, content: "revised" });
+      assert.equal(updated.content, "revised");
+      const record = await invoke("mem_get_observation", { id, include_history: true });
+      assert.equal(record.version_count, 1);
+      const timeline = await invoke("mem_timeline", { observation_id: id, project });
+      assert.equal(timeline.focus.content, "revised");
+      const context = await invoke("mem_context", { project });
+      assert.match(context.context, /revised/);
+      assert.ok(calls.every(call => call.authorized));
+    });
+  } finally {
+    if (previous === undefined) delete process.env.ENGRAM_PROFILE;
+    else process.env.ENGRAM_PROFILE = previous;
+  }
+});

@@ -178,8 +178,7 @@ test("prompt ownership requires confirmed current-turn matching capture, never r
     const long = "  a sufficiently long native prompt <private>secret</private> " + "x".repeat(2100);
     await hooks.get("before_agent_start")({ prompt: long, systemPrompt: "" }, ctx);
     const captured = calls.find((call) => call.path === "/prompts").payload.content;
-    assert.ok(!captured.includes("secret"));
-    assert.equal(captured.length, 2003, "existing truncation keeps 2000 units plus ellipsis");
+    assert.equal(captured, `a sufficiently long native prompt [REDACTED] ${"x".repeat(2100)}`, "the redacted prompt is sent whole");
     const owned = await ask(long);
     assert.equal(owned.status, "owned");
     assert.equal(owned.promptDigest, digest(long));

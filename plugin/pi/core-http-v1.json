@@ -1,0 +1,220 @@
+{
+  "contract_id": "engram.core-http/v1",
+  "revision": 1,
+  "status": "core-http-server-contract",
+  "digest": "a8bb97563ad8a869d077eac412b6b091cabf98bebf95f9308eea12341f4b330f",
+  "operations": {
+    "mem_context": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/context",
+          "server_contract": "context/v1",
+          "request": {
+            "query": [
+              "project",
+              "all_projects",
+              "cwd",
+              "scope",
+              "max_bytes",
+              "observations",
+              "prompts",
+              "sessions",
+              "pinned",
+              "compact",
+              "older_history"
+            ]
+          }
+        }
+      ]
+    },
+    "mem_get_observation": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/observations/{id}",
+          "server_contract": "observation-get/v1",
+          "request": {
+            "query": [
+              "include_history",
+              "history_cursor"
+            ]
+          }
+        }
+      ]
+    },
+    "mem_save": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/observations",
+          "server_contract": "observation-add/v1",
+          "request": {
+            "body": [
+              "session_id",
+              "title",
+              "content",
+              "type",
+              "project",
+              "scope",
+              "topic_key",
+              "org",
+              "operation_id",
+              "tool_name",
+              "project_provenance",
+              "current_prompt",
+              "capture_prompt"
+            ],
+            "required": [
+              "session_id",
+              "title",
+              "content"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/observations/save-result",
+          "server_contract": "observation-save-result/v1",
+          "request": {
+            "query": [
+              "operation_id"
+            ],
+            "required": [
+              "operation_id"
+            ]
+          }
+        }
+      ]
+    },
+    "mem_search": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/search",
+          "server_contract": "search/v1",
+          "request": {
+            "query": [
+              "project",
+              "all_projects",
+              "cwd",
+              "q",
+              "type",
+              "scope",
+              "org",
+              "limit",
+              "match_mode",
+              "response_format"
+            ],
+            "required": [
+              "q"
+            ]
+          }
+        }
+      ]
+    },
+    "mem_timeline": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/timeline",
+          "server_contract": "timeline/v1",
+          "request": {
+            "query": [
+              "project",
+              "all_projects",
+              "cwd",
+              "observation_id",
+              "before",
+              "after"
+            ],
+            "required": [
+              "observation_id"
+            ]
+          }
+        }
+      ]
+    },
+    "mem_update": {
+      "kind": "http",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/observations/{id}",
+          "server_contract": "observation-update/v1",
+          "request": {
+            "query": [
+              "expected_project"
+            ],
+            "body": [
+              "title",
+              "content",
+              "find",
+              "replace",
+              "type",
+              "scope",
+              "topic_key",
+              "project"
+            ],
+            "required": [
+              "expected_project"
+            ],
+            "at_least_one_body_field": true
+          }
+        }
+      ]
+    }
+  },
+  "supporting_routes": {
+    "compaction-context": {
+      "method": "GET",
+      "path": "/context/compaction",
+      "server_contract": "compaction-context/v1"
+    },
+    "current-project": {
+      "method": "GET",
+      "path": "/project/current",
+      "server_contract": "current-project/v1"
+    },
+    "observation-passive": {
+      "method": "POST",
+      "path": "/observations/passive",
+      "server_contract": "observation-passive/v1"
+    },
+    "prompt-add": {
+      "method": "POST",
+      "path": "/prompts",
+      "server_contract": "prompt-add/v1"
+    },
+    "prompt-capture-decision": {
+      "method": "POST",
+      "path": "/prompts/capture-decision",
+      "server_contract": "prompt-capture-decision/v1"
+    },
+    "runtime-session-end": {
+      "method": "POST",
+      "path": "/runtime-sessions/end",
+      "server_contract": "runtime-session-end/v1"
+    },
+    "runtime-session-resolve": {
+      "method": "POST",
+      "path": "/runtime-sessions/resolve",
+      "server_contract": "runtime-session-resolve/v1"
+    },
+    "session-create": {
+      "method": "POST",
+      "path": "/sessions",
+      "server_contract": "session-create/v1"
+    },
+    "session-end": {
+      "method": "POST",
+      "path": "/sessions/{id}/end",
+      "server_contract": "session-end/v1"
+    }
+  }
+}

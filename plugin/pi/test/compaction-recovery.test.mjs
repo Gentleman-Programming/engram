@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import "./plugin-sandbox.mjs";
 import { ArchiveOutcome, buildRecoveryNotice, extractCompactedSummary, recoveryInstruction } from "../compaction-recovery.js";
 
 test("extractCompactedSummary returns undefined for unsupported event shapes", () => {
@@ -53,6 +54,7 @@ test("buildRecoveryNotice maps archive outcomes to safe next-turn guidance", () 
   assert.match(unknown, /could not confirm/);
   assert.match(unknown, /verify/i);
   assert.match(unknown, /Do NOT retry/);
+  assert.match(unknown, /mem_search using match_mode: "all" and distinctive words from its content/);
 
   const unavailable = buildRecoveryNotice("unknown", undefined, ArchiveOutcome.Unavailable);
   assert.match(unavailable, /did not archive/);

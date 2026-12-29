@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,7 +7,18 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const prefix = 'github.com/Gentleman-Programming/engram/v3/';
+// Derive the inventory independently of the reviewable list in the checker.
+const server = new URL('../../internal/server/', import.meta.url);
+const tagged = readdirSync(server).filter(file => file.endsWith('_test.go'))
+  .map(file => readFileSync(new URL(file, server), 'utf8'))
+  .filter(source => /^\/\/go:build e2e$/m.test(source))
+  .flatMap(source => [...source.matchAll(/^func (Test\w+)\(/gm)].map(match => match[1]));
 const profiles = {
+  'server-e2e': [
+    ...tagged,
+    ...['ended_root', 'safe_resume', 'mapped_live', 'missing_effective', 'unregistered_noncanonical_mapping', 'unknown_host']
+      .map(name => 'TestCallerBindingPublicReadOnly/' + name),
+  ].map(name => ['internal/server', name]),
   'postgres-measurements': [
     ...['chunks', 'mutations'].flatMap(axis => [10, 100, 1000].map(n =>
       ['internal/cloud/cloudstore', `TestDashboardReadModelPostgresCounts/${axis}/H${n}`])),
@@ -88,6 +99,14 @@ for (const [profile, cases] of Object.entries(profiles)) {
   }
 }
 
+test('server-e2e: a green package alone, empty events or an incomplete package never suffice', () => {
+  const complete = passing('server-e2e');
+  for (const events of [[], complete.filter(e => !e.Test), complete.slice(0, -1),
+    [...complete.slice(0, -1), { ...complete.at(-1), Action: 'skip' }], [complete[0], ...complete]]) {
+    assert.equal(check('server-e2e', events).status, 1);
+  }
+});
+
 test('measurement lane preserves PG16 and wires owned PG18.6 fixtures', () => {
   const ci = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
   assert.ok(/run: bash \.github\/scripts\/postgres-measurements\.sh/.test(ci), 'owned measurement lane');
@@ -163,10 +182,10 @@ cat "$EVENTS"
 
 test('unsupported-runtime lane uses Node22 without changing the Node24 unit lane', () => {
   const ci = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
-  const job = ci.match(/^  unsupported-node:\n[\s\S]*?(?=^  [a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
-  assert.ok(job, 'dedicated unsupported-runtime lane');
-  for (const token of ['node-version: "22"', 'go-version: "1.26.11"', 'cache: false',
-    'persist-credentials: false', 'contents: read', 'timeout-minutes: 10',
+  const job = ci.match(/^  scanner-runtime-checks:\n[\s\S]*?(?=^  [a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  assert.ok(job, 'unsupported-runtime lane');
+  for (const token of ['node-version: "22"', 'go-version: "1.26.12"', 'cache: false',
+    'persist-credentials: false', 'contents: read', 'timeout-minutes: 15',
     "-run '^TestArtifactCoreUnsupportedNode$'", 'prerequisite-coverage.mjs unsupported-node',
     'git rev-parse HEAD', 'go version', 'node --version']) assert.ok(job.includes(token), token);
   assert.doesNotMatch(job, /continue-on-error|: write|secrets\./);

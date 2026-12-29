@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,11 @@ func TestCodexHandoffConversionFailures(t *testing.T) {
 import ("os"; "time")
 func main() {
  switch os.Args[3] {
+ case "C:/temp dir/work":
+  _, _ = os.Stdout.WriteString("/tmp/work\n/tmp/work/bin\n/usr/bin/bash.exe\n")
+  if len(os.Args) == 7 && os.Args[6] == "C:/" {
+   _, _ = os.Stdout.WriteString("/drives/c/\n")
+  }
  case "exit": os.Exit(23)
  case "timeout": time.Sleep(time.Minute)
  case "count": _, _ = os.Stdout.WriteString("/one\n/two\n")
@@ -81,6 +87,16 @@ func main() {
 			failed, ok := err.(*exec.ExitError)
 			if !ok || failed.ExitCode() != 1 || !strings.Contains(string(output), tc.diagnostic) {
 				t.Fatalf("conversion probe error=%v, want test exit1 containing %q; output=%s", err, tc.diagnostic, output)
+			}
+		})
+	}
+	if runtime.GOOS == "windows" {
+		t.Run("stable fixture paths", func(t *testing.T) {
+			f := codexIntentFixture{root: "C:/temp dir/fixture", cygpath: converter}
+			paths := []string{"C:/temp dir/work", "c:\\temp dir\\work\\bin", "C:/Git/usr/bin/bash.exe"}
+			want := []string{"/drives/c/temp dir/work", "/drives/c/temp dir/work/bin", "/usr/bin/bash.exe"}
+			if got := codexHandoffConvertPaths(t, f, paths); !reflect.DeepEqual(got, want) {
+				t.Fatalf("converted paths = %q, want %q", got, want)
 			}
 		})
 	}

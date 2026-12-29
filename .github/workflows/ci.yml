@@ -18,7 +18,7 @@ permissions:
 jobs:
   race-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Go Race Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -41,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
 
       - name: Verify C compiler prerequisite
@@ -75,7 +75,7 @@ jobs:
           goos=$(go env GOOS)
           goarch=$(go env GOARCH)
           cgo=$(go env CGO_ENABLED)
-          [[ "$goversion" == go1.26.11 && "$cgo" == 1 && "$goos" == linux && "$goarch" == amd64 ]]
+          [[ "$goversion" == go1.26.12 && "$cgo" == 1 && "$goos" == linux && "$goarch" == amd64 ]]
           compiler=$(readlink -f "$(command -v "$CC")")
           [[ "$compiler" == /* && -x "$compiler" ]]
           compiler_sha=$(hash < "$compiler")
@@ -129,7 +129,7 @@ jobs:
 
   macos-native-tests:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Native macOS ARM64 Tests
     runs-on: macos-15
     timeout-minutes: 20
@@ -147,7 +147,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -166,7 +166,7 @@ jobs:
           go env GOOS GOARCH GOHOSTOS GOHOSTARCH CGO_ENABLED
           node --version
           test "$(uname -sm)" = "Darwin arm64"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64
           test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64
           test "$(node -p 'process.platform + "/" + process.arch')" = darwin/arm64
@@ -277,10 +277,22 @@ jobs:
           if (report.coverage === 'incomplete') process.exitCode = 1;
           NODE
 
-  macos-adapter-tests:
-    name: Native macOS ARM64 Adapter Tests
-    runs-on: macos-15
-    timeout-minutes: 15
+  native-adapter-tests:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            name: Native macOS ARM64 Adapter Tests
+            runner: macos-15
+            timeout: 15
+          - platform: windows
+            name: Native Windows x64 Adapter Tests
+            runner: windows-2022
+            timeout: 20
     permissions:
       contents: read
     env:
@@ -292,14 +304,29 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Set up Go
+        if: matrix.platform == 'macos'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - name: Set up Go
+        if: matrix.platform == 'windows'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          architecture: x64
       - name: Set up Node.js
+        if: matrix.platform == 'macos'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: "24"
+      - name: Set up Node.js
+        if: matrix.platform == 'windows'
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "24"
+          architecture: x64
       - name: Verify adapter prerequisites and isolate state
+        if: matrix.platform == 'macos'
         shell: bash
         run: |
           set -euo pipefail
@@ -311,7 +338,7 @@ jobs:
           node --version
           npm --version
           test "$(uname -sm)" = "Darwin arm64"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64
           test "$(node -p 'process.platform + "/" + process.arch')" = darwin/arm64
@@ -329,82 +356,9 @@ jobs:
             echo "GOMODCACHE=$(go env GOMODCACHE)"
             echo "GOCACHE=$(go env GOCACHE)"
           } >> "$GITHUB_ENV"
-      - name: Install locked Pi test dependency
-        working-directory: plugin/pi
-        run: npm ci --ignore-scripts --legacy-peer-deps
-      - name: Prepare repository Go dependencies
-        run: go mod download
-      - name: Build existing Pi fixture
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          set -euo pipefail
-          node -e 'const p = require("./plugin/pi/node_modules/typebox/package.json"); if (p.name !== "typebox" || p.version !== "1.3.34") process.exit(1)'
-          go build -mod=readonly -o "$RUNNER_TEMP/pi-test-server" ./plugin/pi/test/support/real-server
-          go build -mod=readonly -o "$RUNNER_TEMP/pi-test-path" ./plugin/pi/test/support/runtime-path-binary
-          echo "ENGRAM_PI_TEST_SERVER_BINARY=$RUNNER_TEMP/pi-test-server" >> "$GITHUB_ENV"
-      - name: Run Pi adapters
-        id: pi
-        timeout-minutes: 5
-        working-directory: plugin/pi
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS='=' read -r key _; do
-            case "$key" in ENGRAM_*|GENTLE_*|CLOUDSTORE_TEST_DSN|NODE_OPTIONS|GOFLAGS) unset "$key" ;; esac
-          done < <(env)
-          export ENGRAM_DATA_DIR="$HOME/../store" ENGRAM_PI_TEST_SERVER_BINARY="$RUNNER_TEMP/pi-test-server"
-          export ENGRAM_PI_TEST_PATH_BINARY="$RUNNER_TEMP/pi-test-path"
-          node --test --test-reporter=tap --test-concurrency=1 test/*.test.mjs | tee "$RUNNER_TEMP/pi.tap"
-      - name: Run OpenCode adapters
-        id: opencode
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS='=' read -r key _; do
-            case "$key" in ENGRAM_*|GENTLE_*|CLOUDSTORE_TEST_DSN|NODE_OPTIONS|GOFLAGS) unset "$key" ;; esac
-          done < <(env)
-          export ENGRAM_DATA_DIR="$HOME/../store"
-          node --test --test-reporter=tap plugin/opencode/engram.test.mjs plugin/opencode/engram.v2.test.mjs plugin/opencode/engram.v2.real-server.test.mjs | tee "$RUNNER_TEMP/opencode.tap"
-      - name: Summarize adapter execution
-        if: ${{ !cancelled() }}
-        env:
-          PI_OUTCOME: ${{ steps.pi.outcome }}
-          OPENCODE_OUTCOME: ${{ steps.opencode.outcome }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node .github/scripts/adapter-ci-evidence.mjs macos
-
-  windows-adapter-tests:
-    name: Native Windows x64 Adapter Tests
-    runs-on: windows-2022
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          architecture: x64
-      - name: Set up Node.js
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: "24"
-          architecture: x64
       - name: Verify native prerequisites and isolate profile
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           git rev-parse HEAD
@@ -419,7 +373,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $go = $go | ConvertFrom-Json
           $go | ConvertTo-Json
-          if ($go.GOVERSION -ne 'go1.26.11' -or "$($go.GOOS)/$($go.GOARCH)" -ne 'windows/amd64' -or "$($go.GOHOSTOS)/$($go.GOHOSTARCH)" -ne 'windows/amd64') { throw 'Native repository Go required' }
+          if ($go.GOVERSION -ne 'go1.26.12' -or "$($go.GOOS)/$($go.GOARCH)" -ne 'windows/amd64' -or "$($go.GOHOSTOS)/$($go.GOHOSTARCH)" -ne 'windows/amd64') { throw 'Native repository Go required' }
           foreach ($file in @('docs/contracts/agent-contract-v1.json', 'plugin/pi/test/support/real-server/main.go', 'plugin/opencode/test/support/real-server/main.go')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing mandatory fixture: $file" }
           }
@@ -432,12 +386,35 @@ jobs:
             "$($_.Key)=$path" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           }
       - name: Install locked Pi test dependency
+        if: matrix.platform == 'macos'
         working-directory: plugin/pi
         run: npm ci --ignore-scripts --legacy-peer-deps
+      - name: Install locked Pi test dependency
+        if: matrix.platform == 'windows'
+        working-directory: plugin/pi
+        shell: pwsh
+        run: npm ci --ignore-scripts --legacy-peer-deps
       - name: Prepare repository Go dependencies
+        if: matrix.platform == 'macos'
+        run: go mod download
+      - name: Prepare repository Go dependencies
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: go mod download
       - name: Build existing Pi fixture
+        if: matrix.platform == 'macos'
         timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'const p = require("./plugin/pi/node_modules/typebox/package.json"); if (p.name !== "typebox" || p.version !== "1.3.34") process.exit(1)'
+          go build -mod=readonly -o "$RUNNER_TEMP/pi-test-server" ./plugin/pi/test/support/real-server
+          go build -mod=readonly -o "$RUNNER_TEMP/pi-test-path" ./plugin/pi/test/support/runtime-path-binary
+          echo "ENGRAM_PI_TEST_SERVER_BINARY=$RUNNER_TEMP/pi-test-server" >> "$GITHUB_ENV"
+      - name: Build existing Pi fixture
+        if: matrix.platform == 'windows'
+        timeout-minutes: 2
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           node -e 'const p = require("./plugin/pi/node_modules/typebox/package.json"); if (p.name !== "typebox" || p.version !== "1.3.34") process.exit(1)'
@@ -451,9 +428,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path -LiteralPath $pathBinary -PathType Leaf)) { throw 'Missing mandatory prebuilt path fixture' }
       - name: Run Pi adapters
-        id: pi
+        if: matrix.platform == 'macos'
+        id: pi-macos
         timeout-minutes: 5
         working-directory: plugin/pi
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key _; do
+            case "$key" in ENGRAM_*|GENTLE_*|CLOUDSTORE_TEST_DSN|NODE_OPTIONS|GOFLAGS) unset "$key" ;; esac
+          done < <(env)
+          export ENGRAM_DATA_DIR="$HOME/../store" ENGRAM_PI_TEST_SERVER_BINARY="$RUNNER_TEMP/pi-test-server"
+          export ENGRAM_PI_TEST_PATH_BINARY="$RUNNER_TEMP/pi-test-path"
+          node --test --test-reporter=tap --test-concurrency=1 test/*.test.mjs | tee "$RUNNER_TEMP/pi.tap"
+      - name: Run Pi adapters
+        if: matrix.platform == 'windows'
+        id: pi-windows
+        timeout-minutes: 5
+        working-directory: plugin/pi
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -465,8 +458,22 @@ jobs:
           node --test --test-reporter=tap --test-concurrency=1 test/*.test.mjs | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'pi.tap')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run OpenCode adapters
-        id: opencode
+        if: matrix.platform == 'macos'
+        id: opencode-macos
         timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key _; do
+            case "$key" in ENGRAM_*|GENTLE_*|CLOUDSTORE_TEST_DSN|NODE_OPTIONS|GOFLAGS) unset "$key" ;; esac
+          done < <(env)
+          export ENGRAM_DATA_DIR="$HOME/../store"
+          node --test --test-reporter=tap plugin/opencode/engram.test.mjs plugin/opencode/engram.v2.test.mjs plugin/opencode/engram.v2.real-server.test.mjs | tee "$RUNNER_TEMP/opencode.tap"
+      - name: Run OpenCode adapters
+        if: matrix.platform == 'windows'
+        id: opencode-windows
+        timeout-minutes: 5
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -476,87 +483,101 @@ jobs:
           node --test --test-reporter=tap plugin/opencode/engram.test.mjs plugin/opencode/engram.v2.test.mjs plugin/opencode/engram.v2.real-server.test.mjs | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'opencode.tap')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Summarize adapter execution
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.platform == 'macos' }}
         env:
-          PI_OUTCOME: ${{ steps.pi.outcome }}
-          OPENCODE_OUTCOME: ${{ steps.opencode.outcome }}
+          PI_OUTCOME: ${{ steps.pi-macos.outcome }}
+          OPENCODE_OUTCOME: ${{ steps.opencode-macos.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .github/scripts/adapter-ci-evidence.mjs macos
+      - name: Summarize adapter execution
+        if: ${{ !cancelled() && matrix.platform == 'windows' }}
+        env:
+          PI_OUTCOME: ${{ steps.pi-windows.outcome }}
+          OPENCODE_OUTCOME: ${{ steps.opencode-windows.outcome }}
+        shell: pwsh
         run: node .github/scripts/adapter-ci-evidence.mjs windows
 
-  govulncheck:
-    name: Go Vulnerability Check
+  # After the first check, every step runs even when an earlier one failed.
+  # Settings that only one check needs stay on its own steps.
+  scanner-runtime-checks:
+    name: Scanner and Runtime Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     env:
       GOTOOLCHAIN: local
-      GOOS: linux
-      GOARCH: amd64
-      CGO_ENABLED: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
+
       - name: Install pinned scanner
         env:
           GOBIN: ${{ runner.temp }}/ci-scanners
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-      - name: Scan Linux production packages
+
+      - name: Go Vulnerability Check
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
         shell: bash
         run: bash .github/scripts/ci-scanner.sh govulncheck "$RUNNER_TEMP/ci-scanners/govulncheck" -format=text -scan=symbol ./...
 
-  actionlint:
-    name: Workflow Validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: "1.26.11"
-          cache: false
       - name: Install pinned validator
+        if: ${{ !cancelled() }}
         env:
           GOBIN: ${{ runner.temp }}/ci-scanners
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - name: Validate all workflow YAML
+
+      - name: Workflow Validation
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           shopt -s nullglob
           bash .github/scripts/ci-scanner.sh actionlint "$RUNNER_TEMP/ci-scanners/actionlint" -shellcheck= -pyflakes= .github/workflows/*.yml .github/workflows/*.yaml
 
-  claude-jq16-compatibility:
-    name: Claude jq 1.6 Compatibility
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up unsupported Node.js
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          persist-credentials: false
+          node-version: "22"
 
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: "1.26.11"
+      - name: Unsupported Node Runtime Rejection
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          node --version
+          test "$(go env GOVERSION)" = go1.26.12
+          test "$(node -p 'process.versions.node.split(".")[0]')" = 22
+          set +e
+          go test -json -count=1 -timeout=10m ./tools/release-candidate -run '^TestArtifactCoreUnsupportedNode$' | tee "$RUNNER_TEMP/node22.json"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'unsupported_node_go_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}"
+          if (( statuses[0] != 0 )); then exit "${statuses[0]}"; fi
+          if (( statuses[1] != 0 )); then exit "${statuses[1]}"; fi
+          node .github/scripts/prerequisite-coverage.mjs unsupported-node "$RUNNER_TEMP/node22.json" "${statuses[0]}"
 
-      - name: Verify pinned jq 1.6
+      - name: Claude jq 1.6 Compatibility
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
@@ -569,11 +590,8 @@ jobs:
           version=$("$bindir/jq" --version)
           test "$version" = jq-1.6
           printf '%s\n' "$version"
-          printf 'ENGRAM_TEST_JQ16=%s\n' "$bindir/jq" >> "$GITHUB_ENV"
-          printf '%s\n' "$bindir" >> "$GITHUB_PATH"
-
-      - name: Run focused Claude response compatibility tests
-        run: go test ./plugin -run '^(TestClaudeHookResponseValidation|TestClaudeJQ16SelectorRejectsWrongVersion)$' -count=1 -v -timeout=120s
+          export ENGRAM_TEST_JQ16="$bindir/jq" PATH="$bindir:$PATH"
+          go test ./plugin -run '^(TestClaudeHookResponseValidation|TestClaudeJQ16SelectorRejectsWrongVersion)$' -count=1 -v -timeout=120s
 
   lint:
     name: Lint
@@ -593,7 +611,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -622,6 +640,9 @@ jobs:
       - name: Run PostgreSQL CI policy tests
         run: node --test .github/scripts/postgres-ci.test.mjs
 
+      - name: Test native PostgreSQL fixture management
+        run: node --test .github/scripts/postgres-native.test.mjs
+
       - name: Run prerequisite coverage evidence tests
         run: node --test .github/scripts/prerequisite-coverage.test.mjs
 
@@ -636,6 +657,27 @@ jobs:
 
       - name: Run issue policy helper tests
         run: node --test .github/scripts/issue-*.test.mjs
+
+      # Obsidian runs even when a policy suite failed.
+      - name: Install Obsidian dependencies
+        if: ${{ !cancelled() }}
+        working-directory: plugin/obsidian
+        run: npm ci
+
+      - name: Test Obsidian plugin
+        if: ${{ !cancelled() }}
+        working-directory: plugin/obsidian
+        run: npm test
+
+      - name: Typecheck Obsidian plugin
+        if: ${{ !cancelled() }}
+        working-directory: plugin/obsidian
+        run: npm run typecheck
+
+      - name: Build Obsidian plugin
+        if: ${{ !cancelled() }}
+        working-directory: plugin/obsidian
+        run: npm run build
 
   unit-tests:
     name: Unit Tests
@@ -754,7 +796,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Verify module metadata is tidy
         run: go mod tidy -diff
@@ -817,7 +859,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -844,10 +886,20 @@ jobs:
         shell: bash
         run: bash .github/scripts/postgres-measurements.sh
 
-  unsupported-node:
-    name: Unsupported Node Runtime Rejection
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  native-postgres-tests:
+    needs: [unit-tests, e2e-tests, plugin-tests]
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            name: Native Windows x64 PostgreSQL Integration Tests
+          - runner: macos-15
+            name: Native macOS ARM64 PostgreSQL Integration Tests
     permissions:
       contents: read
     env:
@@ -858,35 +910,27 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
-          cache: false
-
-      - name: Set up unsupported Node.js
+          go-version-file: go.mod
+      - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: "22"
-
-      - name: Require unsupported-runtime rejection
-        shell: bash
-        run: |
-          set -euo pipefail
-          git rev-parse HEAD
-          go version
-          node --version
-          test "$(go env GOVERSION)" = go1.26.11
-          test "$(node -p 'process.versions.node.split(".")[0]')" = 22
-          set +e
-          go test -json -count=1 -timeout=10m ./tools/release-candidate -run '^TestArtifactCoreUnsupportedNode$' | tee "$RUNNER_TEMP/node22.json"
-          statuses=("${PIPESTATUS[@]}")
-          set -e
-          printf 'unsupported_node_go_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}"
-          if (( statuses[0] != 0 )); then exit "${statuses[0]}"; fi
-          if (( statuses[1] != 0 )); then exit "${statuses[1]}"; fi
-          node .github/scripts/prerequisite-coverage.mjs unsupported-node "$RUNNER_TEMP/node22.json" "${statuses[0]}"
+          node-version: "24"
+      - name: Run PostgreSQL 16 integration and 18.6 measurements
+        run: node .github/scripts/postgres-native.mjs
+      - name: Preserve failed test evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: postgres-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/engram-postgres/postgres-ci.json
+            ${{ runner.temp }}/engram-postgres/postgres-ci.stderr
+            ${{ runner.temp }}/engram-postgres/postgres-measurements.json
+            ${{ runner.temp }}/engram-postgres/postgres-measurements.stderr
+          if-no-files-found: warn
 
   e2e-tests:
     name: E2E Tests
@@ -901,14 +945,63 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run e2e tests
         run: go test -tags e2e ./internal/server/...
 
+  native-e2e-tests:
+    needs: [unit-tests, e2e-tests, plugin-tests]
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Native Windows x64 E2E Tests
+            runner: windows-2025
+            target: windows/amd64
+          - name: Native macOS ARM64 E2E Tests
+            runner: macos-15
+            target: darwin/arm64
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "24"
+
+      - name: Run native server E2E suite
+        run: node .github/scripts/native-e2e.mjs ${{ matrix.target }}
+
+      - name: Preserve native E2E evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-e2e-${{ matrix.runner }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-e2e/evidence
+          if-no-files-found: error
+          retention-days: 7
+
   windows-suite:
     needs: [unit-tests, e2e-tests, plugin-tests]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     name: Windows Full Suite (Observational)
     runs-on: windows-2025
     # New observational ceiling, not an SLO or the selective #2020 budgets.
@@ -931,7 +1024,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
+          cache: false
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -951,7 +1045,7 @@ jobs:
           go version
           node --version
           if ((go env GOOS) -ne 'windows' -or (go env GOARCH) -ne 'amd64') { throw 'Native Windows x64 required' }
-          if ((go env GOVERSION) -ne 'go1.26.11' -or (node --version) -notmatch '^v24\.') { throw 'Unexpected toolchain' }
+          if ((go env GOVERSION) -ne 'go1.26.12' -or (node --version) -notmatch '^v24\.') { throw 'Unexpected toolchain' }
           Get-Command powershell.exe
           powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           $gitDir = Split-Path (Get-Command git.exe).Source
@@ -975,7 +1069,7 @@ jobs:
           # Existing Codex fixtures require explicit reviewed real executables.
           Add-Content $env:GITHUB_ENV "CODEX_TEST_TRUSTED_BASH=$bash"
           Add-Content $env:GITHUB_ENV "CODEX_TEST_TRUSTED_JQ=$trustedJQ"
-          # Resolve Go defaults before changing home; retain setup-go's caches.
+          # Resolve Go defaults before changing home; retain the runner's cache paths.
           foreach ($key in @('GOPATH', 'GOCACHE', 'GOMODCACHE')) {
             $value = go env $key
             Add-Content $env:GITHUB_ENV "$key=$value"
@@ -991,6 +1085,45 @@ jobs:
             New-Item -ItemType Directory -Force $value | Out-Null
             Add-Content $env:GITHUB_ENV "$key=$value"
           }
+
+      - name: Prepare Windows suite cache identity
+        id: windows-cache
+        env:
+          DEPENDENCY_HASH: ${{ hashFiles('go.mod', 'go.sum') }}
+          TESTED_REVISION: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TESTED_REVISION -cnotmatch '^[0-9a-f]{40}\z' -or (git rev-parse HEAD) -cne $env:TESTED_REVISION) { throw 'Unexpected revision' }
+          if ($env:DEPENDENCY_HASH -cnotmatch '^[0-9a-f]{64}\z') { throw 'Invalid dependency hash' }
+          $go = go env -json GOVERSION GOOS GOARCH GOAMD64 CGO_ENABLED CC GOCACHE GOMODCACHE | ConvertFrom-Json
+          foreach ($path in @($go.GOCACHE, $go.GOMODCACHE)) {
+            if (![IO.Path]::IsPathFullyQualified($path) -or $path -match '[\r\n*?\[\]]' -or $path -notmatch '^[a-z]:\\[^\\]' -or [IO.Path]::GetFullPath($path) -cne $path) { throw 'Invalid Go cache path' }
+          }
+          $identity = @($env:RUNNER_OS, $env:RUNNER_ARCH, $env:ImageOS, $env:ImageVersion,
+            $go.GOVERSION, $go.GOOS, $go.GOARCH, $go.GOAMD64, $go.CGO_ENABLED, $env:DEPENDENCY_HASH)
+          if ($go.CGO_ENABLED -eq '1') {
+            $cc = (Get-Command $go.CC -CommandType Application -ErrorAction Stop).Source
+            $identity += @($cc, (Get-FileHash -LiteralPath $cc -Algorithm SHA256).Hash)
+          }
+          foreach ($field in $identity) {
+            if (!$field -or $field -match '[\0\r\n]') { throw 'Invalid Windows cache identity' }
+          }
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($identity -join [char]0))
+          $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          $prefix = "windows-suite-v1-$digest-"
+          @("gocache=$($go.GOCACHE)", "gomodcache=$($go.GOMODCACHE)", "prefix=$prefix",
+            "key=$prefix$env:TESTED_REVISION") | Add-Content $env:GITHUB_OUTPUT
+
+      - name: Restore compatible Windows suite caches
+        id: windows-cache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.windows-cache.outputs.gomodcache }}
+            ${{ steps.windows-cache.outputs.gocache }}
+          key: ${{ steps.windows-cache.outputs.key }}
+          restore-keys: ${{ steps.windows-cache.outputs.prefix }}
 
       - name: Install mandatory real Pi schema dependency
         working-directory: plugin/pi
@@ -1027,6 +1160,15 @@ jobs:
           }
           exit $suiteExit
 
+      - name: Refresh successful trusted main Windows suite caches
+        if: ${{ success() && github.repository == 'Gentleman-Programming/engram' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.windows-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.windows-cache.outputs.gomodcache }}
+            ${{ steps.windows-cache.outputs.gocache }}
+          key: ${{ steps.windows-cache.outputs.key }}
+
       - name: Preserve failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1049,10 +1191,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Run Windows-specific setup test
-        run: go test ./internal/setup/ -run 'TestClaudeCodeEngramCommandPreservesWindowsAbsolutePath|TestResolveEngramCommandMiseInstall|TestCanonicalEngramCommand|TestEnsurePiMCPConfigRepairsDeadEngramCommand' -count=1
+        run: go test ./internal/setup/ -run 'TestClaudeCodeEngramCommandPreservesWindowsAbsolutePath|TestResolveEngramCommandMiseInstall|TestCanonicalEngramCommand' -count=1
 
       - name: Run Windows MCP parent-lifetime tests
         run: go test ./cmd/engram/ -run '^TestMCPJobObject' -count=1
@@ -1066,39 +1208,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
       - run: go test ./tools/ -run '^TestCloudSync(Wrappers|PowerShellMissingEngram)$' -v
-
-  obsidian-build:
-    name: Obsidian Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: "24"
-
-      - name: Install Obsidian dependencies
-        working-directory: plugin/obsidian
-        run: npm ci
-
-      - name: Test Obsidian plugin
-        working-directory: plugin/obsidian
-        run: npm test
-
-      - name: Typecheck Obsidian plugin
-        working-directory: plugin/obsidian
-        run: npm run typecheck
-
-      - name: Build Obsidian plugin
-        working-directory: plugin/obsidian
-        run: npm run build
 
   plugin-tests:
     name: Plugin Tests
@@ -1158,7 +1269,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Compare store benchmarks with the previous main revision
         shell: bash

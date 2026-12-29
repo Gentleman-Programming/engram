@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
+import "./plugin-sandbox.mjs";
 import { runtimeContractIdentity, runtimeContractID, RuntimeContractMismatchError } from "../runtime-contract.js";
 import { fixtureContract } from "./support/runtime-contract-fixture.mjs";
 import { EventEmitter } from "node:events";
@@ -212,6 +213,7 @@ function buildEngramFetchForTest({
 function buildScheduleEngramSelfHealForTest({ waitUnref, isEngramRunning, maxAttempts = 6, clearStartupRetryWindow = () => {} }) {
   const body = extractFunctionBody("scheduleEngramSelfHeal", "{\n  // Track every session");
   const forgetBody = extractFunctionBody("forgetSelfHealContext", "{\n  engramSelfHealContexts.delete");
+  const labelBody = extractFunctionBody("engramStatusLabel", "{\n  return `🧠");
   const factory = new Function(
     "waitUnref",
     "isEngramRunning",
@@ -222,7 +224,11 @@ function buildScheduleEngramSelfHealForTest({ waitUnref, isEngramRunning, maxAtt
     let engramSelfHealInFlight = false;
     const engramSelfHealContexts = new Map();
     const localEngramInstanceID = "00000000000000000000000000000000";
+    const project = "healed-project";
     const getSessionId = (ctx) => ctx.sessionManager?.getSessionId();
+    function engramStatusLabel(state) {
+      ${labelBody}
+    }
     function forgetSelfHealContext(sessionId) {
       ${forgetBody}
     }
@@ -639,7 +645,7 @@ test("mem_save_prompt returns a prompt-scoped identity", () => {
 
 test("mem_search exposes and forwards match_mode and all_projects", () => {
   assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*all_projects: optionalBoolean\("Search across every project; when true project is ignored"\)/);
-  assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*match_mode: optionalString\("Match mode: all \(default\) or any for broader recall"\)/);
+  assert.match(source, /mem_search: Type\.Object\(\{[\s\S]*match_mode: optionalString\("Match mode: omit for any term with the best full matches first; any for any term by relevance only; all when every term must match"\)/);
   assert.match(source, /case "mem_search":[\s\S]*if \(!params\.all_projects && !requestedProject\) requireResolvedProject\(\);[\s\S]*project: params\.all_projects \? undefined : activeProject[\s\S]*match_mode: params\.match_mode[\s\S]*all_projects: params\.all_projects/);
 });
 
@@ -937,6 +943,7 @@ test("normalization preserves typed ownership evidence without text classificati
     constructor(evidence, message) { super(message); this.evidence = evidence; }
   }
   const normalize = new Function("ForeignOwnershipError", "ENGRAM_URL", `
+    const diagnosticTool = "mem_doctor";
     class RuntimeContractError extends Error {}
     class EngramUnavailableError extends Error {}
     return function normalizeInitializationError(error) {
@@ -1453,17 +1460,17 @@ test("a deterministic startup failure rechecks on a fixed 5s cadence that never 
 
 test("self-heal observing the expected identity clears the startup retry window", async () => {
   let clears = 0;
-  let statusCleared = false;
+  let statusText;
   const { scheduleEngramSelfHeal } = buildScheduleEngramSelfHealForTest({
     waitUnref: () => Promise.resolve(),
     isEngramRunning: async () => true,
     clearStartupRetryWindow: () => { clears += 1; },
   });
-  scheduleEngramSelfHeal({ ui: { setStatus: () => { statusCleared = true; } } });
+  scheduleEngramSelfHeal({ ui: { setStatus: (_key, text) => { statusText = text; } } });
   await flush();
 
   assert.equal(clears, 1, "a confirmed recovery reconnects the next tool call immediately");
-  assert.equal(statusCleared, true, "the stale status label is still cleared");
+  assert.equal(statusText, "🧠 healed-project · ready", "the stale status label is replaced by the ready label");
 });
 
 test("self-heal that never observes the server does not clear the startup retry window", async () => {
@@ -1749,6 +1756,7 @@ test("a typed reachability failure still schedules self-heal", async () => {
 // metadata itself, so it must not recursively await the current qualification flight.
 async function controlledOwnedQualification(incompatible = false) {
   const factory = new Function("runtimeContractIdentity", "runtimeContractID", "RuntimeContractMismatchError", "contract", "incompatible", stripTypeScriptTypes(`function build() {
+    const coreProfile = false, diagnosticTool = "mem_doctor";
     let ENGRAM_URL = "http://retired.invalid", ownedToken = "synthetic-old";
     const SESSION_OWNED = true, SERVER_MODE = "session-owned", CONFIGURED_HTTP_TOKEN = "", CONFIGURED_ENGRAM_URL = undefined;
     let localEngramInstanceID = contract.instance_id;
@@ -2141,13 +2149,14 @@ test("an unsafe write connection failure reports the generic unavailable error",
 });
 
 test("the tool layer distinguishes uncertain writes from safe reads and registration", () => {
-  const factory = new Function("ENGRAM_URL", `return function unreachableMessage(failure) {
+  const factory = new Function("ENGRAM_URL", `const diagnosticTool = "mem_doctor"; return function unreachableMessage(failure) {
     ${extractFunctionBody("unreachableMessage", "{\n  if (failure")}
   };`);
   const unreachableMessage = factory("http://127.0.0.1:7437");
   const write = unreachableMessage({ operation: "write", outcome: "unknown", timeoutMs: 1000 });
   assert.match(write, /outcome is unknown/);
   assert.match(write, /do NOT blindly retry/);
+  assert.match(write, /mem_search using match_mode: "all" and distinctive words from its content/);
   const registration = unreachableMessage({ operation: "session-registration", outcome: "unknown", timeoutMs: 5000 });
   assert.match(registration, /No memory write was sent/);
   assert.doesNotMatch(registration, /do NOT blindly retry/);
@@ -2334,7 +2343,7 @@ test("a mid-session local refusal restarts once and replays a safe read", async 
   }
 });
 
-test("self-heal clears the stale engram status once the server becomes reachable again", async () => {
+test("self-heal restores the ready engram status once the server becomes reachable again", async () => {
   const statusCalls = [];
   const ctx = { ui: { setStatus: (key, text) => statusCalls.push([key, text]) } };
   const { scheduleEngramSelfHeal, isInFlight } = buildScheduleEngramSelfHealForTest({
@@ -2344,7 +2353,7 @@ test("self-heal clears the stale engram status once the server becomes reachable
   scheduleEngramSelfHeal(ctx);
   assert.equal(isInFlight(), true);
   await flush();
-  assert.deepEqual(statusCalls, [["engram", undefined]]);
+  assert.deepEqual(statusCalls, [["engram", "🧠 healed-project · ready"]]);
   assert.equal(isInFlight(), false);
 });
 
@@ -2365,7 +2374,7 @@ test("self-heal does not start a second probe while one is already in flight", a
   assert.equal(isInFlight(), false);
 });
 
-test("self-heal clears the stale status on every session that observed the outage", async () => {
+test("self-heal restores the ready status on every session that observed the outage", async () => {
   const sessionA = [];
   const sessionB = [];
   const { scheduleEngramSelfHeal } = buildScheduleEngramSelfHealForTest({
@@ -2375,8 +2384,8 @@ test("self-heal clears the stale status on every session that observed the outag
   scheduleEngramSelfHeal({ ui: { setStatus: (key, text) => sessionA.push([key, text]) } });
   scheduleEngramSelfHeal({ ui: { setStatus: (key, text) => sessionB.push([key, text]) } });
   await flush();
-  assert.deepEqual(sessionA, [["engram", undefined]]);
-  assert.deepEqual(sessionB, [["engram", undefined]], "second session must not keep a stale error label");
+  assert.deepEqual(sessionA, [["engram", "🧠 healed-project · ready"]]);
+  assert.deepEqual(sessionB, [["engram", "🧠 healed-project · ready"]], "second session must not keep a stale error label");
 });
 
 test("a session that shuts down mid-outage is dropped instead of having its dead UI touched", async () => {
@@ -2390,7 +2399,7 @@ test("a session that shuts down mid-outage is dropped instead of having its dead
   scheduleEngramSelfHeal(sessionCtx("session-gone", shutDown));
   forgetSelfHealContext("session-gone");
   await flush();
-  assert.deepEqual(alive, [["engram", undefined]]);
+  assert.deepEqual(alive, [["engram", "🧠 healed-project · ready"]]);
   assert.deepEqual(shutDown, [], "a shut-down session must not have its status touched");
 });
 
@@ -2477,11 +2486,12 @@ test("native tool fetch preserves HTTP error status", async () => {
 test("native tool unavailable error names the Pi-native HTTP path", () => {
   assert.match(source, /gentle-engram could not reach the Engram HTTP server/);
   assert.match(source, /Pi-native mem_\* tools are registered/);
-  assert.match(source, /Run mem_doctor or restart Engram/);
+  assert.match(source, /const diagnosticTool = coreProfile .* "mem_doctor"/);
+  assert.match(source, /Run \$\{diagnosticTool\} or restart Engram/);
 });
 
 test("mem_review is registered as a Pi-native executable memory tool", () => {
-  assert.match(source, /const ENGRAM_TOOLS = \[[\s\S]*"mem_review"/);
+  assert.ok(JSON.parse(readFileSync(new URL("../runtime-contract.json", import.meta.url), "utf8")).operations.mem_review);
   assert.match(source, /mem_review: Type\.Object\(\{[\s\S]*action: Type\.String\(\{ description: "Action: list \| mark_reviewed" \}\)/);
   assert.match(source, /mem_review: Type\.Object\(\{[\s\S]*project: optionalString\("Optional project selector: filters list and scopes mark_reviewed; list remains global when omitted"\)/);
   assert.doesNotMatch(source, /project: optionalString\("Optional project filter for action=list"\)/);
@@ -2490,7 +2500,7 @@ test("mem_review is registered as a Pi-native executable memory tool", () => {
   assert.match(source, /case "mem_review":[\s\S]*action === "list"[\s\S]*fetch\(`\/review\$\{queryString\(\{ project: requestedProject, limit: params\.limit, all_projects: requestedProject \? undefined : true \}\)\}`\)/);
   assert.match(source, /case "mem_review":[\s\S]*action === "mark_reviewed"[\s\S]*if \(!requestedProject\) requireResolvedProject\(\);[\s\S]*fetch\(`\/review\/mark_reviewed\$\{queryString\(\{ project: activeProject \}\)\}`/);
   assert.match(source, /case "mem_review":[\s\S]*body: \{ observation_id: params\.observation_id \|\| params\.id \}/);
-  assert.match(source, /for \(const toolName of ENGRAM_TOOLS\)[\s\S]*executeMemoryTool\(toolName/);
+  assert.match(source, /for \(const toolName of ENGRAM_TOOL_NAMES\)[\s\S]*executeMemoryTool\(toolName/);
 });
 
 test("mem_stats explicitly requests its global aggregate contract", () => {

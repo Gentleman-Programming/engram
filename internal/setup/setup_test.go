@@ -57,6 +57,7 @@ func resetSetupSeams(t *testing.T) {
 	oldOpenCodeWriteFileFn := openCodeWriteFileFn
 	oldReadFileFn := readFileFn
 	oldWriteFileFn := writeFileFn
+	oldWriteMCPOnlyTemp := writeMCPOnlyTemp
 	oldJSONMarshalFn := jsonMarshalFn
 	oldJSONMarshalIndentFn := jsonMarshalIndentFn
 	oldInjectOpenCodeMCPFn := injectOpenCodeMCPFn
@@ -85,6 +86,7 @@ func resetSetupSeams(t *testing.T) {
 		openCodeWriteFileFn = oldOpenCodeWriteFileFn
 		readFileFn = oldReadFileFn
 		writeFileFn = oldWriteFileFn
+		writeMCPOnlyTemp = oldWriteMCPOnlyTemp
 		jsonMarshalFn = oldJSONMarshalFn
 		jsonMarshalIndentFn = oldJSONMarshalIndentFn
 		injectOpenCodeMCPFn = oldInjectOpenCodeMCPFn
@@ -823,7 +825,7 @@ func TestInstallPiInstallsPackagesAndWritesConfig(t *testing.T) {
 	}
 	// Pi >= 0.99.0 ships built-in MCP and an installed pi-mcp-adapter replaces it,
 	// so setup must never install the adapter.
-	wantCommands := []string{"pi install npm:gentle-engram@0.8.0"}
+	wantCommands := []string{"pi install npm:gentle-engram@0.10.0"}
 	if !reflect.DeepEqual(commands, wantCommands) {
 		t.Fatalf("unexpected pi install commands: got %#v want %#v", commands, wantCommands)
 	}
@@ -838,7 +840,7 @@ func TestInstallPiInstallsPackagesAndWritesConfig(t *testing.T) {
 	if err := json.Unmarshal(settingsRaw, &settings); err != nil {
 		t.Fatalf("parse settings: %v", err)
 	}
-	if want := []string{"npm:gentle-engram@0.8.0"}; !reflect.DeepEqual(settings.Packages, want) {
+	if want := []string{"npm:gentle-engram@0.10.0"}; !reflect.DeepEqual(settings.Packages, want) {
 		t.Fatalf("expected fresh settings packages %#v without pi-mcp-adapter, got %#v", want, settings.Packages)
 	}
 
@@ -892,7 +894,7 @@ func TestInstallPiPreservesExistingEngramMCPServer(t *testing.T) {
 	if err := json.Unmarshal(settingsRaw, &settings); err != nil {
 		t.Fatalf("parse settings after install: %v", err)
 	}
-	wantPackages := []string{"npm:existing", "npm:pi-mcp-adapter", "npm:gentle-engram@0.8.0"}
+	wantPackages := []string{"npm:existing", "npm:pi-mcp-adapter", "npm:gentle-engram@0.10.0"}
 	if !reflect.DeepEqual(settings.Packages, wantPackages) {
 		t.Fatalf("expected settings packages to preserve unrelated entries and migrate legacy pins: got %#v want %#v", settings.Packages, wantPackages)
 	}
@@ -967,7 +969,7 @@ func TestWarnPiMCPConfigRejectsMalformedConfig(t *testing.T) {
 func TestEnsurePiPackageSettingsMigratesLegacyPackageIdempotently(t *testing.T) {
 	resetSetupSeams(t)
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"packages":["npm:existing","npm:gentle-engram@0.1.8","npm:gentle-engram@0.1.11","npm:gentle-engram@0.1.12","npm:gentle-engram@0.1.14","npm:gentle-engram@0.1.15","npm:gentle-engram@0.1.16","npm:gentle-engram@0.1.8","npm:gentle-engram@0.4.1","npm:gentle-engram@0.7.1","npm:pi-mcp-adapter"]}`), 0644); err != nil {
+	if err := os.WriteFile(settingsPath, []byte(`{"packages":["npm:existing","npm:gentle-engram@0.1.8","npm:gentle-engram@0.1.11","npm:gentle-engram@0.1.12","npm:gentle-engram@0.1.14","npm:gentle-engram@0.1.15","npm:gentle-engram@0.1.16","npm:gentle-engram@0.1.8","npm:gentle-engram@0.4.1","npm:gentle-engram@0.7.1","npm:gentle-engram@0.8.0","npm:gentle-engram@0.9.0","npm:pi-mcp-adapter"]}`), 0644); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
 
@@ -989,7 +991,7 @@ func TestEnsurePiPackageSettingsMigratesLegacyPackageIdempotently(t *testing.T) 
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		t.Fatalf("parse migrated settings: %v", err)
 	}
-	wantPackages := []string{"npm:existing", "npm:pi-mcp-adapter", "npm:gentle-engram@0.8.0"}
+	wantPackages := []string{"npm:existing", "npm:pi-mcp-adapter", "npm:gentle-engram@0.10.0"}
 	if !reflect.DeepEqual(settings.Packages, wantPackages) {
 		t.Fatalf("unexpected migrated packages: got %#v want %#v", settings.Packages, wantPackages)
 	}
@@ -1006,7 +1008,7 @@ func TestEnsurePiPackageSettingsMigratesLegacyPackageIdempotently(t *testing.T) 
 func TestEnsurePiPackageSettingsDoesNotAddMCPAdapter(t *testing.T) {
 	resetSetupSeams(t)
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"packages":["npm:existing","npm:gentle-engram@0.8.0"]}`), 0644); err != nil {
+	if err := os.WriteFile(settingsPath, []byte(`{"packages":["npm:existing","npm:gentle-engram@0.10.0"]}`), 0644); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
 	original, err := os.ReadFile(settingsPath)
@@ -1036,7 +1038,7 @@ func TestInstallPiCommandFailure(t *testing.T) {
 		return []byte("boom"), errors.New("exit 1")
 	}
 	_, err := Install("pi")
-	if err == nil || !strings.Contains(err.Error(), "install npm:gentle-engram@0.8.0") {
+	if err == nil || !strings.Contains(err.Error(), "install npm:gentle-engram@0.10.0") {
 		t.Fatalf("expected pi install error, got %v", err)
 	}
 }
@@ -5373,7 +5375,7 @@ func TestEnsureClaudeCodeUserMCPUsesClaudeManagedUserConfig(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if err := EnsureClaudeCodeUserMCP(); err != nil {
+	if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 		t.Fatalf("ensure absent registration: %v", err)
 	}
 	want := [][]string{{claude, "mcp", "add", "--transport", "stdio", "--scope", "user", "engram", "--", command, "mcp", "--tools=agent"}}
@@ -5413,7 +5415,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("exact match is a no-op", func(t *testing.T) {
 		_, calls := prepare(t, config(command))
-		if err := EnsureClaudeCodeUserMCP(); err != nil {
+		if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 			t.Fatalf("ensure exact entry: %v", err)
 		}
 		if len(*calls) != 0 {
@@ -5450,7 +5452,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 			}
 			contents := fmt.Sprintf(`{"mcpServers":{"engram":{%s%s}}}`, tc.typeJSON, fmt.Sprintf(entry, entryCommand))
 			path, calls := prepare(t, contents)
-			err := EnsureClaudeCodeUserMCP()
+			err := ensureClaudeCodeUserMCP(runCommand)
 			wantError := "conflict"
 			if tc.name == "malformed type" {
 				wantError = "parse"
@@ -5468,7 +5470,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 	t.Run("mismatch is not clobbered", func(t *testing.T) {
 		path, calls := prepare(t, config(`C:\Custom\engram.exe`))
 		before, _ := os.ReadFile(path)
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		after, _ := os.ReadFile(path)
 		if err == nil || !strings.Contains(err.Error(), "conflict") || len(*calls) != 0 || string(before) != string(after) {
 			t.Fatalf("error=%v calls=%#v config changed=%t", err, *calls, string(before) != string(after))
@@ -5477,7 +5479,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("malformed config fails closed", func(t *testing.T) {
 		_, calls := prepare(t, "{")
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "parse") || len(*calls) != 0 {
 			t.Fatalf("error=%v calls=%#v", err, *calls)
 		}
@@ -5485,7 +5487,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 
 	t.Run("postcheck failure rolls back", func(t *testing.T) {
 		_, calls := prepare(t, "")
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "verify") {
 			t.Fatalf("error = %v", err)
 		}
@@ -5507,7 +5509,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 			}
 			return nil, nil
 		}
-		err := EnsureClaudeCodeUserMCP()
+		err := ensureClaudeCodeUserMCP(runCommand)
 		if err == nil || !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "rollback denied") {
 			t.Fatalf("error = %v", err)
 		}
@@ -5534,7 +5536,7 @@ func TestEnsureClaudeCodeUserMCPConflictAndRecovery(t *testing.T) {
 					}
 					return nil, errors.New("already exists")
 				}
-				err := EnsureClaudeCodeUserMCP()
+				err := ensureClaudeCodeUserMCP(runCommand)
 				if tc.want == "" && err != nil {
 					t.Fatalf("error = %v, want nil", err)
 				}
@@ -5572,7 +5574,7 @@ func TestClaudeCodeUserMCPPathUsesClaudeJSONLocations(t *testing.T) {
 			t.Fatal("exact overridden config must not locate Claude")
 			return "", nil
 		}
-		if err := EnsureClaudeCodeUserMCP(); err != nil {
+		if err := ensureClaudeCodeUserMCP(runCommand); err != nil {
 			t.Fatalf("ensure overridden exact config: %v", err)
 		}
 	})

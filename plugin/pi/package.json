@@ -1,6 +1,6 @@
 {
   "name": "gentle-engram",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "description": "Persistent memory for Pi agents — one local-or-cloud brain shared across sessions, compactions, and MCP agents",
   "type": "module",
   "license": "MIT",
@@ -53,6 +53,7 @@
     "private-redaction.js",
     "runtime-contract.js",
     "runtime-contract.json",
+    "core-http-v1.json",
     "test/",
     "README.md",
     "package.json"

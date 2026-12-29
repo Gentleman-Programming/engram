@@ -113,3 +113,15 @@ func TestRuntimeContractCommand(t *testing.T) {
 		t.Errorf("stale check modified the projection: %v", err)
 	}
 }
+
+func TestCoreContractCommand(t *testing.T) {
+	t.Chdir(filepath.Join("..", ".."))
+	var out, diagnostic bytes.Buffer
+	if code := run([]string{"-profile", "core", "-check"}, &out, &diagnostic); code != 0 || out.String() != "Core HTTP runtime projection is current\n" {
+		t.Fatalf("core check: exit=%d stdout=%s stderr=%s", code, out.String(), diagnostic.String())
+	}
+	out.Reset()
+	if code := run([]string{"-profile", "invalid"}, &out, &diagnostic); code != 2 || out.Len() != 0 {
+		t.Fatalf("bad profile: exit=%d stdout=%s", code, out.String())
+	}
+}

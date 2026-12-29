@@ -1,14 +1,15 @@
 # CI scanners
 
-Two independent read-only CI jobs run on PRs, merge groups and main pushes:
-**Go Vulnerability Check** and **Workflow Validation**. Initial rollout is
-non-required, but both jobs fail honestly. The existing six required contexts,
+The read-only **Scanner and Runtime Checks** CI job runs on PRs, merge groups and
+main pushes. Its **Go Vulnerability Check** and **Workflow Validation** steps both
+run even when one fails. Initial rollout is non-required, but either failure fails
+the job. The existing six required contexts,
 issue approval checks and merge queue remain unchanged. Local evidence is not
 hosted execution or required-gate proof.
 
 ## Reproduce locally
 
-Use Node.js 24 and Go **1.26.11** (the release/CI toolchain). Install pinned tools
+Use Node.js 24 and Go **1.26.12** (the release/CI toolchain). Install pinned tools
 in isolated scratch, not the repository module. These Bash commands run from the
 repository root; Go's normal toolchain/module caches may also be populated.
 
@@ -18,15 +19,15 @@ printf '*\n' > .repro-2019/.gitignore
 export GOBIN="$PWD/.repro-2019/bin"
 # Git Bash on Windows requires a native absolute GOBIN:
 if command -v cygpath >/dev/null; then export GOBIN="$(cygpath -w "$GOBIN")"; fi
-GOTOOLCHAIN=go1.26.11 go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-GOTOOLCHAIN=go1.26.11 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+GOTOOLCHAIN=go1.26.12 go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+GOTOOLCHAIN=go1.26.12 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 ```
 
-Put Go 1.26.11's `bin` directory on `PATH` (CI uses `actions/setup-go`), then:
+Put Go 1.26.12's `bin` directory on `PATH` (CI uses `actions/setup-go`), then:
 
 ```bash
 export GOTOOLCHAIN=local
-go version                         # must report go1.26.11
+go version                         # must report go1.26.12
 "$GOBIN/govulncheck" -version       # v1.7.0
 "$GOBIN/actionlint" -version        # 1.7.12
 CI_SCANNER_BIN_DIR="$GOBIN" node --test .github/scripts/ci-scanners.integration.test.mjs
@@ -83,7 +84,7 @@ Existing findings should be reported, not repaired as unrelated rollout work.
 
 CI runs the wrapper/policy regressions automatically. The real integration suite
 is an explicit local command requiring both installed scanners and Node.js 24;
-it is not currently wired into CI. Each scanner job installs only its own tool.
+it is not currently wired into CI. The CI job installs both pinned tools.
 The strict workflow baseline test remains in place; its hash changes only after
 checking that the existing workflow is preserved apart from the scanner additions.
 Local integration, repository scans and policy reruns are separate evidence;

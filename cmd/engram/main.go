@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,7 +126,7 @@ var (
 	setupInstallAgent                      = setup.Install
 	setupAddClaudeCodeAllowlist            = setup.AddClaudeCodeAllowlist
 	setupAddClaudeCodeMemoryWriteAllowlist = setup.AddClaudeCodeMemoryWriteAllowlist
-	setupEnsureClaudeCodeUserMCP           = setup.EnsureClaudeCodeUserMCP
+	setupEnsureMCPOnly                     = setup.EnsureMCPOnly
 	setupSetClaudeWindowsNativePrompt      = setup.SetClaudeWindowsNativePrompt
 	setupSetClaudeWindowsExtendedGuard     = setup.SetClaudeWindowsNativePromptWithExtendedGuard
 	setupVerifyClaudeCodeSlim              = setup.VerifyClaudeCodeSlimCapability
@@ -223,6 +224,25 @@ func resolveCLIProjectScope(s *store.Store, explicit string, all, requireKnownOv
 		return resolved.Project, err
 	}
 	return resolveCLIProject(s, explicit, requireKnownOverrides)
+}
+
+// parseNonNegativeIntFlag parses the value following a non-negative integer
+// CLI flag. It writes a flag-naming error to stderr and exits 1 when the value
+// is missing or malformed, reporting false so the caller returns before any
+// store side effect.
+func parseNonNegativeIntFlag(args []string, index int, flag string) (int, bool) {
+	if index+1 >= len(args) {
+		fmt.Fprintf(os.Stderr, "error: %s requires a value\n", flag)
+		exitFunc(1)
+		return 0, false
+	}
+	value, err := strconv.Atoi(args[index+1])
+	if err != nil || value < 0 {
+		fmt.Fprintf(os.Stderr, "error: %s must be a non-negative integer\n", flag)
+		exitFunc(1)
+		return 0, false
+	}
+	return value, true
 }
 
 func requiredProjectValue(args []string, index int) (string, error) {
@@ -775,6 +795,12 @@ func main() {
 			exitFunc(1)
 			return
 		}
+	}
+
+	// MCP-only setup does not need database configuration or startup maintenance.
+	if os.Args[1] == "setup" && slices.Contains(os.Args[2:], "--mcp-only") {
+		cmdSetup(store.Config{})
+		return
 	}
 
 	if shouldCheckForUpdates(os.Args[1:]) {
@@ -1357,6 +1383,10 @@ func cmdMCP(cfg store.Config) {
 			return remote.NewLearningClient(cc.ServerURL, cc.Token)
 		},
 	}
+	// Setup uses agent. A host-wide core selection also covers its plugin hooks.
+	if os.Getenv("ENGRAM_PROFILE") == "core" && (toolsFilter == "" || toolsFilter == "agent") {
+		toolsFilter = "core"
+	}
 	allowlist := resolveMCPTools(toolsFilter)
 	mcpSrv := newMCPServerWithConfig(s, mcpCfg, allowlist)
 
@@ -1525,12 +1555,12 @@ func cmdSearch(cfg store.Config) {
 		case "--all":
 			allProjects = true
 		case "--limit":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					opts.Limit = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--limit")
+			if !ok {
+				return
 			}
+			opts.Limit = value
+			i++
 		case "--scope":
 			if i+1 < len(os.Args) {
 				opts.Scope = os.Args[i+1]
@@ -2016,19 +2046,19 @@ func cmdTimeline(cfg store.Config) {
 	for i := 3; i < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--before":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					before = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--before")
+			if !ok {
+				return
 			}
+			before = value
+			i++
 		case "--after":
-			if i+1 < len(os.Args) {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil {
-					after = n
-				}
-				i++
+			value, ok := parseNonNegativeIntFlag(os.Args, i, "--after")
+			if !ok {
+				return
 			}
+			after = value
+			i++
 		case "--project":
 			value, err := requiredProjectValue(os.Args, i)
 			if err != nil {
@@ -3794,6 +3824,18 @@ func cmdSetup(cfg store.Config) {
 	case allowMemoryWrites && (!slugSeen || slug != "claude-code" || mcpOnly || extraBareSeen || unknownFlagSeen):
 		fatal(fmt.Errorf("--allow-memory-writes requires claude-code and cannot be combined with --mcp-only, unknown flags or extra arguments"))
 		return
+	case mcpOnly:
+		if extraBareSeen || unknownFlagSeen || protocolFlag {
+			fatal(fmt.Errorf("--mcp-only cannot be combined with --protocol, unknown flags or extra arguments"))
+			return
+		}
+		message, err := setupEnsureMCPOnly(slug)
+		if err != nil {
+			fatal(err)
+			return
+		}
+		fmt.Println(message)
+		return
 	case extraBareSeen:
 		fmt.Fprintln(os.Stderr, "usage: engram setup [<agent>] [--protocol=slim|full]")
 		exitFunc(1)
@@ -3808,15 +3850,6 @@ func cmdSetup(cfg store.Config) {
 			mode = resolveProtocolModeFlag(protocolRaw)
 		}
 		cmdSetupInteractive(cfg, mode)
-		return
-	case mcpOnly:
-		if !slugSeen || slug != "claude-code" {
-			fatal(fmt.Errorf("--mcp-only requires claude-code"))
-			return
-		}
-		if err := setupEnsureClaudeCodeUserMCP(); err != nil {
-			fatal(err)
-		}
 		return
 	case slugSeen:
 		result, err := setupInstallAgent(slug)
@@ -3919,6 +3952,8 @@ func printSetupUsage() {
 	fmt.Println("                          Bypasses prompts and auto-mode classification for these tools;")
 	fmt.Println("                          excludes mem_delete and mem_merge_projects. Session checks remain.")
 	fmt.Println("                          Cannot be combined with --mcp-only.")
+	fmt.Println("  --mcp-only              Register local stdio for claude-code, codex or opencode.")
+	fmt.Println("                          Fresh entries use core; existing selections are retained.")
 	fmt.Println("  --native-windows-prompt=enable|disable")
 	fmt.Println("                          Windows Claude Code only. Select the native prompt hook")
 	fmt.Println("                          or return to Bash in the managed user plugin.")
@@ -4153,6 +4188,7 @@ Commands:
   mcp [--tools=PROFILE] [--project NAME]
                      Start MCP server (stdio transport, for any AI agent)
                         Profiles: agent (%d tools), admin (%d tools), all (default, %d)
+                       Core: --tools=core (6 tools) or ENGRAM_PROFILE=core for the host
                        Combine: --tools=agent,admin or pick individual tools
                        Example: engram mcp --tools=agent
                        --project NAME  Set process-level default project (overrides cwd detection).
@@ -4277,6 +4313,9 @@ Environment:
                      Does not change Codex prompt capture or bypass session confirmation.
                      Mitigates slow confirmation; does not fix autosync latency.
   ENGRAM_AGENT_CLI   LLM runner for conflicts scan --semantic (claude or opencode)
+  ENGRAM_NO_UPDATE_CHECK
+                     Set to 1 to disable GitHub release update checks for every caller,
+                     including the TUI; true, yes, and on are also accepted.
   ENGRAM_CLOUD_AUTOSYNC
                      Set to 1 to enable background autosync; also requires
                      ENGRAM_CLOUD_TOKEN and ENGRAM_CLOUD_SERVER

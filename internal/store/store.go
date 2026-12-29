@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -49,6 +50,11 @@ const (
 	// SearchPrompts first failed at 997 terms. The cap of 768 leaves at least
 	// 221 terms of headroom below the observed worst path.
 	maxFTSShortTermQueryTerms = 768
+
+	// maxDefaultRelevanceTerms bounds the relevance pass of the default search.
+	// The store has one connection and latency grows with every ranked term, so
+	// a pasted paragraph would hold up every other caller.
+	maxDefaultRelevanceTerms = 12
 )
 
 const (
@@ -310,7 +316,7 @@ type SearchOptions struct {
 	Scope     string `json:"scope,omitempty"`
 	Org       string `json:"org,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
-	MatchMode string `json:"match_mode,omitempty"` // "all" (default) | "any"
+	MatchMode string `json:"match_mode,omitempty"` // "" (default: any term, full matches first) | "any" | "all"
 }
 
 type AddObservationParams struct {
@@ -6081,18 +6087,59 @@ func (s *Store) deleteObservation(id int64, hardDelete bool, expected *string) e
 // from claude-mem — agents first search, then use timeline to drill into
 // the chronological neighborhood of a result.
 
+func init() {
+	// SQLite's built-in LOWER and TRIM do not match Go's Unicode-aware
+	// EqualFold/TrimSpace semantics, which legacy project values may require.
+	if err := sqlite.RegisterDeterministicScalarFunction("engram_timeline_project_matches", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			stored, storedOK := args[0].(string)
+			requested, requestedOK := args[1].(string)
+			if !storedOK || !requestedOK {
+				return int64(0), nil
+			}
+			if timelineProjectMatches(stored, requested) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		}); err != nil {
+		panic(err)
+	}
+}
+
+func timelineProjectMatches(stored, requested string) bool {
+	return strings.EqualFold(strings.TrimSpace(stored), requested)
+}
+
 func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResult, error) {
+	// 1. Get the focus observation
+	focus, err := s.GetObservation(observationID)
+	if err != nil {
+		return nil, fmt.Errorf("timeline: observation #%d not found: %w", observationID, err)
+	}
+
+	return s.timelineFromFocus(focus, nil, before, after)
+}
+
+// TimelineForProject checks the focus before reading its session. A nil project
+// selects all projects. Reuse the checked row for the returned timeline.
+func (s *Store) TimelineForProject(id int64, project *string, before, after int) (*TimelineResult, error) {
+	focus, err := s.GetObservation(id)
+	if err != nil {
+		return nil, errors.New("observation not found")
+	}
+	if project != nil && (focus.Project == nil || !timelineProjectMatches(*focus.Project, *project)) {
+		return nil, errors.New("observation not found in resolved project")
+	}
+	return s.timelineFromFocus(focus, project, before, after)
+}
+
+func (s *Store) timelineFromFocus(focus *Observation, project *string, before, after int) (*TimelineResult, error) {
+	observationID := focus.ID
 	if before <= 0 {
 		before = 5
 	}
 	if after <= 0 {
 		after = 5
-	}
-
-	// 1. Get the focus observation
-	focus, err := s.GetObservation(observationID)
-	if err != nil {
-		return nil, fmt.Errorf("timeline: observation #%d not found: %w", observationID, err)
 	}
 
 	// 2. Get session info
@@ -6101,16 +6148,53 @@ func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResul
 		// Session might be missing for manual-save observations — non-fatal
 		session = nil
 	}
+	if session != nil && project != nil {
+		// A shared session may contain observations from several projects. Its
+		// summary and header can describe those other projects, so only expose
+		// them when both the session owner and every historical observation agree.
+		if !timelineProjectMatches(session.Project, *project) {
+			session = nil
+		} else {
+			var hasOtherProject bool
+			// idx_obs_session bounds this historical scan to one session; include
+			// deleted rows because an old foreign observation can make the summary mixed.
+			if err := s.db.QueryRow(`
+				SELECT EXISTS (
+					SELECT 1 FROM observations
+					WHERE session_id = ?
+					  AND engram_timeline_project_matches(project, ?) = 0
+				)
+			`, focus.SessionID, *project).Scan(&hasOtherProject); err != nil {
+				return nil, fmt.Errorf("timeline: session project check: %w", err)
+			}
+			if hasOtherProject {
+				session = nil
+			}
+		}
+	}
+
+	projectClause := ""
+	projectArgs := []any(nil)
+	if project != nil {
+		// Apply the same Go TrimSpace/EqualFold comparison as the focus check
+		// before LIMIT so foreign rows cannot displace neighbors.
+		projectClause = " AND engram_timeline_project_matches(project, ?) = 1"
+		projectArgs = []any{*project}
+	}
 
 	// 3. Get observations BEFORE the focus (same session, older, chronological order)
-	beforeRows, err := s.queryItHook(s.db, `
+	beforeQuery := `
 		SELECT id, session_id, type, title, content, tool_name, project,
 		       scope, topic_key, revision_count, duplicate_count, last_seen_at, created_at, updated_at, deleted_at, superseded_by_sync_id
 		FROM observations
-		WHERE session_id = ? AND id < ? AND deleted_at IS NULL
+		WHERE session_id = ? AND id < ? AND deleted_at IS NULL` + projectClause + `
 		ORDER BY id DESC
 		LIMIT ?
-	`, focus.SessionID, observationID, before)
+	`
+	beforeArgs := []any{focus.SessionID, observationID}
+	beforeArgs = append(beforeArgs, projectArgs...)
+	beforeArgs = append(beforeArgs, before)
+	beforeRows, err := s.queryItHook(s.db, beforeQuery, beforeArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: before query: %w", err)
 	}
@@ -6137,14 +6221,18 @@ func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResul
 	}
 
 	// 4. Get observations AFTER the focus (same session, newer, chronological order)
-	afterRows, err := s.queryItHook(s.db, `
+	afterQuery := `
 		SELECT id, session_id, type, title, content, tool_name, project,
 		       scope, topic_key, revision_count, duplicate_count, last_seen_at, created_at, updated_at, deleted_at, superseded_by_sync_id
 		FROM observations
-		WHERE session_id = ? AND id > ? AND deleted_at IS NULL
+		WHERE session_id = ? AND id > ? AND deleted_at IS NULL` + projectClause + `
 		ORDER BY id ASC
 		LIMIT ?
-	`, focus.SessionID, observationID, after)
+	`
+	afterArgs := []any{focus.SessionID, observationID}
+	afterArgs = append(afterArgs, projectArgs...)
+	afterArgs = append(afterArgs, after)
+	afterRows, err := s.queryItHook(s.db, afterQuery, afterArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: after query: %w", err)
 	}
@@ -6168,9 +6256,12 @@ func (s *Store) Timeline(observationID int64, before, after int) (*TimelineResul
 
 	// 5. Count total observations in the session for context
 	var totalInRange int
-	s.db.QueryRow(
-		"SELECT COUNT(*) FROM observations WHERE session_id = ? AND deleted_at IS NULL", focus.SessionID,
-	).Scan(&totalInRange)
+	totalQuery := `SELECT COUNT(*) FROM observations WHERE session_id = ? AND deleted_at IS NULL` + projectClause
+	totalArgs := []any{focus.SessionID}
+	totalArgs = append(totalArgs, projectArgs...)
+	if err := s.db.QueryRow(totalQuery, totalArgs...).Scan(&totalInRange); err != nil {
+		return nil, fmt.Errorf("timeline: count query: %w", err)
+	}
 
 	return &TimelineResult{
 		Focus:        *focus,
@@ -6217,6 +6308,12 @@ func (s *Store) SearchContext(ctx context.Context, query string, opts SearchOpti
 	}
 	if limit > s.cfg.MaxSearchResults {
 		limit = s.cfg.MaxSearchResults
+	}
+	if opts.MatchMode == "" {
+		return searchFullMatchesFirst(query, opts, limit, func(r SearchResult) int64 { return r.ID },
+			func(query string, opts SearchOptions) ([]SearchResult, error) {
+				return s.SearchContext(ctx, query, opts)
+			})
 	}
 
 	var directResults []SearchResult
@@ -6280,20 +6377,14 @@ func (s *Store) SearchContext(ctx context.Context, query string, opts SearchOpti
 
 	var sqlQ string
 	var args []any
-	if hasShortFTSTerm(query) {
-		if err := validateShortTermFTSQuery(query); err != nil {
-			return nil, err
-		}
-		sqlQ, args = buildSearchLIKEQuery(query, opts, limit)
+	ftsQuery, shortTerms, onlyShort, err := planSearch(query, opts.MatchMode)
+	if err != nil {
+		return nil, err
+	}
+	if onlyShort {
+		sqlQ, args = buildSearchLIKEQuery(shortTerms, opts, limit)
 	} else {
-		// Build FTS5 query: "all" (default) uses AND semantics; "any" uses OR for broader recall.
-		var ftsQuery string
-		if opts.MatchMode == "any" {
-			ftsQuery = sanitizeFTSCandidates(query)
-		} else {
-			ftsQuery = sanitizeFTS(query)
-		}
-		sqlQ, args = buildSearchFTSQuery(ftsQuery, opts, limit)
+		sqlQ, args = buildSearchFTSQuery(ftsQuery, shortTerms, opts, limit)
 	}
 	rows, err := s.queryItContextHook(ctx, sqlQ, args...)
 	if err != nil {
@@ -6374,6 +6465,12 @@ func (s *Store) SearchPreviewsContext(ctx context.Context, query string, opts Se
 	if limit > s.cfg.MaxSearchResults {
 		limit = s.cfg.MaxSearchResults
 	}
+	if opts.MatchMode == "" {
+		return searchFullMatchesFirst(query, opts, limit, func(r SearchPreviewResult) int64 { return r.ID },
+			func(query string, opts SearchOptions) ([]SearchPreviewResult, error) {
+				return s.SearchPreviewsContext(ctx, query, opts)
+			})
+	}
 
 	var directResults []SearchPreviewResult
 	if strings.Contains(query, "/") {
@@ -6429,17 +6526,14 @@ func (s *Store) SearchPreviewsContext(ctx context.Context, query string, opts Se
 
 	var sqlQ string
 	var args []any
-	if hasShortFTSTerm(query) {
-		if err := validateShortTermFTSQuery(query); err != nil {
-			return nil, err
-		}
-		sqlQ, args = buildSearchPreviewLIKEQuery(query, opts, limit)
+	ftsQuery, shortTerms, onlyShort, err := planSearch(query, opts.MatchMode)
+	if err != nil {
+		return nil, err
+	}
+	if onlyShort {
+		sqlQ, args = buildSearchPreviewLIKEQuery(shortTerms, opts, limit)
 	} else {
-		ftsQuery := sanitizeFTS(query)
-		if opts.MatchMode == "any" {
-			ftsQuery = sanitizeFTSCandidates(query)
-		}
-		sqlQ, args = buildSearchPreviewFTSQuery(ftsQuery, opts, limit)
+		sqlQ, args = buildSearchPreviewFTSQuery(ftsQuery, shortTerms, opts, limit)
 	}
 	rows, err := s.queryItContextHook(ctx, sqlQ, args...)
 	if err != nil {
@@ -6503,18 +6597,18 @@ func buildSearchPromptsFTSQuery(ftsQuery, project string, limit int) (string, []
 	return sqlQ, append(args, limit)
 }
 
-func buildSearchFTSQuery(ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchFTSQuery(ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchFTSQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
-	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, ftsQuery, opts, limit)
+	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, ftsQuery, shortTerms, opts, limit)
 }
 
-func buildSearchPreviewFTSQuery(ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchPreviewFTSQuery(ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchFTSQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.type, o.title,
 	       substr(o.content, 1, 300) as preview, length(o.content) > 300 as truncated,
-	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, ftsQuery, opts, limit)
+	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, ftsQuery, shortTerms, opts, limit)
 }
 
-func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchFTSQueryWithColumns(columns, ftsQuery string, shortTerms []string, opts SearchOptions, limit int) (string, []any) {
 	rawRank := fmt.Sprintf(
 		"bm25(observations_fts, %.1f, %.1f, 0.0, 0.0, 0.0, %.1f)",
 		searchFTSTitleWeight,
@@ -6544,6 +6638,11 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions
 	`
 	args := []any{ftsQuery}
 
+	if len(shortTerms) > 0 {
+		groups, groupArgs := searchLIKETermGroups(shortTerms)
+		sqlQ += " AND (" + strings.Join(groups, " AND ") + ")"
+		args = append(args, groupArgs...)
+	}
 	if opts.Type != "" {
 		sqlQ += " AND o.type = ?"
 		args = append(args, opts.Type)
@@ -6565,16 +6664,137 @@ func buildSearchFTSQueryWithColumns(columns, ftsQuery string, opts SearchOptions
 	return sqlQ, append(args, limit)
 }
 
-// hasShortFTSTerm identifies the only queries trigram FTS5 cannot satisfy.
-// Those terms use a bounded, escaped base-table fallback instead of changing
-// normal FTS ranking or treating every search as a LIKE scan.
-func hasShortFTSTerm(query string) bool {
-	for _, term := range searchTerms(query) {
-		if utf8.RuneCountInString(term) < 3 {
-			return true
+// searchFullMatchesFirst is the default search: any term matches, but relevance
+// alone can rank partial matches above full ones, so the first half of the limit
+// (rounded up) is reserved for what "all" returns for the query as written. The
+// "any" ranking of its longest distinct terms fills the remaining places without
+// repeating a memory.
+func searchFullMatchesFirst[T any](query string, opts SearchOptions, limit int, id func(T) int64, search func(string, SearchOptions) ([]T, error)) ([]T, error) {
+	terms := distinctTerms(relevanceTerms(query))
+	if len(terms) == 0 {
+		return []T{}, nil
+	}
+	if len(terms) > maxDefaultRelevanceTerms {
+		slices.SortStableFunc(terms, func(a, b string) int {
+			return utf8.RuneCountInString(b) - utf8.RuneCountInString(a)
+		})
+		terms = terms[:maxDefaultRelevanceTerms]
+	}
+	opts.Limit, opts.MatchMode = (limit+1)/2, "all"
+	results, err := search(query, opts)
+	if err != nil {
+		return nil, err
+	}
+	opts.Limit, opts.MatchMode = limit, "any"
+	ranked, err := search(strings.Join(terms, " "), opts)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]bool, len(results))
+	for _, r := range results {
+		seen[id(r)] = true
+	}
+	for _, r := range ranked {
+		if len(results) >= limit {
+			break
+		}
+		if !seen[id(r)] {
+			results = append(results, r)
 		}
 	}
-	return false
+	return results, nil
+}
+
+// planSearch keeps ranked FTS for every query with a term trigram FTS5 can
+// match. "any" needs one term, so it drops the shorter ones; "all" returns them
+// in shortTerms as extra conditions. With onlyShort, FTS5 cannot serve the query
+// and the LIKE fallback takes shortTerms.
+func planSearch(query, matchMode string) (ftsQuery string, shortTerms []string, onlyShort bool, err error) {
+	terms := searchTerms(query)
+	if matchMode == "any" {
+		terms = relevanceTerms(query)
+	}
+	if slices.ContainsFunc(terms, isShortFTSTerm) {
+		if err := validateShortTermFTSQuery(query); err != nil {
+			return "", nil, false, err
+		}
+		var ftsTerms []string
+		for _, term := range terms {
+			if isShortFTSTerm(term) {
+				shortTerms = append(shortTerms, term)
+			} else {
+				ftsTerms = append(ftsTerms, term)
+			}
+		}
+		if len(ftsTerms) == 0 {
+			return "", shortTerms, true, nil
+		}
+		terms = ftsTerms
+		query = strings.Join(ftsTerms, " ")
+	}
+	if matchMode != "any" {
+		return sanitizeFTS(query), shortTerms, false, nil
+	}
+	if len(terms) == 0 && query != "" {
+		// Only quotes or spaces: an empty phrase matches nothing, while an
+		// empty FTS5 expression is a syntax error.
+		return `""`, nil, false, nil
+	}
+	return sanitizeFTSCandidates(strings.Join(terms, " ")), nil, false, nil
+}
+
+// relevanceTerms are the search terms without the sentence punctuation around them.
+func relevanceTerms(query string) []string {
+	terms := searchTerms(query)
+	for i, term := range terms {
+		terms[i] = trimSentencePunctuation(term)
+	}
+	return terms
+}
+
+// distinctTerms drops repeated terms and keeps the first position of each.
+func distinctTerms(terms []string) []string {
+	seen := make(map[string]bool, len(terms))
+	var distinct []string
+	for _, term := range terms {
+		if !seen[term] {
+			seen[term] = true
+			distinct = append(distinct, term)
+		}
+	}
+	return distinct
+}
+
+// trimSentencePunctuation removes the punctuation a sentence puts around a
+// word. A term that would become too short for FTS5 is returned unchanged, so
+// "Go:" keeps its ranked literal search.
+func trimSentencePunctuation(term string) string {
+	trimmed := strings.Trim(strings.TrimRight(strings.TrimLeft(term, "¿¡"), "?!.,;:"), `"`)
+	if isShortFTSTerm(trimmed) {
+		return term
+	}
+	return trimmed
+}
+
+// hasShortFTSTerm reports whether a query has a term trigram FTS5 cannot
+// match. Those terms use bounded, escaped LIKE conditions instead.
+func hasShortFTSTerm(query string) bool {
+	return slices.ContainsFunc(searchTerms(query), isShortFTSTerm)
+}
+
+// ftsDroppedMarks are the combining marks that FTS5 removes with
+// remove_diacritics 1. It keeps every other mark, such as Thai vowels.
+const ftsDroppedMarks = "\u0300\u0301\u0302\u0303\u0304\u0306\u0307\u0308\u0309\u030a\u030b\u030c\u030f\u0311\u031b\u0323\u0324\u0325\u0326\u0327\u0328\u032d\u032e\u0330\u0331"
+
+// isShortFTSTerm counts the characters the tokenizer indexes.
+func isShortFTSTerm(term string) bool {
+	runes := 0
+	for _, r := range term {
+		if !strings.ContainsRune(ftsDroppedMarks, r) {
+			runes++
+		}
+	}
+	return runes < 3
 }
 
 func searchTerms(query string) []string {
@@ -6594,33 +6814,38 @@ func escapeLIKE(term string) string {
 	return strings.ReplaceAll(term, `_`, `\_`)
 }
 
-func buildSearchLIKEQuery(query string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchLIKEQuery(terms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchLIKEQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
-	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, query, opts, limit)
+	       o.scope, o.org, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.review_after, o.pinned, o.created_at, o.updated_at, o.deleted_at, o.superseded_by_sync_id`, terms, opts, limit)
 }
 
-func buildSearchPreviewLIKEQuery(query string, opts SearchOptions, limit int) (string, []any) {
+func buildSearchPreviewLIKEQuery(terms []string, opts SearchOptions, limit int) (string, []any) {
 	return buildSearchLIKEQueryWithColumns(`o.id, ifnull(o.sync_id, '') as sync_id, o.type, o.title,
 	       substr(o.content, 1, 300) as preview, length(o.content) > 300 as truncated,
-	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, query, opts, limit)
+	       o.project, o.topic_key, o.scope, o.org, o.review_after, o.pinned, o.created_at`, terms, opts, limit)
 }
 
-func buildSearchLIKEQueryWithColumns(columns, query string, opts SearchOptions, limit int) (string, []any) {
+// searchLIKETermGroups builds one escaped condition per term over the columns
+// observations_fts indexes.
+func searchLIKETermGroups(terms []string) (groups []string, args []any) {
+	for _, term := range terms {
+		groups = append(groups, `(o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tool_name LIKE ? ESCAPE '\' OR o.type LIKE ? ESCAPE '\' OR o.project LIKE ? ESCAPE '\' OR o.topic_key LIKE ? ESCAPE '\')`)
+		pattern := "%" + escapeLIKE(term) + "%"
+		for range 6 {
+			args = append(args, pattern)
+		}
+	}
+	return groups, args
+}
+
+func buildSearchLIKEQueryWithColumns(columns string, terms []string, opts SearchOptions, limit int) (string, []any) {
 	sqlQ := `
 		SELECT ` + columns + `,
 		       0.0 AS rank
 		FROM observations o
 		WHERE o.deleted_at IS NULL
 	`
-	args := []any{}
-	termGroups := make([]string, 0)
-	for _, term := range searchTerms(query) {
-		termGroups = append(termGroups, `(o.title LIKE ? ESCAPE '\' OR o.content LIKE ? ESCAPE '\' OR o.tool_name LIKE ? ESCAPE '\' OR o.type LIKE ? ESCAPE '\' OR o.project LIKE ? ESCAPE '\' OR o.topic_key LIKE ? ESCAPE '\')`)
-		pattern := "%" + escapeLIKE(term) + "%"
-		for range 6 {
-			args = append(args, pattern)
-		}
-	}
+	termGroups, args := searchLIKETermGroups(terms)
 	joiner := " AND "
 	if opts.MatchMode == "any" {
 		joiner = " OR "
@@ -8343,12 +8568,22 @@ func (s *Store) localMutationHasDeleteEvidenceTx(tx *sql.Tx, mutation SyncMutati
 // evidence: a project recreated under the same name journals fresh upserts
 // that must still reach the cloud.
 func (s *Store) projectTombstoneSupersedesMutationTx(tx *sql.Tx, mutation SyncMutation) (bool, error) {
-	// Hard project deletion intentionally retains sessions referenced by another
-	// project. Project-wide evidence cannot declare that live identity deleted.
-	if mutation.Entity == SyncEntitySession {
+	// Project-wide evidence cannot declare a live identity deleted. Hard project
+	// deletion retains sessions referenced by another project, and legacy case
+	// variants fold to one tombstone key while staying distinct projects, so
+	// only a mutation whose entity row is gone carries delete evidence.
+	var liveQuery string
+	switch mutation.Entity {
+	case SyncEntitySession:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`
+	case SyncEntityObservation:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM observations WHERE sync_id = ?)`
+	case SyncEntityPrompt:
+		liveQuery = `SELECT EXISTS(SELECT 1 FROM user_prompts WHERE sync_id = ?)`
+	}
+	if liveQuery != "" {
 		var live bool
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`, mutation.EntityKey).Scan(&live)
-		if err != nil || live {
+		if err := tx.QueryRow(liveQuery, mutation.EntityKey).Scan(&live); err != nil || live {
 			return false, err
 		}
 	}
@@ -14469,18 +14704,50 @@ func normalizeExistingSyncID(existing, prefix string) string {
 	return newSyncID(prefix)
 }
 
-// privateTagRegex matches <private>...</private> tags and their contents.
-// Supports multiline and nested content. Case-insensitive.
-var privateTagRegex = regexp.MustCompile(`(?is)<private>.*?</private>`)
+// privateTagRegex matches one opening or closing private tag. Case-insensitive.
+var privateTagRegex = regexp.MustCompile(`(?i)</?private>`)
 
 // stripPrivateTags removes all <private>...</private> content from a string.
 // This ensures sensitive information (API keys, passwords, personal data)
-// is never persisted to the memory database.
+// is never persisted to the memory database. Nested blocks end at their outer
+// closing tag. A loose opening tag redacts through the next closing tag only, so
+// later public text is kept.
 func stripPrivateTags(s string) string {
-	result := privateTagRegex.ReplaceAllString(s, "[REDACTED]")
-	// Clean up multiple consecutive [REDACTED] and excessive whitespace
-	result = strings.TrimSpace(result)
-	return result
+	var open []int
+	var blocks [][2]int
+	first := -1
+	for _, tag := range privateTagRegex.FindAllStringIndex(s, -1) {
+		if s[tag[0]+1] != '/' {
+			open = append(open, tag[0])
+			if first < 0 {
+				first = tag[0]
+			}
+			continue
+		}
+		if len(open) == 0 {
+			continue
+		}
+		start := open[len(open)-1]
+		open = open[:len(open)-1]
+		if first >= 0 {
+			start = first
+		}
+		first = -1
+		for len(blocks) > 0 && blocks[len(blocks)-1][1] > start {
+			start = min(start, blocks[len(blocks)-1][0])
+			blocks = blocks[:len(blocks)-1]
+		}
+		blocks = append(blocks, [2]int{start, tag[1]})
+	}
+	var b strings.Builder
+	copied := 0
+	for _, block := range blocks {
+		b.WriteString(s[copied:block[0]])
+		b.WriteString("[REDACTED]")
+		copied = block[1]
+	}
+	b.WriteString(s[copied:])
+	return strings.TrimSpace(b.String())
 }
 
 func validateFTSQueryLength(query string) error {
@@ -14603,6 +14870,20 @@ func cleanMarkdown(text string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(text), " "))
 }
 
+// passiveCaptureOrg returns the org label the captured project carries in
+// .engram/config.json. Passive capture has no explicit org argument, so it
+// resolves the label through the session's registered directory, the same
+// source a normal save inherits from its working directory (#2511). An
+// unresolvable session or directory leaves the org unset, keeping the previous
+// no-org behavior for projects without a label.
+func (s *Store) passiveCaptureOrg(sessionID string) string {
+	session, err := s.GetSession(sessionID)
+	if err != nil || session == nil || strings.TrimSpace(session.Directory) == "" {
+		return ""
+	}
+	return strings.TrimSpace(s.InspectProject(session.Directory).Org)
+}
+
 // PassiveCapture extracts learnings from text and saves them as observations.
 // It deduplicates against existing observations using content hash matching.
 func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, error) {
@@ -14620,6 +14901,8 @@ func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, e
 	if len(learnings) == 0 {
 		return result, nil
 	}
+
+	org := s.passiveCaptureOrg(p.SessionID)
 
 	for _, learning := range learnings {
 		// Check if this learning already exists (by content hash) within this project
@@ -14654,6 +14937,7 @@ func (s *Store) PassiveCapture(p PassiveCaptureParams) (*PassiveCaptureResult, e
 			Content:           learning,
 			Project:           p.Project,
 			Scope:             "project",
+			Org:               org,
 			ToolName:          p.Source,
 			Timings:           p.Timings,
 		})

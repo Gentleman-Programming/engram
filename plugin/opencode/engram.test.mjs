@@ -1512,15 +1512,25 @@ test("write tool hook revalidates leaf and ancestor ownership after registration
   }
 })
 
-test("chat.message redacts a private block that straddles the truncation limit", async (t) => {
+test("chat.message sends a long prompt whole with its private block redacted", async (t) => {
   const runtime = await createRuntime(t)
-  const text = `${"a".repeat(1980)}<private>PIN=42</private> trailing`
+  const text = `${"a".repeat(1980)}<private>PIN=42</private> ${"b".repeat(3000)} final decision`
   await runtime.chat({ sessionID: "runtime" }, { message: {}, parts: [{ type: "text", text }] })
 
   const prompts = runtime.requests.filter(({ path }) => path === "/prompts")
   assert.equal(prompts.length, 1)
   assert.equal(JSON.stringify(prompts[0].body).includes("PIN=42"), false)
-  assert.equal(prompts[0].body.content.includes("[REDACTED]"), true)
+  assert.equal(prompts[0].body.content, `${"a".repeat(1980)}[REDACTED] ${"b".repeat(3000)} final decision`)
+})
+
+test("chat.message redacts nested private blocks through the outer closing tag", async (t) => {
+  const runtime = await createRuntime(t)
+  const text = `a <private>x <private>y</private>${"b".repeat(2100)} PIN=42</private> z <private> tag <private>w</private> keep <private>v</private> end`
+  await runtime.chat({ sessionID: "runtime" }, { message: {}, parts: [{ type: "text", text }] })
+
+  const prompts = runtime.requests.filter(({ path }) => path === "/prompts")
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].body.content, "a [REDACTED] z [REDACTED] keep [REDACTED] end")
 })
 
 test("chat.message resolves an unobserved child and skips its prompt", async (t) => {
@@ -2042,3 +2052,28 @@ for (const projectID of [PROJECT_ID, 'global', 'foreign']) {
     }
   })
 }
+
+test("core uses only advertised memory tools for recall and compaction", async t => {
+  const previous = process.env.ENGRAM_PROFILE
+  process.env.ENGRAM_PROFILE = "core"
+  t.after(() => {
+    if (previous === undefined) delete process.env.ENGRAM_PROFILE
+    else process.env.ENGRAM_PROFILE = previous
+  })
+  let confirmed = true
+  const runtime = await createRuntime(t, { registrationResponse: () => confirmed
+    ? httpResponse({id:"runtime",status:"created"}) : httpResponse({}, false) })
+  const prompt = { system: [] }
+  await runtime.transform({ sessionID: "runtime" }, prompt)
+  assert.match(prompt.system[0], /Engram core/)
+  const output = { context: [] }
+  await runtime.compact({ sessionID: "runtime" }, output)
+  assert.match(output.context.at(-1), /engram_mem_save with type session_summary/)
+  assert.match(output.context.at(-1), /engram_mem_search using match_mode: "all" and distinctive words from the title/)
+  assert.doesNotMatch([...prompt.system, ...output.context].join(" "), /mem_session_|mem_judge|mem_doctor|mem_save_prompt/)
+  confirmed = false
+  const unavailable = {context: []}
+  await runtime.compact({ sessionID: "runtime" }, unavailable)
+  assert.match(unavailable.context.at(-1), /Wait for the host/)
+  assert.doesNotMatch(unavailable.context.join(" "), /mem_save/)
+})

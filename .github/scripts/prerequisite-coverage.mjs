@@ -2,6 +2,31 @@ import fs from 'node:fs';
 
 const prefix = 'github.com/Gentleman-Programming/engram/v3/';
 const profiles = {
+  'server-e2e': [
+    'TestCallerBindingPublicReadOnly',
+    'TestContextHistoryE2E',
+    'TestObservationExpectedProjectRouteE2E',
+    'TestObservationsTopicUpsertAndDeleteE2E',
+    'TestObservationPinContextLifecycleE2E',
+    'TestPassiveCaptureEndpointE2E',
+    'TestPassiveCaptureEndpointEmptyContentE2E',
+    'TestSearchNoHitsReturnsEmptyArrayE2E',
+    'TestPassiveCaptureEndpointRequiresSessionID',
+    'TestPassiveCaptureEndpointInvalidJSON',
+    'TestPassiveCaptureEndpointReturnsNotFoundWhenSessionMissing',
+    'TestDeleteSessionPropagatesForCloudEnrolledProjectE2E',
+    'TestCoreReadHandlersAndHelpersE2E',
+    'TestContextQueryParamsE2E',
+    'TestValidationAndImportExportErrorsE2E',
+    'TestCompactionContextE2EIsSessionScoped',
+    'TestPromptAndObservationMutationHandlersE2E',
+    'TestServerHandlersReturn500WhenStoreClosed',
+    'TestObservationAndSessionErrorBranchesE2E',
+    'TestStoreClosedExtraServerBranchesE2E',
+    'TestPiPromptPersistenceE2E',
+    ...['ended_root', 'safe_resume', 'mapped_live', 'missing_effective', 'unregistered_noncanonical_mapping', 'unknown_host']
+      .map(name => 'TestCallerBindingPublicReadOnly/' + name),
+  ].map(name => ['internal/server', name]),
   'postgres-measurements': [
     ...['chunks', 'mutations'].flatMap(axis => [10, 100, 1000].map(n =>
       ['internal/cloud/cloudstore', `TestDashboardReadModelPostgresCounts/${axis}/H${n}`])),

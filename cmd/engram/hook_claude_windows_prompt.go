@@ -90,6 +90,9 @@ func claudeWindowsPromptMarkerExists(path string) bool {
 }
 
 func claudeWindowsPromptBootstrap() string {
+	if os.Getenv("ENGRAM_PROFILE") == "core" {
+		return corePromptBootstrap
+	}
 	tools := []string{
 		"mem_save", "mem_search", "mem_context", "mem_session_summary", "mem_session_start", "mem_session_end",
 		"mem_get_observation", "mem_suggest_topic_key", "mem_capture_passive", "mem_save_prompt", "mem_update",

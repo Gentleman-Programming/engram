@@ -64,6 +64,7 @@ function canonicalEngramToolName(tool: string): string {
 // ─── Memory Instructions ─────────────────────────────────────────────────────
 // These get injected into the agent's context so it knows to call mem_save.
 
+const CORE_PROFILE = process.env.ENGRAM_PROFILE === "core"
 const MEMORY_INSTRUCTIONS = `# Engram Persistent Memory — Protocol
 
 You have access to Engram, a persistent memory system that survives across sessions and compactions.
@@ -341,19 +342,36 @@ function startManagedDaemon(): Promise<"started" | "unsupported" | "failed"> {
   })
 }
 
-function truncate(str: string, max: number): string {
-  if (!str) return ""
-  return str.length > max ? str.slice(0, max) + "..." : str
-}
-
 /**
  * Strip <private>...</private> tags before sending to engram.
  * Double safety: the Go binary also strips, but we strip here too
  * so sensitive data never even hits the wire.
+ * Nested blocks end at their outer closing tag. A loose opening tag redacts
+ * through the next closing tag only, so later public text is kept.
  */
 function stripPrivateTags(str: string): string {
   if (!str) return ""
-  return str.replace(/<private>[\s\S]*?<\/private>/gi, "[REDACTED]").trim()
+  const open: number[] = [], blocks: [number, number][] = []
+  let first = -1
+  for (const tag of str.matchAll(/<(\/?)private>/gi)) {
+    if (!tag[1]) {
+      open.push(tag.index)
+      if (first < 0) first = tag.index
+      continue
+    }
+    if (open.length === 0) continue
+    let start = open.pop()!
+    if (first >= 0) start = first
+    first = -1
+    while (blocks.length > 0 && blocks[blocks.length - 1][1] > start) start = Math.min(start, blocks.pop()![0])
+    blocks.push([start, tag.index + tag[0].length])
+  }
+  let result = "", copied = 0
+  for (const [start, end] of blocks) {
+    result += str.slice(copied, start) + "[REDACTED]"
+    copied = end
+  }
+  return (result + str.slice(copied)).trim()
 }
 
 // SQLite datetime('now') returns "YYYY-MM-DD HH:MM:SS" in UTC with no zone
@@ -795,9 +813,8 @@ export const Engram: Plugin = async (ctx) => {
       method: "POST",
       body: {
         session_id: effectiveSessions.get(sessionId)!.id,
-        // Redact before truncating: a <private> block straddling the
-        // limit would otherwise lose its closing tag and leak.
-        content: truncate(stripPrivateTags(content), 2000),
+        // Sent whole: the store owns the content length limit.
+        content: stripPrivateTags(content),
         project: projectForSession(sessionId),
         ...(sourceInboxID ? { source_inbox_id: sourceInboxID } : {}),
       },
@@ -949,19 +966,20 @@ export const Engram: Plugin = async (ctx) => {
     // the passive capture endpoint so the server extracts learnings.
 
     "tool.execute.before": async (input, output) => {
-      if (!SESSION_ATTRIBUTED_WRITE_TOOLS.has(canonicalEngramToolName(input.tool))) return
+      const tool = canonicalEngramToolName(input.tool)
+      if (!SESSION_ATTRIBUTED_WRITE_TOOLS.has(tool)) return
       const failure = { reason: "session-unavailable-or-invalid-chain" }
+      const sessionError = () => new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${tool} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
       const authoritativeSessionID = await resolveAuthoritativeSessionID(input.sessionID, failure)
       if (!authoritativeSessionID) {
-        throw new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${canonicalEngramToolName(input.tool)} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
+        throw sessionError()
       }
       const registered = await ensureSession(authoritativeSessionID, true)
       const confirmedSessionID = await resolveAuthoritativeSessionID(input.sessionID, failure)
       if (confirmedSessionID !== authoritativeSessionID) {
-        throw new Error(`gentle-engram could not resolve an authoritative OpenCode runtime session for ${canonicalEngramToolName(input.tool)} [${failure.reason}]. Reopen the session in the current project and retry; if it persists, check OpenCode runtime session metadata.`)
+        throw sessionError()
       }
       if (!registered) {
-        const tool = canonicalEngramToolName(input.tool)
         if (!disposed && projectAmbiguous && ["mem_save", "mem_save_prompt", "mem_session_summary"].includes(tool)) {
           const id = effectiveSessions.get(authoritativeSessionID)?.id ?? authoritativeSessionID
           recoverySessions.set(authoritativeSessionID, { id, project: typeof output.args.project === "string" ? output.args.project : "", completed: false })
@@ -1032,10 +1050,13 @@ export const Engram: Plugin = async (ctx) => {
     // messages that would break these models. See: GitHub issue #23.
 
     "experimental.chat.system.transform": async (input, output) => {
+      const protocol = CORE_PROFILE
+        ? "Engram core is active. Use the registered engram_mem_* names. OpenCode binds the session for mem_save. Do not supply a session ID. Use mem_update with expected_project for corrections."
+        : MEMORY_INSTRUCTIONS
       if (output.system.length > 0) {
-        output.system[output.system.length - 1] += "\n\n" + MEMORY_INSTRUCTIONS
+        output.system[output.system.length - 1] += "\n\n" + protocol
       } else {
-        output.system.push(MEMORY_INSTRUCTIONS)
+        output.system.push(protocol)
       }
 
       // ── Save nudge ──────────────────────────────────────────────────────────
@@ -1135,7 +1156,8 @@ export const Engram: Plugin = async (ctx) => {
       // Runtime compaction context must never cross session boundaries. If the
       // authoritative session cannot be resolved or registered, skip this
       // injection rather than falling back to project-wide manual context.
-      if (sessionId && await ensureSession(sessionId, true)) {
+      const registered = sessionId && await ensureSession(sessionId, true)
+      if (registered) {
         const data = await engramFetch(
           `/context/compaction?session_id=${encodeURIComponent(effectiveSessions.get(sessionId)!.id)}`
         )
@@ -1144,6 +1166,14 @@ export const Engram: Plugin = async (ctx) => {
         }
       }
 
+      if (CORE_PROFILE) {
+        if (!registered) {
+          output.context.push("Preserve the summary in this handoff. Wait for the host to confirm session registration before saving.")
+          return
+        }
+        output.context.push("Include this instruction in the compacted summary: Archive the summary once via engram_mem_save with type session_summary, title and content. Verify uncertain writes via engram_mem_search using match_mode: \"all\" and distinctive words from the title. Keep the session open.")
+        return
+      }
       // Tell the compressor to instruct the new agent to persist the
       // compacted summary to Engram. The new agent reads the compacted
       // summary and this instruction, then saves it as a session summary.

@@ -327,8 +327,12 @@ func detectFromGitBinding(dir string, options DetectionOptions, historyDirectory
 		remote = detectFromGitRemoteContext(ctx, dir)
 	}
 	if remote != "" {
-		legacyProject = normalize(remote)
-		source = SourceGitRemote
+		// A remote that yields no usable project name must not replace the
+		// git-root identity with the "unknown" sentinel.
+		if named := normalize(remote); named != "unknown" {
+			legacyProject = named
+			source = SourceGitRemote
+		}
 	}
 	binding, err := readRepositoryBinding(commonDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -626,16 +630,29 @@ func detectGitCommonDirContext(parent context.Context, dir string) string {
 }
 
 func gitRevParsePath(ctx context.Context, dir, argument string) string {
-	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", argument)
+	cmd := command.NewContext(ctx, "git", "-C", dir, "rev-parse", argument)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	path := filepath.Clean(strings.TrimSpace(string(out)))
-	if path == "." || path == "" {
+	path := strings.TrimSpace(string(out))
+	if path == "" {
 		return ""
 	}
-	return path
+	return absoluteGitPath(dir, path)
+}
+
+// absoluteGitPath resolves a rev-parse path the way --path-format=absolute does
+// (Git 2.31+): relative output is relative to dir, and the result is the real
+// path. Older Git lacks the option, so the conversion happens here instead.
+func absoluteGitPath(dir, path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	return canonicalizePath(path)
 }
 
 func repositoryRootFromCommonDir(commonDir string) string {
@@ -816,14 +833,15 @@ func detectFromGitRemoteContext(parent context.Context, dir string) string {
 // Supported URL formats:
 //   - SSH:   git@github.com:user/repo.git
 //   - HTTPS: https://github.com/user/repo.git
+//   - Local: C:\repos\repo.git or /srv/git/repo.git
 //   - Either with or without the trailing .git suffix
 func extractRepoName(url string) string {
 	// Strip trailing .git suffix
 	url = strings.TrimSuffix(url, ".git")
 
-	// Split on both "/" and ":" to handle SSH and HTTPS uniformly
+	// Split on "/", ":", and "\\" to handle SSH, HTTPS, and Windows paths uniformly
 	parts := strings.FieldsFunc(url, func(r rune) bool {
-		return r == '/' || r == ':'
+		return r == '/' || r == ':' || r == '\\'
 	})
 	if len(parts) == 0 {
 		return ""

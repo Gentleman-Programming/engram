@@ -74,7 +74,7 @@ func TestMemSave_RecoveryRejectsCollisionWithUnlistedSibling(t *testing.T) {
 		if got, err := s.GetSession(session); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("colliding write changed session: %+v, %v", got, err)
 		}
-		obs, err := s.Search(title, store.SearchOptions{Project: stored, Limit: 10})
+		obs, err := s.Search(title, store.SearchOptions{Project: stored, Limit: 10, MatchMode: "all"})
 		if err != nil || len(obs) != 0 {
 			t.Errorf("colliding write persisted %d observations, err=%v", len(obs), err)
 		}

@@ -4,6 +4,112 @@
 
 Engram works with **any MCP-compatible agent**. Pick your agent below.
 
+## Local MCP without plugins
+
+Use an installed Engram executable at a stable path. Run the command for your
+host, then restart or reload it.
+
+```sh
+engram setup codex --mcp-only
+engram setup claude-code --mcp-only
+engram setup opencode --mcp-only
+```
+
+The host starts `engram mcp --tools=core` over stdio. Engram uses local SQLite
+without a separate daemon, HTTP listener, cloud account, or lifecycle hooks.
+Automatic capture, startup injection, compaction and shutdown callbacks remain
+features of the plugin integrations.
+
+Fresh registrations expose `mem_save`, `mem_search`, `mem_get_observation`,
+`mem_timeline`, `mem_context` and `mem_update`. Save without inventing a
+session ID and update with the observation's `expected_project`. Setup reports
+and preserves valid existing local registrations, including the `agent`
+profile and custom lists. Disabled, remote, conflicting and malformed entries
+require manual resolution. Normal plugin setup and standalone MCP defaults
+retain their existing behavior.
+
+| Host | Connection | Manual registration and removal |
+| --- | --- | --- |
+| Codex | Direct local stdio | Add `[mcp_servers.engram]` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with an absolute `command` and `args = ["mcp", "--tools=core"]`. To undo setup, run `codex mcp remove engram`. |
+| Claude Code | Direct local stdio. Setup requires the Claude CLI. | Register with `claude mcp add --transport stdio --scope user engram -- /absolute/path/to/engram mcp --tools=core`. To undo setup, run `claude mcp remove engram --scope user`. |
+| OpenCode | Direct local stdio via the user's JSON or JSONC config | In the `mcp` object (or its existing `servers` object), add `"engram": {"type":"local","enabled":true,"command":["/absolute/path/to/engram","mcp","--tools=core"]}`. To undo setup, remove that entry. |
+| Pi | Pi 1.5.0 supports direct stdio. The native Engram extension is available independently. Older Pi builds may require a third-party bridge for MCP. | With Pi 1.5.0, run `pi mcp add engram --exposure direct -- /absolute/path/to/engram mcp --tools=core`. Check with `pi mcp list --json`, and remove with `pi mcp remove engram`. Choose one Engram integration per session to avoid duplicate tools. [Pi MCP documentation](https://upd.dev/badlogic/pi-mono/src/commit/d850edee9ccc5d3b6cec79553d4839a1cbab47ed/packages/coding-agent/docs/mcp.md) |
+
+Use your platform's executable path and quote it in shell commands when
+needed. Restart the host after removal.
+
+### Reproduce the stdio proof
+
+```sh
+go test ./cmd/engram -run '^TestCoreMCPStdioRestart$' -count=3 -v
+go test ./cmd/engram ./internal/setup ./internal/mcp
+go run ./tools/agent-contract -check
+```
+
+The first command uses an isolated home and SQLite database and starts successive
+Engram processes over stdio. It verifies six tools, empty context,
+save without a session ID, search and full read after restart, timeline,
+context, updates with both the wrong and correct project, ambiguous sessions
+and a stale verified host binding. It reports
+startup and first full read times. Set `ENGRAM_TEST_STDIO_BINARY` to an
+absolute path to a built baseline to run the same fixture against it.
+
+### Verification snapshot for issue #2588
+
+Windows x64, disposable host homes and local SQLite. A dash means the host
+command did not expose that evidence or the workflow was not exercised through
+that host. Startup and first full read are sample medians, rounded to milliseconds.
+
+| Client | Direct stdio configuration | Tools observed | Restart and readback | Startup / first full read | Dependencies for the check |
+| --- | --- | --- | --- | --- | --- |
+| Codex CLI 0.177.3 | Setup and repeat run succeeded | 6 via app server | Passed through two app server processes | 477 ms / 741 ms (3 samples) | Codex CLI and Engram |
+| Claude Code 2.1.289 | User registration and repeat run succeeded. `claude mcp get engram` reported connected. | — | — | — | Claude CLI and Engram |
+| OpenCode 1.19.6 | Fresh and nested layouts connected. Repeat runs left the file unchanged. | — | — | — | OpenCode CLI and Engram |
+| Pi 1.5.0 | Manual `pi mcp add` with direct exposure connected | 6 via `pi mcp list --json` | — | — | Pi CLI and Engram. No bridge or extension. |
+| Go MCP client v0.44.0 | Isolated subprocess fixture, baseline `3599fe6` | 6 | Passed | 119 ms / 163 ms (3 samples) | Go and a built Engram binary |
+| Go MCP client v0.44.0 | Same subprocess fixture, candidate | 6 | Passed | 113 ms / 155 ms (3 samples) | Go and a built Engram binary |
+
+The subprocess test starts one Engram stdio child at a time. A separate Windows
+process and TCP inspection confirmed one live Engram subprocess during the
+connection, no Engram TCP listener and zero Engram subprocesses after shutdown.
+The host connection checks used no Engram plugin or cloud credentials.
+
+## Six-tool core profile
+
+Launch Codex, Claude Code, OpenCode or Pi with `ENGRAM_PROFILE=core` in the
+host environment. Use the matching Engram binary and updated integration.
+Restart the host so its plugin, hooks and Engram subprocess inherit the same
+setting. For example, in PowerShell:
+
+```powershell
+$env:ENGRAM_PROFILE = 'core'
+codex
+```
+
+To restore the previous profile, run `Remove-Item Env:ENGRAM_PROFILE` in that
+shell and restart the host. No database migration or setup rewrite is needed.
+Use a process-local setting so unrelated clients keep their existing protocols.
+
+Core exposes `mem_context`, `mem_search`, `mem_get_observation`, `mem_timeline`,
+`mem_save` and `mem_update`. The host retains session registration, closure,
+prompt capture and compaction hooks. Save a requested handoff once with
+`mem_save`, type `session_summary`, a title and the summary content. Follow
+the host's recovery notice if it already saved the summary or the outcome is
+uncertain. MCP conflict candidates remain pending until explicit review through
+the extended agent profile. Pi keeps its native HTTP save behavior.
+
+For a standalone MCP client, select `engram mcp --tools=core`. That flag alone
+does not change a separate plugin process. The host setting selects core when
+the MCP command omits a filter or uses the standard `--tools=agent` installed
+by setup. Other explicit filters, including `all`, `admin` and individual
+tool lists, keep their original selection. Profiles control tool discovery.
+They do not grant access to projects or change write authorization.
+
+Pi verifies the [core HTTP contract](RUNTIME-CONTRACT.md) before dispatch.
+An older server returning the Pi default contract blocks core operations until
+the matching server is running. The default Pi profile continues to use its
+existing contract.
+
 > Cloud bootstrap automation in agent scripts/plugins is intentionally deferred in this rollout. Use `engram cloud ...` manually for now.
 >
 > Deferred validation scope for this rollout:
@@ -62,7 +168,7 @@ Install Engram's Pi-native package:
 engram setup pi
 ```
 
-This version of `engram setup pi` installs `npm:gentle-engram@0.8.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
+This version of `engram setup pi` installs `npm:gentle-engram@0.10.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
 
 Pi agent writes use native `mem_*` tools. If Pi already has an Engram MCP entry, setup reports the file and key. For native-only writes, remove the `mcpServers.engram` key from that file and restart Pi. Keep the entries for your other MCP servers.
 
@@ -72,13 +178,13 @@ For versioned mise installations, setup selects the shim directory from an absol
 
 When [mise](https://mise.jdx.dev/) is detected in `PATH`, `engram setup pi` also auto-pins `npmCommand` in Pi's `settings.json` to `["mise", "exec", "node@<version>", "--", "npm"]`, preventing Node version drift from silently changing which npm root Pi uses. If `npmCommand` already exists in `settings.json`, the existing value is preserved. This step is a no-op when mise is not installed.
 
-For a manual upgrade of the personal Pi package on Engram 3.7.2, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
+For a manual upgrade of the personal Pi package on Engram 3.9.0, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
 
 ```bash
-pi install npm:gentle-engram@0.8.0
+pi install npm:gentle-engram@0.10.0
 ```
 
-An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.8.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
+An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.10.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
 
 Restart Pi and check that the native `mem_update` tool exposes `expected_project`. Set it to the observation's existing project when updating.
 

@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Gentleman-Programming/engram/v3/internal/agentops"
 	"github.com/Gentleman-Programming/engram/v3/internal/diagnostic"
 	projectpkg "github.com/Gentleman-Programming/engram/v3/internal/project"
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
@@ -784,12 +784,14 @@ func (s *Server) handleGetObservationSaveResult(w http.ResponseWriter, r *http.R
 
 var capturePromptForSave = (*store.Store).CapturePromptForSave
 
+type addObservationRequest struct {
+	store.AddObservationParams
+	CapturePrompt *bool  `json:"capture_prompt,omitempty"`
+	CurrentPrompt string `json:"current_prompt,omitempty"`
+}
+
 func (s *Server) handleAddObservation(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		store.AddObservationParams
-		CapturePrompt *bool  `json:"capture_prompt,omitempty"`
-		CurrentPrompt string `json:"current_prompt,omitempty"`
-	}
+	var body addObservationRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
@@ -827,7 +829,9 @@ func (s *Server) handleAddObservation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body.Timings = requestWriteTimings(r)
-	result, err := s.store.AddObservationWithResult(body.AddObservationParams)
+	result, err := agentops.SaveObservation(s.store, body.AddObservationParams, agentops.SaveOptions{
+		CapturePrompt: body.CapturePrompt, CurrentPrompt: body.CurrentPrompt, Capture: capturePromptForSave,
+	})
 	if err != nil {
 		// A titleless or contentless observation is a client mistake, not a
 		// server failure.
@@ -847,13 +851,8 @@ func (s *Server) handleAddObservation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !result.Replayed {
-		if err := capturePromptForSave(s.store, body.CapturePrompt, store.AddPromptParams{
-			SessionID:         body.SessionID,
-			Project:           body.Project,
-			Content:           body.CurrentPrompt,
-			ProjectProvenance: body.ProjectProvenance,
-		}); err != nil {
-			log.Printf("engram: auto prompt capture error (non-fatal): %v", err)
+		if result.PromptError != nil {
+			log.Printf("engram: auto prompt capture error (non-fatal): %v", result.PromptError)
 		}
 		s.notifyWrite()
 	}
@@ -953,7 +952,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		MatchMode: matchMode,
 	}
 	if responseFormat == "compact" {
-		previews, searchErr := s.store.SearchPreviewsContext(r.Context(), query, opts)
+		previews, relations, searchErr := agentops.SearchPreviews(r.Context(), s.store, query, opts)
 		if searchErr != nil {
 			if errors.Is(searchErr, store.ErrFTSQueryTooLarge) {
 				jsonError(w, http.StatusBadRequest, searchErr.Error())
@@ -962,12 +961,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusInternalServerError, searchErr.Error())
 			return
 		}
-		relations, relationErr := s.store.SearchPreviewRelationsContext(r.Context(), previews)
-		if relationErr != nil {
-			jsonError(w, http.StatusInternalServerError, relationErr.Error())
-			return
-		}
-		summary := fmt.Sprintf("Found %d memories.", len(previews))
+		summary := agentops.SearchSummary(len(previews), matchMode) + "."
 		if len(previews) == 0 {
 			summary = fmt.Sprintf("No memories found for: %q", query)
 		}
@@ -1011,40 +1005,27 @@ func (s *Server) handleGetObservation(w http.ResponseWriter, r *http.Request) {
 
 	var cursor int64
 	if values, present := r.URL.Query()["history_cursor"]; present {
-		var numeric float64
-		// Decode a JSON number just as MCP does, including integral scientific
-		// notation and its float64 boundary strictly below 2^63.
-		if len(values) == 0 || json.Unmarshal([]byte(values[0]), &numeric) != nil || strings.TrimSpace(values[0]) == "null" || numeric < 0 || math.Trunc(numeric) != numeric || numeric >= 0x1p63 {
-			jsonError(w, http.StatusBadRequest, "history_cursor must be a non-negative integer")
+		var raw any
+		if len(values) > 0 {
+			if err := json.Unmarshal([]byte(values[0]), &raw); err != nil {
+				raw = nil
+			}
+		}
+		cursor, err = agentops.HistoryCursor(raw)
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		cursor = int64(numeric)
 	}
-	page, err := s.store.GetObservationVersionPage(id, store.DefaultObservationVersionPageSize, cursor)
+	page, err := agentops.ReadHistory(s.store, id, cursor)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to read observation history: %v", err))
 		return
 	}
-	history := make([]map[string]any, 0, len(page.Versions))
-	for _, version := range page.Versions {
-		history = append(history, map[string]any{
-			"version": version.Version, "title": version.Title,
-			"content": version.Content, "created_at": version.CreatedAt,
-		})
-	}
 	response := struct {
 		*store.Observation
-		History            []map[string]any `json:"history"`
-		VersionCount       int              `json:"version_count"`
-		HistoryTruncated   bool             `json:"history_truncated,omitempty"`
-		HistoryFromVersion int              `json:"history_from_version,omitempty"`
-		HistoryCursor      int64            `json:"history_cursor,omitempty"`
-	}{Observation: obs, History: history, VersionCount: page.Total}
-	if page.HasMore {
-		response.HistoryTruncated = true
-		response.HistoryFromVersion = page.Versions[0].Version
-		response.HistoryCursor = page.NextCursor
-	}
+		agentops.ObservationHistory
+	}{Observation: obs, ObservationHistory: page}
 	jsonResponse(w, http.StatusOK, response)
 }
 
@@ -1062,15 +1043,10 @@ func (s *Server) handleUpdateObservation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if body.Type == nil && body.Title == nil && body.Content == nil && body.Find == nil && body.Replace == nil && body.Project == nil && body.Scope == nil && body.TopicKey == nil {
-		jsonError(w, http.StatusBadRequest, "at least one field is required")
-		return
-	}
-
-	obs, err := s.store.UpdateObservationForProject(id, r.URL.Query().Get("expected_project"), body)
+	obs, err := agentops.UpdateObservation(s.store, id, r.URL.Query().Get("expected_project"), body)
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrExpectedProjectRequired),
+		case errors.Is(err, agentops.ErrEmptyUpdate), errors.Is(err, store.ErrExpectedProjectRequired),
 			errors.Is(err, store.ErrObservationTitleRequired),
 			errors.Is(err, store.ErrObservationContentRequired),
 			errors.Is(err, store.ErrObservationFindReplacePairRequired),
@@ -1213,17 +1189,11 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectResolutionError(w, resolved, err)
 		return
 	}
-	focus, err := s.store.GetObservation(id)
-	if err != nil {
-		jsonError(w, http.StatusNotFound, "observation not found")
-		return
+	var project *string
+	if resolved.Project != "" {
+		project = &resolved.Project
 	}
-	if resolved.Project != "" && (focus.Project == nil || !strings.EqualFold(strings.TrimSpace(*focus.Project), resolved.Project)) {
-		jsonError(w, http.StatusNotFound, "observation not found in resolved project")
-		return
-	}
-
-	result, err := s.store.Timeline(id, before, after)
+	result, err := s.store.TimelineForProject(id, project, before, after)
 	if err != nil {
 		jsonError(w, http.StatusNotFound, err.Error())
 		return
@@ -1523,7 +1493,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 const contextMaxSectionLimit = 500
 
 // contextMaxBytes is the largest total context budget accepted by GET /context.
-const contextMaxBytes = 64 * 1024
+const contextMaxBytes = agentops.MaxContextBytes
 
 // clampContextLimit caps a positive per-section limit at
 // contextMaxSectionLimit, so `observations=2147483647` cannot reach SQL as a
@@ -1573,9 +1543,7 @@ func contextBytesQuery(r *http.Request) int {
 	return clampContextBytes(budget)
 }
 
-var contextHistoryFormatter = func(ctx context.Context, s *store.Store, project, scope string, opts store.ContextOptions) (string, error) {
-	return s.FormatContextWithOptionsContext(ctx, project, scope, opts)
-}
+var contextHistoryFormatter = agentops.FormatContext
 
 func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 	resolved, err := s.resolveRequestProject(r, projectpkg.ResolutionCurrent, true)

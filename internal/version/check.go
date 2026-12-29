@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,6 +19,11 @@ const (
 	repoOwner        = "Gentleman-Programming"
 	repoName         = "engram"
 	EnvNoUpdateCheck = "ENGRAM_NO_UPDATE_CHECK"
+
+	// A result is reused for this long so local commands do not wait on GitHub
+	// on every invocation, and a failed check is not retried on every run.
+	updateCheckCacheTTL  = 24 * time.Hour
+	updateCheckCacheFile = "update-check.json"
 )
 
 var (
@@ -46,6 +52,8 @@ type githubRelease struct {
 
 // CheckLatest compares the running version against the latest GitHub release.
 // It distinguishes between up-to-date, update available, and check failures.
+// The result of a GitHub request is reused for updateCheckCacheTTL, so a local
+// command only pays for the network once per window.
 func CheckLatest(current string) CheckResult {
 	if updateCheckDisabled() {
 		return CheckResult{}
@@ -63,6 +71,17 @@ func CheckLatest(current string) CheckResult {
 		return checkFailed("Could not check for updates: current version does not map to a plain release version.")
 	}
 
+	if cached, ok := cachedCheckResult(current); ok {
+		return cached
+	}
+
+	result := checkLatestRelease(running)
+	rememberCheckResult(current, result)
+	return result
+}
+
+// checkLatestRelease performs the GitHub request for a plain release version.
+func checkLatestRelease(running string) CheckResult {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 
@@ -119,6 +138,76 @@ func CheckLatest(current string) CheckResult {
 func updateCheckDisabled() bool {
 	v := strings.TrimSpace(strings.ToLower(os.Getenv(EnvNoUpdateCheck)))
 	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+// cachedCheck is the on-disk record of one GitHub request.
+type cachedCheck struct {
+	Current   string      `json:"current"`
+	CheckedAt time.Time   `json:"checked_at"`
+	Status    CheckStatus `json:"status"`
+	Message   string      `json:"message"`
+}
+
+// updateCheckCachePath returns the file recording the last GitHub result, or an
+// empty string when the platform has no user cache directory.
+func updateCheckCachePath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "engram", updateCheckCacheFile)
+}
+
+// cachedCheckResult reuses the last GitHub result while it still describes the
+// running version. A remembered failure returns an empty result: it is neither
+// retried nor printed again.
+func cachedCheckResult(current string) (CheckResult, bool) {
+	path := updateCheckCachePath()
+	if path == "" {
+		return CheckResult{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return CheckResult{}, false
+	}
+	var cached cachedCheck
+	if err := json.Unmarshal(data, &cached); err != nil {
+		return CheckResult{}, false
+	}
+	if cached.Current != current || cached.CheckedAt.IsZero() || time.Since(cached.CheckedAt) >= updateCheckCacheTTL {
+		return CheckResult{}, false
+	}
+
+	switch cached.Status {
+	case StatusUpToDate:
+		return CheckResult{Status: StatusUpToDate}, true
+	case StatusUpdateAvailable:
+		return CheckResult{Status: StatusUpdateAvailable, Message: cached.Message}, true
+	default:
+		return CheckResult{}, true
+	}
+}
+
+// rememberCheckResult records a fresh GitHub result. Writing is best effort: an
+// unwritable cache only means the next run performs the request again.
+func rememberCheckResult(current string, result CheckResult) {
+	path := updateCheckCachePath()
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(cachedCheck{
+		Current:   current,
+		CheckedAt: time.Now().UTC(),
+		Status:    result.Status,
+		Message:   result.Message,
+	})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(path, data, 0o600)
 }
 
 // normalizeVersion strips a leading "v" prefix.

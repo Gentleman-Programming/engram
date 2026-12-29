@@ -4825,6 +4825,78 @@ func TestPassiveCaptureStoresLearnings(t *testing.T) {
 	}
 }
 
+// TestPassiveCaptureStoresProjectOrg is a regression test for #2511: a passive
+// capture has no explicit org argument, so it must carry the org its project
+// carries in .engram/config.json — resolved through the session's registered
+// directory — and an org-filtered search must find it, exactly like a normal
+// save made from that same project.
+func TestPassiveCaptureStoresProjectOrg(t *testing.T) {
+	s := newTestStore(t)
+
+	projectDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projectDir, ".engram"), 0o755); err != nil {
+		t.Fatalf("create .engram dir: %v", err)
+	}
+	config := []byte(`{"project_name":"acme-app","org":"acme-corp"}`)
+	if err := os.WriteFile(filepath.Join(projectDir, ".engram", "config.json"), config, 0o644); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+	if err := s.CreateSession("s1", "acme-app", projectDir); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// A normal save from this project carries the org its config declares.
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s1",
+		Type:      "decision",
+		Title:     "Active rollout save",
+		Content:   "Rollout stays gated behind a feature flag",
+		Project:   "acme-app",
+		Scope:     "project",
+		Org:       "acme-corp",
+	}); err != nil {
+		t.Fatalf("add active observation: %v", err)
+	}
+
+	passiveText := `## Key Learnings:
+
+1. Rollout must also record who owns the feature flag
+`
+	result, err := s.PassiveCapture(PassiveCaptureParams{
+		SessionID: "s1",
+		Content:   passiveText,
+		Project:   "acme-app",
+		Source:    "test",
+	})
+	if err != nil {
+		t.Fatalf("passive capture: %v", err)
+	}
+	if result.Saved != 1 {
+		t.Fatalf("expected 1 saved, got %d", result.Saved)
+	}
+
+	results, err := s.Search("rollout", SearchOptions{Project: "acme-app", Org: "acme-corp", Limit: 10})
+	if err != nil {
+		t.Fatalf("search org=acme-corp: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected the active save and the passive capture under org=acme-corp, got %d: %#v", len(results), results)
+	}
+	for _, sr := range results {
+		if sr.Org == nil || *sr.Org != "acme-corp" {
+			t.Fatalf("expected org=acme-corp on %q, got %v", sr.Title, sr.Org)
+		}
+	}
+
+	otherOrg, err := s.Search("rollout", SearchOptions{Project: "acme-app", Org: "globex-inc", Limit: 10})
+	if err != nil {
+		t.Fatalf("search org=globex-inc: %v", err)
+	}
+	if len(otherOrg) != 0 {
+		t.Fatalf("expected no observations under an unrelated org, got %#v", otherOrg)
+	}
+}
+
 func TestPassiveCaptureEmptyContent(t *testing.T) {
 	s := newTestStore(t)
 
@@ -18550,26 +18622,6 @@ func TestActiveRuntimeSessionsNoSessionsReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestActiveRuntimeSessionsReturnsAllMatchingActiveSessions(t *testing.T) {
-	s := newTestStore(t)
-
-	// Two un-ended UUID sessions for the same project and directory are ambiguous.
-	if err := s.CreateSession("uuid-old", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create old session: %v", err)
-	}
-	if err := s.CreateSession("uuid-new", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create new session: %v", err)
-	}
-
-	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")
-	if err != nil {
-		t.Fatalf("ActiveRuntimeSessions: %v", err)
-	}
-	if !reflect.DeepEqual(ids, []string{"uuid-new", "uuid-old"}) {
-		t.Fatalf("expected both matching active sessions, got %#v", ids)
-	}
-}
-
 // ageSession backdates a session's started_at so recency-bound behavior can be
 // exercised without waiting. Observations are backdated the same way.
 func ageSession(t *testing.T, s *Store, id, startedAt string) {
@@ -18712,11 +18764,12 @@ func TestActiveRuntimeSessionsExcludesSessionWhoseLastObservationIsStale(t *test
 func TestActiveRuntimeSessionsStillFailsClosedForConcurrentSessions(t *testing.T) {
 	s := newTestStore(t)
 
-	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create session a: %v", err)
-	}
+	// Created out of ID order: results are sorted by ID, not by creation.
 	if err := s.CreateSession("uuid-live-b", "engram", "/work/engram"); err != nil {
 		t.Fatalf("create session b: %v", err)
+	}
+	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
+		t.Fatalf("create session a: %v", err)
 	}
 
 	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")
@@ -18912,23 +18965,8 @@ func seedMatchModeFixture(t *testing.T, s *Store) {
 	}
 }
 
-// TestSearchMatchMode_DefaultIsAND verifies that the default (AND) behaviour
-// returns 0 results when no single observation contains all query tokens.
-func TestSearchMatchMode_DefaultIsAND(t *testing.T) {
-	s := newTestStore(t)
-	seedMatchModeFixture(t, s)
-
-	results, err := s.Search("auth compliance session", SearchOptions{Project: "engram", Limit: 10})
-	if err != nil {
-		t.Fatalf("Search error: %v", err)
-	}
-	if len(results) != 0 {
-		t.Fatalf("expected 0 results for AND query, got %d", len(results))
-	}
-}
-
-// TestSearchMatchMode_AllExplicit verifies that MatchMode "all" behaves
-// identically to the default AND mode.
+// TestSearchMatchMode_AllExplicit verifies that MatchMode "all" returns nothing
+// when no single observation contains every query token.
 func TestSearchMatchMode_AllExplicit(t *testing.T) {
 	s := newTestStore(t)
 	seedMatchModeFixture(t, s)
@@ -19219,7 +19257,7 @@ func TestSearchPreviewsContextIncludesTopicKey(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add observation without topic key: %v", err)
 	}
-	results, err := s.SearchPreviewsContext(context.Background(), "without topic", SearchOptions{Project: project, Limit: 10})
+	results, err := s.SearchPreviewsContext(context.Background(), "without topic", SearchOptions{Project: project, Limit: 10, MatchMode: "all"})
 	if err != nil {
 		t.Fatalf("search previews without topic key: %v", err)
 	}
@@ -19453,7 +19491,7 @@ func TestShortTermFTSQueryTermLimit(t *testing.T) {
 }
 
 func TestFTSQueriesUseFTSFirstCrossJoin(t *testing.T) {
-	searchQuery, _ := buildSearchFTSQuery(`"memory"`, SearchOptions{}, 10)
+	searchQuery, _ := buildSearchFTSQuery(`"memory"`, nil, SearchOptions{}, 10)
 	for _, tc := range []struct {
 		name      string
 		query     string

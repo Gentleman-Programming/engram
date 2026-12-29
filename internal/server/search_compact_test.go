@@ -43,7 +43,7 @@ func TestSearchCompactHTTPContract(t *testing.T) {
 			Result  string           `json:"result"`
 			Results []map[string]any `json:"results"`
 		}
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Result != "Found 1 memories." || len(body.Results) != 1 {
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Result != "Found 1 memories, best full matches first, then by relevance (they may not contain every term; if they are off topic, try other keywords)." || len(body.Results) != 1 {
 			t.Fatalf("compact envelope: %d %s", rec.Code, rec.Body.String())
 		}
 		entry := body.Results[0]

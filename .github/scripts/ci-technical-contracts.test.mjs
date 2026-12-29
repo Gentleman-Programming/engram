@@ -15,10 +15,119 @@ function discovery(text) {
 
 test('independent technical discovery in the existing Policy Helper Tests job', () => discovery(source));
 
+// go test -run ignores unknown names, so a renamed or deleted test would silently leave the Windows filter.
+test('every test named by the Windows setup filter exists', () => {
+  const names = job(source, 'windows-setup-test').match(/go test \.\/internal\/setup\/ -run '([^']+)'/)?.[1].split('|');
+  assert.ok(names, 'Windows setup filter');
+  const dir = new URL('../../internal/setup/', import.meta.url);
+  const tests = readdirSync(dir).filter(file => file.endsWith('_test.go'))
+    .map(file => readFileSync(new URL(file, dir), 'utf8')).join('\n');
+  assert.deepEqual(names.filter(name => !tests.includes(`func ${name}(t *testing.T)`)), []);
+});
+
+// Each step after the first check of a merged job carries the guard, so an earlier failure cannot hide it.
+const mergedChecks = {
+  'scanner-runtime-checks': [
+    ['Checkout'], ['Set up Go'],
+    ['Install pinned scanner'], ['Go Vulnerability Check'],
+    ['Install pinned validator', '!cancelled()'], ['Workflow Validation', '!cancelled()'],
+    ['Set up unsupported Node.js', '!cancelled()'], ['Unsupported Node Runtime Rejection', '!cancelled()'],
+    ['Claude jq 1.6 Compatibility', '!cancelled()'],
+  ],
+  'policy-helper-tests': [
+    ['Checkout'], ['Set up Node.js'],
+    ['Run policy helper tests'], ['Run PostgreSQL CI policy tests'], ['Test native PostgreSQL fixture management'],
+    ['Run prerequisite coverage evidence tests'], ['Run scanner policy tests'], ['Run Windows suite contract tests'],
+    ['Run technical CI contract tests'], ['Run issue policy helper tests'],
+    ['Install Obsidian dependencies', '!cancelled()'], ['Test Obsidian plugin', '!cancelled()'],
+    ['Typecheck Obsidian plugin', '!cancelled()'], ['Build Obsidian plugin', '!cancelled()'],
+  ],
+};
+function smallChecks(text) {
+  for (const [id, expected] of Object.entries(mergedChecks)) {
+    const body = job(text, id);
+    assert.deepEqual(raceSteps(body).map(step => [step.match(/^      - name: (.+)$/m)[1],
+      ...[...step.matchAll(/^        if: \$\{\{ (.+) \}\}$/gm)].map(match => match[1])]), expected, id);
+    assert.doesNotMatch(body, /^    (?:if|needs):|continue-on-error|\|\| true|secrets\.|: write/m, `${id} runs on every event and keeps failures`);
+  }
+  for (const id of ['govulncheck', 'actionlint', 'unsupported-node', 'claude-jq16-compatibility', 'obsidian-build']) {
+    assert.equal(job(text, id), '', `${id} has one owner`);
+  }
+  const body = job(text, 'scanner-runtime-checks');
+  assert.doesNotMatch(body, /GITHUB_PATH|GITHUB_ENV/, 'jq 1.6 stays inside its own step');
+  const jq = raceSteps(body).at(-1);
+  for (const value of ['set -euo pipefail', 'releases/download/jq-1.6/jq-linux64',
+    'af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44', 'sha256sum -c -', 'test "$version" = jq-1.6',
+    'export ENGRAM_TEST_JQ16="$bindir/jq" PATH="$bindir:$PATH"',
+    "go test ./plugin -run '^(TestClaudeHookResponseValidation|TestClaudeJQ16SelectorRejectsWrongVersion)$' -count=1 -v -timeout=120s",
+  ]) assert.ok(jq.includes(value), value);
+  const policy = raceSteps(job(text, 'policy-helper-tests'));
+  for (const [name, run] of [['Install Obsidian dependencies', 'npm ci'], ['Test Obsidian plugin', 'npm test'],
+    ['Typecheck Obsidian plugin', 'npm run typecheck'], ['Build Obsidian plugin', 'npm run build']]) {
+    const step = policy.find(value => value.startsWith(`      - name: ${name}\n`));
+    assert.ok(step?.includes(`        working-directory: plugin/obsidian\n        run: ${run}\n`), name);
+  }
+}
+
+test('merged small checks all run and any failure fails the job', () => {
+  smallChecks(source);
+  for (const [id, steps] of Object.entries(mergedChecks)) {
+    const body = job(source, id);
+    for (const [name, guard] of steps.filter(([, condition]) => condition)) {
+      const step = raceSteps(body).find(value => value.startsWith(`      - name: ${name}\n`));
+      const line = `        if: \${{ ${guard} }}\n`;
+      for (const changed of [step.replace(line, ''), step.replace(guard, 'success()'),
+        step.replace(line, `${line}        continue-on-error: true\n`)]) {
+        assert.throws(() => smallChecks(source.replace(step, () => changed)), undefined, name);
+      }
+    }
+  }
+});
+
+const nativeRunner = readFileSync(new URL('./native-e2e.mjs', import.meta.url), 'utf8');
+function nativeE2E(body, runner) {
+  assert.match(body, /needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}\n/);
+  assert.match(body, /name: \$\{\{ matrix.name \}\}\n    runs-on: \$\{\{ matrix.runner \}\}\n    timeout-minutes: 15/);
+  assert.match(body, /fail-fast: false\n      matrix:\n        include:/);
+  assert.deepEqual([...body.matchAll(/- name: (Native .+)\n +runner: (.+)\n +target: (.+)/g)].map(m => m.slice(1)), [
+    ['Native Windows x64 E2E Tests', 'windows-2025', 'windows/amd64'],
+    ['Native macOS ARM64 E2E Tests', 'macos-15', 'darwin/arm64'],
+  ]);
+  for (const line of ['contents: read', 'ref: ${{ github.sha }}', 'persist-credentials: false',
+    'go-version-file: go.mod', 'GOTOOLCHAIN: local', 'node-version: "24"',
+    'run: node .github/scripts/native-e2e.mjs ${{ matrix.target }}',
+    'path: ${{ runner.temp }}/native-e2e/evidence']) assert.ok(body.split('\n').some(s => s.trim() === line), line);
+  assert.doesNotMatch(body, /continue-on-error|: write|secrets\.|\|\| true/);
+  assert.match(body, /- name: Run native server E2E suite\n        run: node /);
+  for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
+  for (const value of ["go.GOHOSTOS + '/' + go.GOHOSTARCH", "go.GOOS + '/' + go.GOARCH",
+    'env.GITHUB_SHA', 'ENGRAM_DATA_DIR', "GOFLAGS: ''",
+    "spawnSync('go', ['test', '-json', '-count=1', '-tags', 'e2e', './internal/server/...']",
+    "'.github/scripts/prerequisite-coverage.mjs', 'server-e2e', events, String(result.status)",
+    'process.exitCode = result.status === 0 ? (coverage.status ?? 1) : (result.status ?? 1);'])
+    assert.ok(runner.includes(value), value);
+}
+
+test('native E2E adds independent native checks without replacing the Linux gate', () => {
+  nativeE2E(job(source, 'native-e2e-tests'), nativeRunner);
+  assert.doesNotMatch(job(source, 'e2e-tests'), /needs:|matrix:|native-e2e/);
+});
+
+test('native E2E rejects weakened placement, filtered test runs and ignored exits', () => {
+  const body = job(source, 'native-e2e-tests');
+  for (const value of ['fail-fast: false', 'windows-2025', 'macos-15', 'persist-credentials: false',
+    'contents: read', 'node .github/scripts/native-e2e.mjs']) {
+    assert.throws(() => nativeE2E(body.replace(value, ''), nativeRunner), undefined, value);
+  }
+  for (const value of ["'-tags', 'e2e'", 'server-e2e', 'coverage.status', 'GOHOSTARCH', 'ENGRAM_DATA_DIR']) {
+    assert.throws(() => nativeE2E(body, nativeRunner.replaceAll(value, '')), undefined, value);
+  }
+});
+
 function race(text) {
   const body = withoutSuitePriority(job(text, 'race-tests'));
   for (const line of ['name: Go Race Tests', 'runs-on: ubuntu-24.04', 'timeout-minutes: 30',
-    'CGO_ENABLED: "1"', 'CC: gcc', 'GOTOOLCHAIN: local', 'go-version: "1.26.11"',
+    'CGO_ENABLED: "1"', 'CC: gcc', 'GOTOOLCHAIN: local', 'go-version: "1.26.12"',
     'ref: ${{ github.sha }}', 'persist-credentials: false', 'run: git rev-parse HEAD',
     'run: gcc --version', 'run: /usr/bin/time -p go test -race -timeout=20m ./...']) {
     assert.ok(body.split('\n').some(value => value.trim() === line), line);
@@ -32,6 +141,19 @@ function race(text) {
   assert.doesNotMatch(unconditional, /continue-on-error|needs:|\n\s+if:|\|\| true| -run | -short| -skip|secrets\.|: write|environment:/);
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
+
+test('suite priority exemption accepts only the exact scheduling preamble', () => {
+  race(source);
+  const body = job(source, 'race-tests');
+  for (const [before, after] of [
+    ['    needs: [unit-tests, e2e-tests, plugin-tests]\n', ''],
+    ['!cancelled() && ', ''],
+    [" && github.event_name != 'merge_group'", ''],
+  ]) {
+    assert.ok(body.includes(before), before);
+    assert.throws(() => race(source.replace(body, () => body.replace(before, after))), undefined, before);
+  }
+});
 
 // This is deliberately the Race step layout, not a general YAML parser.
 const raceSteps = body => body.match(/^      - name: .*\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/gm) ?? [];
@@ -50,7 +172,7 @@ function raceOwner(text) {
   const { steps, restore, save } = cacheSteps(text);
   assert.equal((body.match(/uses: actions\/cache\//g) ?? []).length, 2);
   assert.doesNotMatch(body, /uses: actions\/cache@|enableCrossOsArchive: true|cache-mode:|(?:lookup-only|fail-on-cache-miss): true/);
-  assert.match(steps.find(s => s.includes('uses: actions/setup-go@')) ?? '', /go-version: "1\.26\.11"\n          cache: false\n/);
+  assert.match(steps.find(s => s.includes('uses: actions/setup-go@')) ?? '', /go-version: "1\.26\.12"\n          cache: false\n/);
   for (const step of [restore, save]) {
     assert.match(step, /path: \|\n            \$\{\{ steps\.race-cache\.outputs\.gomodcache \}\}\n            \$\{\{ steps\.race-cache\.outputs\.gocache \}\}/);
     assert.match(step, /key: \$\{\{ steps\.race-cache\.outputs\.key \}\}/);
@@ -184,7 +306,7 @@ function verification(text) {
   const unit = job(withoutHold(text), 'unit-tests');
   assert.match(unit, /name: Unit Tests\n/);
   assert.doesNotMatch(unit, /continue-on-error|environment:|\n\s+if:|\|\| true|: write|secrets\.|-timeout=20m/);
-  const ordered = ['name: Set up Go', 'go-version: "1.26.11"',
+  const ordered = ['name: Set up Go', 'go-version: "1.26.12"',
     'name: Verify module metadata is tidy\n        run: go mod tidy -diff\n',
     'name: Verify generated templ output\n', 'make templ\n',
     "git diff --exit-code -- 'internal/cloud/dashboard/*_templ.go'\n",
@@ -248,7 +370,7 @@ for (const [name, check] of Object.entries({ race, verification, concurrency }))
 
 const mutations = {
   race: [
-    ['ubuntu-24.04', 'ubuntu-latest'], ['go-version: "1.26.11"', 'go-version: "1.26.9"'],
+    ['ubuntu-24.04', 'ubuntu-latest'], ['go-version: "1.26.12"', 'go-version: "1.26.9"'],
     ['CGO_ENABLED: "1"', 'CGO_ENABLED: "0"'], ['CC: gcc', 'CC: clang'],
     ['GOTOOLCHAIN: local', 'GOTOOLCHAIN: auto'], ['run: gcc --version', 'run: true'],
     ['timeout-minutes: 30', 'timeout-minutes: 20'], ['-timeout=20m', '-timeout=10m'],
@@ -299,7 +421,7 @@ for (const [category, cases] of Object.entries(mutations)) {
 }
 
 test('verification rejects missing setup and reordered preflight/build stages', () => {
-  const setup = '      - name: Set up Go\n        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6\n        with:\n          go-version: "1.26.11"\n';
+  const setup = '      - name: Set up Go\n        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6\n        with:\n          go-version: "1.26.12"\n';
   const unit = job(source, 'unit-tests');
   assert.ok(unit.includes(setup));
   assert.throws(() => verification(source.replace(unit, () => unit.replace(setup, ''))));
@@ -314,9 +436,9 @@ function macos(text) {
   const body = withoutSuitePriority(job(text, 'macos-native-tests'));
   assert.ok(body, 'native macOS job must exist');
   for (const value of ['name: Native macOS ARM64 Tests', 'runs-on: macos-15', 'timeout-minutes: 20',
-    'GOTOOLCHAIN: local', 'go-version: "1.26.11"', 'node-version: "24"',
+    'GOTOOLCHAIN: local', 'go-version: "1.26.12"', 'node-version: "24"',
     'ref: ${{ github.sha }}', 'persist-credentials: false',
-    'test "$(uname -sm)" = "Darwin arm64"', 'test "$(go env GOVERSION)" = go1.26.11',
+    'test "$(uname -sm)" = "Darwin arm64"', 'test "$(go env GOVERSION)" = go1.26.12',
     'test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64',
     'test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64',
     'test "$(node -p \'process.platform + "/" + process.arch\')" = darwin/arm64',
@@ -339,7 +461,7 @@ test('native macOS rejects scope, prerequisites, budget and failure regressions'
   const original = job(source, 'macos-native-tests');
   for (const [before, after] of [
     ['runs-on: macos-15', 'runs-on: macos-latest'], ['timeout-minutes: 20', 'timeout-minutes: 30'],
-    ['go-version: "1.26.11"', 'go-version: "1.26.9"'], ['node-version: "24"', 'node-version: "22"'],
+    ['go-version: "1.26.12"', 'go-version: "1.26.9"'], ['node-version: "24"', 'node-version: "22"'],
     ['/usr/bin/jq --version', 'jq --version'], ['Darwin arm64', 'Darwin x86_64'],
     ['-timeout=10m', '-timeout=20m'], ['-count=1', '-count=2'],
     ['set -euo pipefail', 'set -eu'], ['HOME=$state/home', 'HOME=/Users/runner'],
@@ -373,13 +495,70 @@ function summarize(events, raw, outcome = 'success') {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-function adapters(text) {
+test('native adapter matrix keeps independent macOS and Windows checks', () => {
+  const body = job(source, 'native-adapter-tests');
+  assert.ok(body, 'one native adapter matrix job');
+  assert.equal(job(source, 'macos-adapter-tests'), '');
+  assert.equal(job(source, 'windows-adapter-tests'), '');
+  assert.equal(body.slice(0, body.indexOf('    permissions:')), [
+    '  native-adapter-tests:',
+    '    name: ${{ matrix.name }}',
+    '    runs-on: ${{ matrix.runner }}',
+    '    timeout-minutes: ${{ matrix.timeout }}',
+    '    strategy:',
+    '      fail-fast: false',
+    '      matrix:',
+    '        include:',
+    '          - platform: macos',
+    '            name: Native macOS ARM64 Adapter Tests',
+    '            runner: macos-15',
+    '            timeout: 15',
+    '          - platform: windows',
+    '            name: Native Windows x64 Adapter Tests',
+    '            runner: windows-2022',
+    '            timeout: 20',
+    '',
+  ].join('\n'));
+});
+
+// Project only the fixed include rows and fixed per-platform guards in this job.
+// The existing runtime probes below still execute the real inline commands.
+function nativeAdapterBody(text, platform) {
+  const body = job(text, 'native-adapter-tests');
+  const row = body.match(new RegExp(`^          - platform: ${platform}\\n            name: (.+)\\n            runner: (.+)\\n            timeout: (\\d+)$`, 'm'));
+  assert.ok(row, `included ${platform} runner`);
+  const [, name, runner, timeout] = row;
+  const steps = body.match(/^      - name: .+\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/gm) ?? [];
+  const projected = steps.flatMap(step => {
+    const name = step.match(/^      - name: (.+)$/m)[1];
+    const guard = step.match(/^        if: (.+)\n/m)?.[1];
+    if (name === 'Checkout') {
+      assert.equal(guard, undefined, `${name} runs on both runners`);
+      return [step];
+    }
+    const summary = name === 'Summarize adapter execution';
+    const expected = lane => summary ? `\${{ !cancelled() && matrix.platform == '${lane}' }}` : `matrix.platform == '${lane}'`;
+    assert.ok(['macos', 'windows'].some(lane => guard === expected(lane)), `${name} must use the declared platform guard`);
+    if (guard !== expected(platform)) return [];
+    if (platform === 'windows' && /^        run:/m.test(step)) assert.match(step, /^        shell: pwsh$/m);
+    return [step.replace(/^        if: .+\n/m, summary ? '        if: ${{ !cancelled() }}\n' : '')
+      .replaceAll(`id: pi-${platform}\n`, 'id: pi\n').replaceAll(`id: opencode-${platform}\n`, 'id: opencode\n')
+      .replaceAll(`steps.pi-${platform}.outcome`, 'steps.pi.outcome').replaceAll(`steps.opencode-${platform}.outcome`, 'steps.opencode.outcome')];
+  });
+  assert.deepEqual(projected.map(step => step.match(/^      - name: (.+)$/m)[1]), [
+    'Checkout', 'Set up Go', 'Set up Node.js', platform === 'macos' ? 'Verify adapter prerequisites and isolate state' : 'Verify native prerequisites and isolate profile',
+    'Install locked Pi test dependency', 'Prepare repository Go dependencies', 'Build existing Pi fixture', 'Run Pi adapters', 'Run OpenCode adapters', 'Summarize adapter execution',
+  ]);
+  const settings = body.slice(body.indexOf('    permissions:'), body.indexOf('    steps:') + '    steps:\n'.length);
+  return `    name: ${name}\n    runs-on: ${runner}\n    timeout-minutes: ${timeout}\n${settings}${projected.join('')}`;
+}
+
+function adapters(body) {
   const piScript = JSON.parse(readFileSync(new URL('../../plugin/pi/package.json', import.meta.url), 'utf8')).scripts.test;
-  const body = job(text, 'macos-adapter-tests');
   assert.ok(body, 'independent native adapter job');
   for (const value of ['runs-on: macos-15', 'timeout-minutes: 15', 'GOTOOLCHAIN: local',
     'go-version-file: go.mod', 'node-version: "24"', 'ref: ${{ github.sha }}', 'persist-credentials: false',
-    'test "$(uname -sm)" = "Darwin arm64"', 'test "$(go env GOVERSION)" = go1.26.11',
+    'test "$(uname -sm)" = "Darwin arm64"', 'test "$(go env GOVERSION)" = go1.26.12',
     'test "$(go env GOOS)/$(go env GOARCH)" = darwin/arm64',
     'test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64',
     'test "$(node -p \'process.platform + "/" + process.arch\')" = darwin/arm64',
@@ -405,22 +584,22 @@ function adapters(text) {
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
 
-test('native adapters retain source commands, native prerequisites, isolation and budgets', () => adapters(source));
+test('native adapters retain source commands, native prerequisites, isolation and budgets', () => adapters(nativeAdapterBody(source, 'macos')));
 test('native adapter contract rejects weakened placement, prerequisites and exits', () => {
-  const original = job(source, 'macos-adapter-tests');
+  const original = nativeAdapterBody(source, 'macos');
   for (const before of ['runs-on: macos-15', 'timeout-minutes: 15', 'timeout-minutes: 2', 'timeout-minutes: 5',
     'go-version-file: go.mod', 'node-version: "24"', 'persist-credentials: false', 'set -euo pipefail',
-    'Darwin arm64', 'go1.26.11', 'darwin/arm64', 'state=$(cd "$state" && pwd -P)',
+    'Darwin arm64', 'go1.26.12', 'darwin/arm64', 'state=$(cd "$state" && pwd -P)',
     'node_modules/typebox/package.json', 'docs/contracts/agent-contract-v1.json',
     'npm ci --ignore-scripts --legacy-peer-deps', 'ENGRAM_PI_TEST_SERVER_BINARY=$RUNNER_TEMP/pi-test-server',
     'go build -mod=readonly -o "$RUNNER_TEMP/pi-test-path" ./plugin/pi/test/support/runtime-path-binary',
     'export ENGRAM_PI_TEST_PATH_BINARY="$RUNNER_TEMP/pi-test-path"',
     '--test-concurrency=1', 'plugin/opencode/engram.v2.real-server.test.mjs', 'if: ${{ !cancelled() }}']) {
     assert.ok(original.includes(before), before);
-    assert.throws(() => adapters(source.replace(original, () => original.replace(before, '__REMOVED__'))), undefined, before);
+    assert.throws(() => adapters(original.replace(before, '__REMOVED__')), undefined, before);
   }
   for (const inserted of ['continue-on-error: true', 'needs: plugin-tests', 'permissions:\n      contents: write']) {
-    assert.throws(() => adapters(source.replace(original, () => original.replace('    steps:', () => '    ' + inserted + '\n    steps:'))));
+    assert.throws(() => adapters(original.replace('    steps:', () => '    ' + inserted + '\n    steps:')));
   }
 });
 
@@ -429,7 +608,7 @@ for (const platform of ['macos', 'windows']) for (const suite of ['Pi', 'OpenCod
   test(`native ${platform} ${suite} reporter stays out of child fixtures and preserves failures`, {
     skip: platform === 'windows' && process.platform !== 'win32' && 'requires native Windows PowerShell',
   }, () => {
-    const script = job(source, `${platform}-adapter-tests`).match(new RegExp(
+    const script = nativeAdapterBody(source, platform).match(new RegExp(
       `      - name: Run ${suite} adapters\\n[\\s\\S]*?        run: \\|\\n([\\s\\S]*?)(?=      - name:)`))[1].replace(/^          /gm, '');
     const dir = mkdtempSync(join(tmpdir(), 'adapter-reporter-'));
     try {
@@ -463,12 +642,11 @@ for (const platform of ['macos', 'windows']) for (const suite of ['Pi', 'OpenCod
 }
 
 
-function windowsAdapters(text) {
-  const body = job(text, 'windows-adapter-tests');
+function windowsAdapters(body) {
   for (const value of ['name: Native Windows x64 Adapter Tests', 'runs-on: windows-2022',
     'timeout-minutes: 20', 'shell: pwsh', 'GOTOOLCHAIN: local', 'go-version-file: go.mod',
     'node-version: "24"', 'architecture: x64', 'ref: ${{ github.sha }}', 'persist-credentials: false',
-    "'windows/amd64'", "'go1.26.11'", "'X64'", 'process.platform !== "win32"', 'process.arch !== "x64"',
+    "'windows/amd64'", "'go1.26.12'", "'X64'", 'process.platform !== "win32"', 'process.arch !== "x64"',
     'process.versions.node.split(".")[0] !== "24"', 'node_modules/typebox/package.json',
     'docs/contracts/agent-contract-v1.json', 'GOMODCACHE', 'GOCACHE', "USERPROFILE = 'home'",
     "APPDATA = 'appdata'", "LOCALAPPDATA = 'localappdata'", "TEMP = 'tmp'", "TMP = 'tmp'",
@@ -487,11 +665,11 @@ function windowsAdapters(text) {
   assert.doesNotMatch(body, /continue-on-error|needs:|services:|: write|secrets\.|bash| -skip| -short|NODE_OPTIONS=|npm install/);
   for (const action of body.matchAll(/uses: (.+)/g)) assert.match(action[1], /@[a-f0-9]{40} # v\d+$/);
 }
-test('Windows adapter lane preserves native tools, profile isolation, selection and ceilings', () => windowsAdapters(source));
+test('Windows adapter lane preserves native tools, profile isolation, selection and ceilings', () => windowsAdapters(nativeAdapterBody(source, 'windows')));
 test('Windows adapter lane rejects prerequisite, budget and failure masking regressions', () => {
-  const original = job(source, 'windows-adapter-tests');
+  const original = nativeAdapterBody(source, 'windows');
   for (const before of ['runs-on: windows-2022', 'timeout-minutes: 20', 'timeout-minutes: 2',
-    'timeout-minutes: 5', 'shell: pwsh', 'windows/amd64', 'go1.26.11', 'X64',
+    'timeout-minutes: 5', 'shell: pwsh', 'windows/amd64', 'go1.26.12', 'X64',
     'go-version-file: go.mod', 'node-version: "24"', 'USERPROFILE', 'APPDATA', 'GOCACHE',
     'node_modules/typebox/package.json', 'docs/contracts/agent-contract-v1.json',
     'npm ci --ignore-scripts --legacy-peer-deps', '--test-concurrency=1', '$LASTEXITCODE',
@@ -499,14 +677,14 @@ test('Windows adapter lane rejects prerequisite, budget and failure masking regr
     '$env:ENGRAM_PI_TEST_PATH_BINARY',
     'plugin/opencode/engram.v2.real-server.test.mjs', 'if: ${{ !cancelled() }}']) {
     assert.ok(original.includes(before), before);
-    assert.throws(() => windowsAdapters(source.replace(original, original.replaceAll(before, '__REMOVED__'))), undefined, before);
+    assert.throws(() => windowsAdapters(original.replaceAll(before, '__REMOVED__')), undefined, before);
   }
-  assert.throws(() => windowsAdapters(source.replace(original, original.replace('    steps:', '    continue-on-error: true\n    steps:'))));
+  assert.throws(() => windowsAdapters(original.replace('    steps:', '    continue-on-error: true\n    steps:')));
 });
 test('Windows profile isolation preserves caches and creates only private directories', {
   skip: process.platform !== 'win32' && 'requires native Windows PowerShell',
 }, () => {
-  const block = job(source, 'windows-adapter-tests').match(/name: Verify native prerequisites and isolate profile\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1];
+  const block = nativeAdapterBody(source, 'windows').match(/name: Verify native prerequisites and isolate profile\n        shell: pwsh\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1];
   const normalized = block.replace(/^          /gm, '');
   const script = normalized.slice(normalized.indexOf('$state ='));
   const dir = mkdtempSync(join(tmpdir(), 'adapter profile café '));
@@ -528,11 +706,11 @@ test('Windows profile isolation preserves caches and creates only private direct
 test('Windows preflight rejects cross-target Go before creating profile state', {
   skip: process.platform !== 'win32' && 'requires native Windows PowerShell',
 }, () => {
-  const block = job(source, 'windows-adapter-tests').match(/name: Verify native prerequisites and isolate profile\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1].replace(/^          /gm, '');
+  const block = nativeAdapterBody(source, 'windows').match(/name: Verify native prerequisites and isolate profile\n        shell: pwsh\n        run: \|\n([\s\S]*?)(?=      - name:)/)[1].replace(/^          /gm, '');
   const dir = mkdtempSync(join(tmpdir(), 'adapter-preflight-'));
   try {
     for (const arch of ['amd64', 'arm64']) {
-      const metadata = JSON.stringify({ GOVERSION: 'go1.26.11', GOOS: 'windows', GOARCH: arch,
+      const metadata = JSON.stringify({ GOVERSION: 'go1.26.12', GOOS: 'windows', GOARCH: arch,
         GOHOSTOS: 'windows', GOHOSTARCH: 'amd64', GOMODCACHE: 'original modules', GOCACHE: 'original cache' });
       const fakeGo = `function go { '${metadata}'; $global:LASTEXITCODE = 0 };\n`;
       const envFile = join(dir, arch);
@@ -586,7 +764,7 @@ function tap(names, skipped = []) {
     + `1..${all.length}\n# tests ${all.length}\n# suites 0\n# pass ${names.length}\n# fail 0\n# cancelled 0\n# skipped ${skipped.length}\n# todo 0\n# duration_ms 1\n`;
 }
 function adapterSummary(pi = tap(piRequired, [[host, hostReason]]), oc = tap(ocRequired), outcome = 'success', platform = 'macos') {
-  assert.ok(job(source, `${platform}-adapter-tests`).includes(`node .github/scripts/adapter-ci-evidence.mjs ${platform}`));
+  assert.ok(nativeAdapterBody(source, platform).includes(`node .github/scripts/adapter-ci-evidence.mjs ${platform}`));
   const dir = mkdtempSync(join(tmpdir(), 'adapter-summary-'));
   try {
     if (pi !== null) writeFileSync(join(dir, 'pi.tap'), pi);

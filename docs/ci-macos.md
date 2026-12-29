@@ -2,14 +2,15 @@
 
 ## Native adapter lane (#2150, macOS portion only)
 
-**Native macOS ARM64 Adapter Tests** is a separate, initially non-required
-`macos-adapter-tests` job on `macos-15`. It inherits ordinary PR, merge-group
+**Native macOS ARM64 Adapter Tests** runs on `macos-15` as the macOS entry
+in the `native-adapter-tests` matrix. It retains its own non-required result
+even if the Windows entry fails. It inherits ordinary PR, merge-group
 and main events/concurrency without changing the Go foundation or six required
 App15368 contexts, queue, security/version/integrity guards or Race cadence.
 Non-required does not mean ignored failures.
 
 The lane verifies actual Darwin ARM64 Go/Node execution, records SHA/image/tool
-versions, and requires Go **1.26.11**, Node **24**, npm, the full source checkout,
+versions, and requires Go **1.26.12**, Node **24**, npm, the full source checkout,
 contract JSON and locked local TypeBox **1.3.34**. It installs only existing Pi
 test dependencies with `npm ci --ignore-scripts --legacy-peer-deps`, prepares
 repository Go modules, and prebuilds both existing Pi fixtures:
@@ -88,8 +89,8 @@ lists this standard label as ARM64 (3 M1 CPUs, 7 GB RAM); `macos-15-intel`
 is distinct. The label pins the OS family, not an immutable image revision.
 Record the actual image version, macOS version and architecture on every run.
 
-The job inherits CI's pull-request, merge-group and main-push events and
-concurrency. It has read-only contents permission, no persisted checkout
+The job runs on CI's pull-request and main-push events, not on merge groups,
+and inherits CI's concurrency. It has read-only contents permission, no persisted checkout
 credentials, no proof wait and no dependency on other jobs. Advisory means
 **non-required**, not ignored failures. Existing jobs, required contexts,
 merge queue, Windows pause and Linux Race cadence/budgets are unchanged.
@@ -100,7 +101,7 @@ execution, installed-host or distributed-artifact qualification.
 
 ## Toolchain, prerequisites and isolated state
 
-Use repository Go **1.26.11**, `GOTOOLCHAIN=local`, Node **24**, the existing
+Use repository Go **1.26.12**, `GOTOOLCHAIN=local`, Node **24**, the existing
 SHA-pinned setup actions, Bash, Git, jq, curl and ordinary shell utilities.
 The workflow records the checkout SHA, `uname -sm`, `sw_vers`, image identity,
 Go host/target architecture, CGO setting and tool versions. It requires
@@ -170,7 +171,8 @@ or the outer job timeout may prevent reporting: absence is not success.
 | Pi real-schema capture needing locked TypeBox | Optional capture only; native Pi/OpenCode placement remains #2150. Missing Node for portable Core lifecycle is **not** optional. |
 | Node <24 rejection case; child-only helper entrypoints; TUI entry without serialization | Explicit foreign-runtime/helper/not-applicable skips, not evidence of those alternate executions. |
 
-Native tagged E2E, Race, PostgreSQL, standalone plugin suites, benchmarks and
+The separate `Native macOS ARM64 E2E Tests` check runs the tagged server suite
+in the [native E2E matrix](../CONTRIBUTING.md). Race, PostgreSQL, standalone plugin suites, benchmarks and
 Darwin amd64 execution are outside this foundation. Existing tests that run
 subprocesses remain included. #1903/#2055 retain fixture/installed-host contracts;
 #2122 retains distributed-byte smoke. No all-released-architectures guarantee.
@@ -191,7 +193,7 @@ integrity assertion.
 
 After separately authorized delivery, follow the
 [accepted finite contract](https://github.com/Gentleman-Programming/engram/issues/2020#issuecomment-6423158281):
-observe **one normally occurring PR, merge-group and main execution**. Do not
+observe **one normally occurring PR and main execution**. Do not
 dispatch/rerun jobs to manufacture the sample. Record each run/attempt/event,
 actual tested SHA (PR head and synthetic merge SHA are distinct), runner image,
 tool versions, exit, wall time, executed/skipped scope and timeout/cleanup limits.
@@ -228,7 +230,7 @@ messages; it does not hide failed tests or unavailable mandatory prerequisites.
 Physical-root canonicalization and corrected reporting still need a normal
 hosted execution on the new candidate. No rerun, assertion weakening, product
 change or larger budget is implied. Hook/Core and version-owner fixes remain
-separate scope decisions. Merge-group/main samples and a green, stable native
+separate scope decisions. Main samples and a green, stable native
 baseline are still missing; do not promote the job from this failed sample.
 
 The normal follow-up [run 40396146998](https://github.com/Gentleman-Programming/engram/actions/runs/40396146998)

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
 	"reflect"
 	"strings"
@@ -86,7 +87,7 @@ func TestOlderHistoryForwarding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			contextHistoryFormatter = func(_ *store.Store, project, scope string, opts store.ContextOptions) (string, error) {
+			contextHistoryFormatter = func(_ context.Context, _ *store.Store, project, scope string, opts store.ContextOptions) (string, error) {
 				called = true
 				if project != "engram" || scope != "personal" || opts.OlderHistory != tc.want || !opts.Compact || opts.Pinned != 20 || opts.MaxBytes <= 0 || opts.MaxBytes >= 1024 {
 					t.Errorf("forwarded %q %q %+v", project, scope, opts)

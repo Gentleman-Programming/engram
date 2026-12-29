@@ -515,6 +515,24 @@ func TestPrintUsage(t *testing.T) {
 	}
 }
 
+func TestHelpDocumentsUpdateCheckOptOut(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() { printUsage() })
+	if stderr != "" {
+		t.Fatalf("unexpected stderr: %q", stderr)
+	}
+	environment := stdout[strings.Index(stdout, "Environment:"):]
+	for _, want := range []string{
+		"ENGRAM_NO_UPDATE_CHECK",
+		"Set to 1 to disable GitHub release update checks for every caller",
+		"including the TUI",
+		"true, yes, and on are also accepted",
+	} {
+		if !strings.Contains(environment, want) {
+			t.Errorf("help missing %q in the Environment block", want)
+		}
+	}
+}
+
 func TestPrintPostInstall(t *testing.T) {
 	const (
 		mcpConfiguredMessage = "Configuration written: the OpenCode plugin and Engram MCP registration."
@@ -933,6 +951,15 @@ func TestCmdSaveAndSearch(t *testing.T) {
 	}
 	if !strings.Contains(searchOut, "Found 1 memories") || !strings.Contains(searchOut, "my-title") {
 		t.Fatalf("unexpected search output: %q", searchOut)
+	}
+
+	// Any term is enough by default; --match all still requires every term.
+	withArgs(t, "engram", "search", "my-content", "zzzz", "--project", "alpha")
+	partialOut, _ := captureOutput(t, func() { cmdSearch(cfg) })
+	withArgs(t, "engram", "search", "my-content", "zzzz", "--project", "alpha", "--match", "all")
+	strictOut, _ := captureOutput(t, func() { cmdSearch(cfg) })
+	if !strings.Contains(partialOut, "my-title") || !strings.Contains(strictOut, "No memories found") {
+		t.Fatalf("default = %q, --match all = %q", partialOut, strictOut)
 	}
 
 	withArgs(t, "engram", "search", "definitely-not-found")

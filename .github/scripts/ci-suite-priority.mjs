@@ -2,7 +2,7 @@
 // Any extra dependency, event filter or step condition remains visible to them.
 export function withoutSuitePriority(body) {
   return body.replace(
-    '    needs: [unit-tests, e2e-tests, plugin-tests]\n    if: ${{ !cancelled() }}\n',
+    "    needs: [unit-tests, e2e-tests, plugin-tests]\n    if: ${{ !cancelled() && github.event_name != 'merge_group' }}\n",
     '',
   );
 }

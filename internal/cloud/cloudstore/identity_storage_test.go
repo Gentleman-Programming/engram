@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -36,11 +37,20 @@ func openIsolatedCloudStore(t *testing.T) *CloudStore {
 	}
 	t.Cleanup(func() { _, _ = adminDB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`) })
 
-	testDSN := dsn + "?search_path=" + schema
-	if strings.Contains(dsn, "?") {
-		testDSN = dsn + "&search_path=" + schema
+	// Advisory locks span schemas. Tag every connection in this pool so lock
+	// assertions can distinguish this fixture from other tests in the database.
+	testDSN, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid CLOUDSTORE_TEST_DSN URL")
 	}
-	cs, err := New(cloud.Config{DSN: testDSN})
+	params, err := url.ParseQuery(testDSN.RawQuery)
+	if err != nil {
+		t.Fatal("invalid CLOUDSTORE_TEST_DSN query")
+	}
+	params.Set("search_path", schema)
+	params.Set("application_name", schema)
+	testDSN.RawQuery = params.Encode()
+	cs, err := New(cloud.Config{DSN: testDSN.String()})
 	if err != nil {
 		t.Fatalf("New isolated cloudstore: %v", err)
 	}
@@ -948,7 +958,7 @@ func TestTokenIssuanceAndLastAdminGuardLockTargetBeforeAdvisoryGuard(t *testing.
 				errs <- cs.UpdatePrincipal(operationCtx, admin.PrincipalID, UpdatePrincipalParams{Role: PrincipalRoleAdmin, Enabled: true})
 			}()
 			waitForDatabaseLockWaiters(t, cs.db, 2)
-			assertNoActiveAdminGuardHeld(t, cs.db)
+			assertNoActiveAdminGuardRequested(t, cs.db)
 
 			if err := blocker.Commit(); err != nil {
 				t.Fatalf("release principal-row blocker: %v", err)
@@ -969,9 +979,11 @@ func TestTokenIssuanceAndLastAdminGuardLockTargetBeforeAdvisoryGuard(t *testing.
 
 const (
 	lockOrderOperationTimeout = 5 * time.Second
+	fixtureActivityWhere      = `datname = current_database() AND application_name = current_schema()`
 	activeAdminGuardLockWhere = `
 		locktype = 'advisory'
 		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND pid IN (SELECT pid FROM pg_stat_activity WHERE ` + fixtureActivityWhere + `)
 		AND classid::bigint = ((hashtext('engram_cloud_active_admin_guard')::bigint >> 32) & 4294967295)
 		AND objid::bigint = (hashtext('engram_cloud_active_admin_guard')::bigint & 4294967295)
 		AND objsubid = 1`
@@ -981,11 +993,7 @@ func waitForActiveAdminGuardWaiter(t *testing.T, db *sql.DB) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		var waiters int
-		if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_locks WHERE `+activeAdminGuardLockWhere+` AND granted = FALSE`).Scan(&waiters); err != nil {
-			t.Fatalf("count active-admin guard waiters: %v", err)
-		}
-		if waiters > 0 {
+		if _, waiting := activeAdminGuardRequests(t, db); waiting > 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -997,11 +1005,7 @@ func waitForDatabaseLockWaiters(t *testing.T, db *sql.DB, wantAtLeast int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		var waiters int
-		if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiters); err != nil {
-			t.Fatalf("count database lock waiters: %v", err)
-		}
-		if waiters >= wantAtLeast {
+		if databaseLockWaiterCount(t, db) >= wantAtLeast {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -1009,14 +1013,70 @@ func waitForDatabaseLockWaiters(t *testing.T, db *sql.DB, wantAtLeast int) {
 	t.Fatalf("expected at least %d database lock waiters", wantAtLeast)
 }
 
-func assertNoActiveAdminGuardHeld(t *testing.T, db *sql.DB) {
+func databaseLockWaiterCount(t *testing.T, db *sql.DB) int {
 	t.Helper()
-	var held int
-	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_locks WHERE `+activeAdminGuardLockWhere+` AND granted = TRUE`).Scan(&held); err != nil {
-		t.Fatalf("count held advisory locks: %v", err)
+	var waiters int
+	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE `+fixtureActivityWhere+` AND wait_event_type = 'Lock'`).Scan(&waiters); err != nil {
+		t.Fatalf("count database lock waiters: %v", err)
 	}
-	if held != 0 {
-		t.Fatalf("token issuance and last-admin guard must wait on the principal row before acquiring the advisory guard, found %d held advisory locks", held)
+	return waiters
+}
+
+func activeAdminGuardRequests(t *testing.T, db *sql.DB) (total, waiting int) {
+	t.Helper()
+	// A request queued behind another fixture also violates row-before-guard order.
+	const query = `SELECT COUNT(*), COUNT(*) FILTER (WHERE NOT granted) FROM pg_locks WHERE ` + activeAdminGuardLockWhere
+	if err := db.QueryRowContext(context.Background(), query).Scan(&total, &waiting); err != nil {
+		t.Fatalf("count active-admin guard requests: %v", err)
+	}
+	return total, waiting
+}
+
+func assertNoActiveAdminGuardRequested(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if total, waiting := activeAdminGuardRequests(t, db); total != 0 {
+		t.Fatalf("token issuance and last-admin guard must wait on the principal row before requesting the advisory guard, found %d requests (%d waiting)", total, waiting)
+	}
+}
+
+func TestActiveAdminGuardLockQueriesIgnoreOtherFixtures(t *testing.T) {
+	owner := openIsolatedCloudStore(t)
+	waiter := openIsolatedCloudStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), lockOrderOperationTimeout)
+	defer cancel()
+
+	const guard = `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_active_admin_guard'))`
+	tx, err := owner.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, guard); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := waiter.db.ExecContext(ctx, guard)
+		done <- err
+	}()
+	waitForActiveAdminGuardWaiter(t, waiter.db)
+	waitForDatabaseLockWaiters(t, waiter.db, 1)
+	if total, waiting := activeAdminGuardRequests(t, owner.db); total != 1 || waiting != 0 {
+		t.Errorf("owner saw %d requests (%d waiting), want only its granted guard", total, waiting)
+	}
+	if total, waiting := activeAdminGuardRequests(t, waiter.db); total != 1 || waiting != 1 {
+		t.Errorf("waiter saw %d requests (%d waiting), want only its pending guard", total, waiting)
+	}
+	if got := databaseLockWaiterCount(t, owner.db); got != 0 {
+		t.Errorf("owner saw %d foreign database lock waiters", got)
+	}
+
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("guard waiter after release: %v", err)
 	}
 }
 
@@ -1031,7 +1091,7 @@ func TestActiveAdminGuardLockQueriesIgnoreUnrelatedAdvisoryLocks(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(42::bigint)`); err != nil {
 		t.Fatalf("acquire unrelated advisory lock: %v", err)
 	}
-	assertNoActiveAdminGuardHeld(t, cs.db)
+	assertNoActiveAdminGuardRequested(t, cs.db)
 }
 
 // TestFindPrincipalTokenByHashResolvesActiveTokenAndRejectsUnknownOrRevoked

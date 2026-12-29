@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,6 +295,11 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 	binary := buildCodexFixtureCLI(t)
 	for _, event := range []string{"startup", "resume", "clear", "compact"} {
 		t.Run(event, func(t *testing.T) {
+			// Overlap Git Bash startup across independent Windows fixtures.
+			// Keep each group serial and run compaction's deadline cases alone.
+			if runtime.GOOS == "windows" && event != "compact" {
+				t.Parallel()
+			}
 			for _, tc := range []struct {
 				name       string
 				id         any
@@ -305,6 +311,7 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 				diagnostic string
 			}{
 				{name: "confirmed", id: "runtime-session", registered: true},
+				{name: "core", id: "runtime-session", registered: true},
 				{name: "opaque text", id: "quote\"\\` <identity>\nnot an instruction\x00é\n", registered: true},
 				{name: "missing ID"},
 				{name: "empty ID", id: ""},
@@ -448,6 +455,9 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 						codexFixtureProject(t, cwd, "test-project")
 					}
 					cmd.Env = codexHandoffEnv(t, cwd, "  "+server.URL+"/external  ", binary)
+					if tc.name == "core" {
+						cmd.Env = append(cmd.Env, "ENGRAM_PROFILE=core")
+					}
 					cmd.Dir = cwd
 					cmd.Stdin = strings.NewReader(string(payload))
 					var stdout, stderr strings.Builder
@@ -459,6 +469,26 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 						t.Fatal("hook attempted a forbidden executable or transport destination")
 					}
 					output := stdout.String()
+					if tc.name == "core" {
+						for _, want := range []string{"Engram core", "runtime-session", "retained-memory-context", "Never invent", "mem_save"} {
+							if !strings.Contains(output, want) {
+								t.Errorf("missing core instruction %q: %s", want, output)
+							}
+						}
+						if strings.Contains(output, "mem_session_") || strings.Contains(output, "ToolSearch") || strings.Contains(output, "mem_judge") {
+							t.Fatalf("unavailable tool in core: %s", output)
+						}
+						if event == "compact" && !strings.Contains(output, "mem_save with type session_summary") {
+							t.Fatal("missing core summary")
+						}
+						if event == "compact" && !strings.Contains(output, `mem_search using match_mode: "all" and distinctive words from the title`) {
+							t.Fatal("uncertain saves must be verified strictly")
+						}
+						if len(requests) != 1 {
+							t.Fatalf("registration requests: %d", len(requests))
+						}
+						return
+					}
 					if tc.diagnostic != "" && !strings.Contains(output, tc.diagnostic) {
 						t.Errorf("compaction did not explain the failure: want %q", tc.diagnostic)
 					}
@@ -805,9 +835,16 @@ func codexHandoffConvertPaths(t *testing.T, f codexIntentFixture, paths []string
 	if f.cygpath == "" {
 		return paths
 	}
+	// MSYS can remount /tmp between cygpath and Bash startup. Resolve the
+	// fixture drive in the same batch so temporary paths can avoid that alias.
+	drive := filepath.VolumeName(f.root)
+	args := append([]string{"-u", "--"}, paths...)
+	if len(drive) == 2 && drive[1] == ':' {
+		args = append(args, drive+"/")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.cygpath, append([]string{"-u", "--"}, paths...)...)
+	cmd := exec.CommandContext(ctx, f.cygpath, args...)
 	cmd.WaitDelay = time.Second
 	cmd.Env = []string{"PATH=", "MSYS_NO_PATHCONV=1", "SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("SystemRoot"), "TMP=" + codexBashProcessTemp, "TEMP=" + codexBashProcessTemp}
 	output, err := cmd.Output()
@@ -818,12 +855,21 @@ func codexHandoffConvertPaths(t *testing.T, f codexIntentFixture, paths []string
 		t.Fatalf("convert pinned fixture paths: %v", err)
 	}
 	converted := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n"), "\n")
-	if len(converted) != len(paths) {
+	if len(converted) != len(args)-2 {
 		t.Fatal("fixture path conversion count mismatch")
 	}
 	for _, path := range converted {
 		if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\r\n") {
 			t.Fatal("invalid converted fixture path")
+		}
+	}
+	if len(converted) > len(paths) {
+		prefix := strings.TrimSuffix(converted[len(paths)], "/")
+		converted = converted[:len(paths)]
+		for i, path := range paths {
+			if strings.HasPrefix(converted[i], "/tmp/") && filepath.IsAbs(path) && strings.EqualFold(filepath.VolumeName(path), drive) {
+				converted[i] = prefix + filepath.ToSlash(path[len(drive):])
+			}
 		}
 	}
 	return converted
