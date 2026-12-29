@@ -148,6 +148,9 @@ func (s *CloudServer) handleMutationPush(w http.ResponseWriter, r *http.Request)
 			// authorizeProjectScope already wrote the 403 response.
 			return
 		}
+		if !s.allowDirectPilotWrite(w, r.Context(), entry.Project) {
+			return
+		}
 	}
 
 	// REQ-414: Resolve primary project from request body (first entry).

@@ -9,7 +9,6 @@ import (
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud"
 	cloudauth "github.com/Gentleman-Programming/engram/v3/internal/cloud/auth"
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud/cloudserver"
-	"github.com/Gentleman-Programming/engram/v3/internal/cloud/cloudstore"
 	engramsync "github.com/Gentleman-Programming/engram/v3/internal/sync"
 )
 
@@ -46,7 +45,7 @@ func (a runtimeOptionResolvingAuthenticator) ResolveBearerToken(_ context.Contex
 
 type runtimeOptionDenyingGrantStore struct{}
 
-func (runtimeOptionDenyingGrantStore) ListProjectGrants(context.Context, string) ([]cloudstore.ProjectGrant, error) {
+func (runtimeOptionDenyingGrantStore) ListAuthorizedProjects(context.Context, string) ([]string, error) {
 	return nil, nil
 }
 

@@ -1346,7 +1346,17 @@ func cmdMCP(cfg store.Config) {
 	}
 	defer stopAutosync()
 
-	mcpCfg := mcp.MCPConfig{DefaultProject: projectOverride, Version: version}
+	mcpCfg := mcp.MCPConfig{
+		DefaultProject: projectOverride,
+		Version:        version,
+		LearningClient: func() (*remote.LearningClient, error) {
+			cc, err := resolveCloudRuntimeConfig(cfg)
+			if err != nil {
+				return nil, errors.New("no se pudo leer la configuración de Engram Cloud")
+			}
+			return remote.NewLearningClient(cc.ServerURL, cc.Token)
+		},
+	}
 	allowlist := resolveMCPTools(toolsFilter)
 	mcpSrv := newMCPServerWithConfig(s, mcpCfg, allowlist)
 

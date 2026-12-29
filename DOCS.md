@@ -1093,6 +1093,42 @@ Cloud server startup fails closed when the token is missing unless `ENGRAM_CLOUD
 `ENGRAM_CLOUD_INSECURE_NO_AUTH=1` cannot be combined with `ENGRAM_CLOUD_TOKEN`.
 Cloud server always requires `ENGRAM_CLOUD_ALLOWED_PROJECTS` (comma-separated), including insecure mode, so project scope remains server-enforced.
 `ENGRAM_CLOUD_TOKEN` + `ENGRAM_CLOUD_ALLOWED_PROJECTS` are server-side requirements for authenticated mode and must be configured before `engram cloud serve` (or compose startup).
+
+`ENGRAM_CLOUD_APPROVAL_PILOT=1` enables the dashboard approval queue for
+`piloto-producto`. A managed member with access to the project uses
+**Compartir aprendizaje**. The server applies the project's policy and reports
+whether the memory was published or sent for review. A managed administrator
+configures that policy in the administrative screen **Configurar política de
+publicación**, linked from the project's approval queue.
+
+Clients can explicitly share a learning with
+`POST /api/projects/piloto-producto/learning` and JSON `{"title":"…","body":"…"}`.
+The response is `202` with `status: "pending_approval"` or `201` with
+`status: "published"`. Ordinary chunk and mutation uploads still return
+`approval_required` while the project requires review. Pending proposals remain
+separate from synchronized memories until approved, including after a mode
+change. Other projects use their normal sync behavior.
+
+In the stdio MCP, `mem_share_learning(project, title, content)` sends an
+explicitly selected learning to this Cloud endpoint using the configured Cloud
+server URL and individual token. It returns a submission ID and publication
+status. It is separate from local `mem_save` and does not enable autosync.
+When running a filtered tool set, enable it explicitly with
+`engram mcp --tools=agent,mem_share_learning`.
+
+For the pilot, an authorized project administrator can also use
+`mem_list_proposals(project)` and `mem_approve_proposal(project, proposal_id)`
+without opening the dashboard. Enable these tools explicitly with
+`engram mcp --tools=mem_list_proposals,mem_approve_proposal` and a managed admin
+token. They call `GET /api/projects/piloto-producto/proposals` and
+`POST /api/projects/piloto-producto/proposals/{id}/approve`. The list contains
+up to 100 pending items. The server verifies both the admin role and the
+project grant on each call.
+
+Managed identities can inherit project access through product group membership.
+Dashboard and synchronization resolve direct and inherited access on each request.
+The managed-user grant screens continue to show direct grants. Product groups
+in this pilot are configured by the deployment operator.
 Authenticated mode also requires an explicit non-default `ENGRAM_JWT_SECRET`; implicit development defaults are rejected.
 Dashboard requests support browser login in authenticated mode: use `/dashboard/login` to exchange the bearer token for an HttpOnly dashboard cookie scoped to `/dashboard`. Protected `/dashboard/*` HTML routes require that cookie and do **not** treat raw `Authorization: Bearer ...` headers as an authenticated browser session. Sync API routes (`/sync/pull`, `/sync/pull/{chunkID}`, `/sync/push`, `/sync/mutations/push`, `/sync/mutations/pull`, `/sync/session-authorities`, `/sync/prompt-pair-claims`) remain header-auth only. For cloud authenticated sync and admin requests, the Authorization parser trims outer whitespace and requires exactly two whitespace-delimited fields: a case-insensitive `Bearer` scheme and one credential. Tabs or multiple spaces between fields are accepted; whitespace embedded in the credential and a scheme glued to the credential are rejected. This describes field separation, not an RFC credential-character grammar; it does not describe the local `ENGRAM_HTTP_TOKEN` parser. In insecure mode (`ENGRAM_CLOUD_INSECURE_NO_AUTH=1` + no `ENGRAM_CLOUD_TOKEN`), dashboard auth is bypassed and `/dashboard/login` redirects to `/dashboard/`.
 

@@ -29,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gentleman-Programming/engram/v3/internal/agentops"
+	"github.com/Gentleman-Programming/engram/v3/internal/cloud/remote"
 	"github.com/Gentleman-Programming/engram/v3/internal/diagnostic"
 	"github.com/Gentleman-Programming/engram/v3/internal/hostbind"
 	projectpkg "github.com/Gentleman-Programming/engram/v3/internal/project"
@@ -45,6 +46,8 @@ const (
 
 // MCPConfig holds configuration for the MCP server.
 type MCPConfig struct {
+	LearningClient func() (*remote.LearningClient, error)
+
 	// Version is the binary version reported during the MCP handshake.
 	// An empty value defaults to "dev" for callers without build metadata.
 	Version string
@@ -488,6 +491,16 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 // the handlers are never exposed or invoked, and no write worker is started.
 func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowlist map[string]bool, activity *SessionActivity, writeQueue *writeQueue) {
 	registerConsolidate(srv, s, allowlist, writeQueue)
+	if cfg.LearningClient != nil {
+		registerShareLearning(srv, func(ctx context.Context, project, title, content string) (remote.LearningReceipt, error) {
+			client, err := cfg.LearningClient()
+			if err != nil {
+				return remote.LearningReceipt{}, err
+			}
+			return client.ShareLearning(ctx, project, title, content)
+		}, allowlist)
+		registerProposalReview(srv, cfg.LearningClient, allowlist)
+	}
 
 	// ─── mem_search (profile: agent, core — always in context) ─────────
 	if shouldRegister("mem_search", allowlist) {

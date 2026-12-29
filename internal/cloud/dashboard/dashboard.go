@@ -45,6 +45,7 @@ type MountConfig struct {
 	ClearSessionCookie    func(w http.ResponseWriter, r *http.Request)
 	IsAdmin               func(r *http.Request) bool
 	CanManageManagedUsers func(r *http.Request) bool
+	ShowApprovalPilot     func(r *http.Request) bool
 	GetDisplayName        func(r *http.Request) string
 	Store                 DashboardStore
 	// StoreForRequest returns an immutable, request-owned view over Store for
@@ -598,6 +599,9 @@ func (h *handlers) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	component := ProjectDetailPage(project, stats, ctrl)
+	if project == cloudstore.ApprovalPilotProject && h.cfg.ShowApprovalPilot != nil && h.cfg.ShowApprovalPilot(r) {
+		component = ProjectWithApprovalPilot(component, p.IsAdmin())
+	}
 	renderComponent(w, r, Layout("Project Detail", p.DisplayName(), "projects", p.IsAdmin(), h.cfg.Version, component))
 }
 
