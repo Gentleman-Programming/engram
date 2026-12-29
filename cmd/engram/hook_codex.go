@@ -30,10 +30,25 @@ const corePromptBootstrap = "Engram core is active. Use mem_context only when pr
 const codexToolSearchMessage = "CRITICAL FIRST ACTION — Execute this ToolSearch NOW before responding to the user:\nselect:mcp__engram__mem_save,mcp__engram__mem_search,mcp__engram__mem_context,mcp__engram__mem_session_summary,mcp__engram__mem_session_start,mcp__engram__mem_session_end,mcp__engram__mem_get_observation,mcp__engram__mem_suggest_topic_key,mcp__engram__mem_capture_passive,mcp__engram__mem_save_prompt,mcp__engram__mem_update,mcp__engram__mem_current_project,mcp__engram__mem_judge\n\nAfter loading tools, call mem_context to check for prior session history before responding."
 
 type codexPromptInput struct {
-	CWD       string `json:"cwd"`
-	SessionID string `json:"session_id"`
-	Prompt    string `json:"prompt"`
-	ToolName  string `json:"tool_name"`
+	CWD       string          `json:"cwd"`
+	SessionID string          `json:"session_id"`
+	Prompt    string          `json:"prompt"`
+	Event     string          `json:"hook_event_name"`
+	ToolInput json.RawMessage `json:"tool_input"`
+}
+
+// mayRegister names the only events allowed to register a host session that
+// SessionStart missed. Adapters forward every payload to the same resolve
+// action, so SubagentStop, compaction and unnamed events stay read-only.
+func (in codexPromptInput) mayRegister() bool {
+	switch in.Event {
+	case "UserPromptSubmit":
+		return strings.TrimSpace(in.Prompt) != ""
+	case "PreToolUse":
+		var arguments map[string]json.RawMessage
+		return json.Unmarshal(in.ToolInput, &arguments) == nil && arguments != nil
+	}
+	return false
 }
 
 func cmdCodexUserPromptSubmit() {
@@ -88,7 +103,7 @@ func runCodexUserPromptSubmit(input []byte, baseURL, stateDir string, now func()
 		return fallback
 	}
 	project := selection.name
-	effective, _ := codexResolveOrRegister(ctx, client, baseURL, in.SessionID, in.CWD, selection)
+	effective, _ := codexResolveOrRegister(ctx, client, baseURL, in, selection)
 	if effective == "" {
 		return fallback
 	}
@@ -221,20 +236,23 @@ func codexRuntimeResult(ctx context.Context, client *http.Client, base, host, cw
 
 // codexResolveOrRegister recovers a host whose SessionStart never reached the
 // server (#2600). The core gives the same "not registered" answer for an ended
-// session, so only an absent row registers, and without resume: if the session
-// ends meanwhile, the core refuses it instead of creating a continuation.
-func codexResolveOrRegister(ctx context.Context, client *http.Client, base, host, cwd string, selection hookProjectSelection) (string, string) {
-	id, reason := codexRuntimeResult(ctx, client, base, host, cwd, selection.name, "resolve")
-	if reason != codexSessionNotRegisteredReason {
+// session, so an ended row is refused here, and registration never asks for
+// resume: if the session ends meanwhile, the core refuses it too. A row that
+// appeared since the first answer came from a concurrent hook; the second
+// resolution applies the core's own ownership checks to it.
+func codexResolveOrRegister(ctx context.Context, client *http.Client, base string, in codexPromptInput, selection hookProjectSelection) (string, string) {
+	id, reason := codexRuntimeResult(ctx, client, base, in.SessionID, in.CWD, selection.name, "resolve")
+	if reason != codexSessionNotRegisteredReason || !in.mayRegister() {
 		return id, reason
 	}
-	if _, known, err := hookSessionOwnerProject(ctx, client, base, host); known || err != nil {
+	root, known, err := hookSessionOwnerProject(ctx, client, base, in.SessionID)
+	if err != nil || (known && root.EndedAt != nil) {
 		return "", reason
 	}
-	if hookRegisterSession(ctx, client, base, host, selection, cwd, false) != nil {
+	if !known && hookRegisterSession(ctx, client, base, in.SessionID, selection, in.CWD, false) != nil {
 		return "", reason
 	}
-	return codexRuntimeResult(ctx, client, base, host, cwd, selection.name, "resolve")
+	return codexRuntimeResult(ctx, client, base, in.SessionID, in.CWD, selection.name, "resolve")
 }
 
 func codexRuntimeRequest(ctx context.Context, client *http.Client, base, host string, scope map[string]string, operation string) (string, string, bool) {
@@ -362,13 +380,7 @@ func runCodexLifecycleResult(ctx context.Context, action string, data []byte, ba
 	case "codex-register":
 		return codexLifecycleResult{SessionID: codexRegisterAt(ctx, client, base, in.SessionID, in.CWD, selection)}
 	case "codex-resolve":
-		// Shell adapters share this action. Only a user prompt or a tool call may
-		// register; SubagentStop and compaction must keep resolving read-only.
-		if in.ToolName != "" || in.Prompt != "" {
-			id, reason := codexResolveOrRegister(ctx, client, base, in.SessionID, in.CWD, selection)
-			return codexLifecycleResult{SessionID: id, Project: selection.name, reason: reason}
-		}
-		id, reason := codexRuntimeResult(ctx, client, base, in.SessionID, in.CWD, selection.name, "resolve")
+		id, reason := codexResolveOrRegister(ctx, client, base, in, selection)
 		return codexLifecycleResult{SessionID: id, Project: selection.name, reason: reason}
 	case "codex-session-end":
 		_ = codexRuntimeAt(ctx, client, base, in.SessionID, in.CWD, selection.name, "end")

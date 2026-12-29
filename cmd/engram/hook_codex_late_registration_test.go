@@ -24,6 +24,7 @@ type codexLateFixture struct {
 	url, cwd      string
 	down          atomic.Bool
 	stallResolve  atomic.Bool
+	lateStart     atomic.Bool
 	registrations atomic.Int32
 }
 
@@ -56,6 +57,13 @@ func newCodexLateFixture(t *testing.T) *codexLateFixture {
 			f.registrations.Add(1)
 		}
 		production.ServeHTTP(w, r)
+		// A SessionStart that lands right after the first "not registered" answer.
+		if r.URL.Path == "/runtime-sessions/resolve" && f.lateStart.CompareAndSwap(true, false) {
+			body, _ := json.Marshal(map[string]any{"id": "host", "project": "late-project", "directory": f.cwd, "resume": true})
+			start := httptest.NewRequest(http.MethodPost, "/sessions", bytes.NewReader(body))
+			start.Header.Set("Content-Type", "application/json")
+			production.ServeHTTP(httptest.NewRecorder(), start)
+		}
 	}))
 	t.Cleanup(endpoint.Close)
 	f.url = endpoint.URL
@@ -114,10 +122,10 @@ var codexLateRoutes = []struct {
 	unbound      string // stdout while it is not
 }{
 	{"PreToolUse", "codex-pre-tool-use",
-		map[string]any{"tool_name": "mcp__engram__mem_save", "tool_input": map[string]any{"title": "late", "content": "late", "session_id": "forged"}},
+		map[string]any{"hook_event_name": "PreToolUse", "tool_name": "mcp__engram__mem_save", "tool_input": map[string]any{"title": "late", "content": "late", "session_id": "forged"}},
 		`"permissionDecision":"allow","updatedInput":{"content":"late","session_id":"host","title":"late"}`, `"permissionDecision":"deny"`},
-	{"native UserPromptSubmit", "codex-user-prompt-submit", map[string]any{"prompt": "late prompt"}, "", ""},
-	{"shell UserPromptSubmit", "codex-resolve", map[string]any{"prompt": "late prompt"}, `{"session_id":"host"}`, ""},
+	{"native UserPromptSubmit", "codex-user-prompt-submit", map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "late prompt"}, "", ""},
+	{"shell UserPromptSubmit", "codex-resolve", map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "late prompt"}, `{"session_id":"host"}`, ""},
 }
 
 func TestCodexLateRegistrationAfterMissedSessionStart(t *testing.T) {
@@ -150,6 +158,26 @@ func TestCodexLateRegistrationAfterMissedSessionStart(t *testing.T) {
 			}
 			if route.action == "codex-user-prompt-submit" {
 				if _, prompts := f.request(http.MethodGet, "/prompts/recent?project=late-project", ""); !strings.Contains(prompts, `"session_id":"host"`) {
+					t.Fatalf("prompt was not captured: %s", prompts)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexLateRegistrationAcceptsConcurrentSessionStart(t *testing.T) {
+	for _, route := range codexLateRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			f := newCodexLateFixture(t)
+			f.lateStart.Store(true)
+			if output := f.hook(route.action, route.extra); !strings.Contains(output, route.bound) {
+				t.Fatalf("stdout = %q, want %q", output, route.bound)
+			}
+			if got := f.registrations.Load(); got != 0 {
+				t.Fatalf("hook attempted %d registrations", got)
+			}
+			if route.action == "codex-user-prompt-submit" {
+				if _, prompts := f.request(http.MethodGet, "/prompts/recent?project=late-project", ""); !strings.Contains(prompts, "late prompt") {
 					t.Fatalf("prompt was not captured: %s", prompts)
 				}
 			}
@@ -195,6 +223,28 @@ func TestCodexLateRegistrationRefusals(t *testing.T) {
 				}
 				if status, body := f.request(http.MethodGet, "/sessions/host:resume:2", ""); status != http.StatusNotFound {
 					t.Fatalf("a continuation was created: %d %s", status, body)
+				}
+			})
+		}
+	}
+	for name, extra := range map[string]map[string]any{
+		"SubagentStop":     {"hook_event_name": "SubagentStop", "prompt": "p", "tool_name": "t", "tool_input": map[string]any{}},
+		"compaction":       {"hook_event_name": "SessionStart", "source": "compact", "prompt": "p"},
+		"unnamed event":    {"prompt": "p", "tool_name": "t", "tool_input": map[string]any{}},
+		"empty prompt":     {"hook_event_name": "UserPromptSubmit", "prompt": " "},
+		"null arguments":   {"hook_event_name": "PreToolUse", "tool_name": "mcp__engram__mem_save", "tool_input": nil},
+		"array arguments":  {"hook_event_name": "PreToolUse", "tool_name": "mcp__engram__mem_save", "tool_input": []string{"x"}},
+		"scalar arguments": {"hook_event_name": "PreToolUse", "tool_name": "mcp__engram__mem_save", "tool_input": "x"},
+		"no arguments":     {"hook_event_name": "PreToolUse", "tool_name": "mcp__engram__mem_save"},
+	} {
+		for _, action := range []string{"codex-resolve", "codex-user-prompt-submit", "codex-pre-tool-use"} {
+			t.Run(name+"/"+action, func(t *testing.T) {
+				f := newCodexLateFixture(t)
+				if output := f.hook(action, extra); strings.Contains(output, `"session_id"`) {
+					t.Fatalf("stdout = %q, want no binding", output)
+				}
+				if status, body := f.request(http.MethodGet, "/sessions/host", ""); status != http.StatusNotFound || f.registrations.Load() != 0 {
+					t.Fatalf("registered: %d %s", status, body)
 				}
 			})
 		}
