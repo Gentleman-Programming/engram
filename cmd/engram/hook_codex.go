@@ -33,6 +33,7 @@ type codexPromptInput struct {
 	CWD       string `json:"cwd"`
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt"`
+	ToolName  string `json:"tool_name"`
 }
 
 func cmdCodexUserPromptSubmit() {
@@ -87,7 +88,7 @@ func runCodexUserPromptSubmit(input []byte, baseURL, stateDir string, now func()
 		return fallback
 	}
 	project := selection.name
-	effective := codexRuntimeAt(ctx, client, baseURL, in.SessionID, in.CWD, project, "resolve")
+	effective, _ := codexResolveOrRegister(ctx, client, baseURL, in.SessionID, in.CWD, selection)
 	if effective == "" {
 		return fallback
 	}
@@ -218,6 +219,24 @@ func codexRuntimeResult(ctx context.Context, client *http.Client, base, host, cw
 	return id, reason
 }
 
+// codexResolveOrRegister recovers a host whose SessionStart never reached the
+// server (#2600). The core gives the same "not registered" answer for an ended
+// session, so only an absent row registers, and without resume: if the session
+// ends meanwhile, the core refuses it instead of creating a continuation.
+func codexResolveOrRegister(ctx context.Context, client *http.Client, base, host, cwd string, selection hookProjectSelection) (string, string) {
+	id, reason := codexRuntimeResult(ctx, client, base, host, cwd, selection.name, "resolve")
+	if reason != codexSessionNotRegisteredReason {
+		return id, reason
+	}
+	if _, known, err := hookSessionOwnerProject(ctx, client, base, host); known || err != nil {
+		return "", reason
+	}
+	if hookRegisterSession(ctx, client, base, host, selection, cwd, false) != nil {
+		return "", reason
+	}
+	return codexRuntimeResult(ctx, client, base, host, cwd, selection.name, "resolve")
+}
+
 func codexRuntimeRequest(ctx context.Context, client *http.Client, base, host string, scope map[string]string, operation string) (string, string, bool) {
 	const failure = "Codex host session resolution could not be confirmed"
 	body, _ := json.Marshal(scope)
@@ -343,6 +362,12 @@ func runCodexLifecycleResult(ctx context.Context, action string, data []byte, ba
 	case "codex-register":
 		return codexLifecycleResult{SessionID: codexRegisterAt(ctx, client, base, in.SessionID, in.CWD, selection)}
 	case "codex-resolve":
+		// Shell adapters share this action. Only a user prompt or a tool call may
+		// register; SubagentStop and compaction must keep resolving read-only.
+		if in.ToolName != "" || in.Prompt != "" {
+			id, reason := codexResolveOrRegister(ctx, client, base, in.SessionID, in.CWD, selection)
+			return codexLifecycleResult{SessionID: id, Project: selection.name, reason: reason}
+		}
 		id, reason := codexRuntimeResult(ctx, client, base, in.SessionID, in.CWD, selection.name, "resolve")
 		return codexLifecycleResult{SessionID: id, Project: selection.name, reason: reason}
 	case "codex-session-end":

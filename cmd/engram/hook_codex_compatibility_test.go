@@ -38,6 +38,13 @@ func TestCodexGuardCoreCompatibility(t *testing.T) {
 					_, _ = io.WriteString(w, tc.health)
 				case "/project/current":
 					_, _ = io.WriteString(w, `{"project":"test","project_source":"config"}`)
+				case "/sessions/host":
+					http.NotFound(w, r)
+				case "/sessions":
+					if tc.name != "unregistered" {
+						t.Errorf("registration after %s", tc.name)
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
 				case "/runtime-sessions/resolve":
 					requests++
 					w.WriteHeader(tc.resolveStatus)

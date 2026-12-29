@@ -42,7 +42,8 @@ Engram trusts the **agent** to decide what's worth remembering — not a firehos
 ## Session Lifecycle
 
 Codex runtime identity is core-owned: startup registers a resumable root, while
-writes, prompt capture and compaction resolve an existing active identity.
+writes, prompt capture and compaction resolve an existing active identity. Writes
+and prompt capture also register a host whose startup never reached the server.
 Runtime closing resolves and ends atomically without creating a continuation.
 Both root and continuation must satisfy existing project-sharing policy, exact
 ownership and canonical worktree; equivalent directory spelling is accepted without rewriting

@@ -802,7 +802,7 @@ func TestCodexUserPromptFirstPromptPersistsThroughServer(t *testing.T) {
 		wantPersist bool
 	}{
 		{"registered", "first prompt survives", true},
-		{"missing", "unknown session must not persist", false},
+		{"missing", "late session registers before persisting", true},
 		{"mismatched", "wrong project must not persist", false},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
