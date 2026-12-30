@@ -128,7 +128,7 @@ func changeDashboardGroup(w http.ResponseWriter, r *http.Request, store dashboar
 	if !parseDashboardMutationForm(w, r) {
 		return
 	}
-	ctx := r.Context()
+	ctx := cloudstore.WithManagedGroupPeer(r.Context(), webIP(r))
 	id, action := r.PathValue("groupID"), r.PathValue("action")
 	var err error
 	switch action {

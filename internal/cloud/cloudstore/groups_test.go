@@ -2,6 +2,7 @@ package cloudstore
 
 import (
 	"errors"
+	"net/netip"
 	"reflect"
 	"testing"
 )
@@ -96,7 +97,15 @@ func TestEffectiveProjectGroups(t *testing.T) {
 }
 
 func TestGroupAuditAndAdminBoundary(t *testing.T) {
+	t.Run("non-web", func(t *testing.T) { testGroupAudit(t, "dashboard") })
+	t.Run("managed", func(t *testing.T) { testGroupAudit(t, "managed_web") })
+}
+
+func testGroupAudit(t *testing.T, source string) {
 	ctx := t.Context()
+	if source == "managed_web" {
+		ctx = WithManagedGroupPeer(ctx, netip.MustParseAddr("192.0.2.3"))
+	}
 	cs := openIsolatedCloudStore(t)
 	check := func(err error) {
 		t.Helper()
@@ -135,9 +144,13 @@ func TestGroupAuditAndAdminBoundary(t *testing.T) {
 	}
 	check(cs.RevokeGroupProject(ctx, actor, id, "DOCS"))
 	check(cs.RemoveGroupMember(ctx, actor, id, target))
+	_, err = cs.db.ExecContext(ctx, `ALTER TABLE cloud_auth_audit_log DROP CONSTRAINT reject_group_delete`)
+	check(err)
+	check(cs.DeleteGroup(ctx, actor, id))
 	events, err := cs.ListAuthAuditEvents(ctx, AuthAuditQuery{})
 	check(err)
 	want := []struct{ action, member, project string }{
+		{"group.delete", "", ""},
 		{"group.member.remove", target, ""},
 		{"group.project.revoke", "", "docs"},
 		{"group.project.grant", "", "docs"},
@@ -148,9 +161,13 @@ func TestGroupAuditAndAdminBoundary(t *testing.T) {
 	if len(events) != len(want) {
 		t.Fatalf("events %+v", events)
 	}
+	metadata := map[string]any{"group_id": id}
+	if source == "managed_web" {
+		metadata["ip"] = "192.0.2.3"
+	}
 	for i, w := range want {
 		e := events[i]
-		if e.Action != w.action || e.TargetPrincipalID != w.member || e.Project != w.project || e.ActorPrincipalID != actor || e.ActorSource != "dashboard" || e.Outcome != "success" || !reflect.DeepEqual(e.Metadata, map[string]any{"group_id": id}) {
+		if e.Action != w.action || e.TargetPrincipalID != w.member || e.Project != w.project || e.ActorPrincipalID != actor || e.ActorSource != source || e.Outcome != "success" || !reflect.DeepEqual(e.Metadata, metadata) {
 			t.Fatalf("event %d: %+v", i, e)
 		}
 	}

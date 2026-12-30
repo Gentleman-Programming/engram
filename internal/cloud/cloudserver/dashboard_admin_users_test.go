@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -127,7 +128,7 @@ func TestDashboardCreateManagedUserSucceedsRedirectsAndAudits(t *testing.T) {
 	if event.Action != authAuditActionUserCreate || event.Outcome != authAuditOutcomeSuccess {
 		t.Fatalf("unexpected audit event for dashboard user create: %+v", event)
 	}
-	if event.ActorPrincipalID != "p-admin" {
+	if event.ActorPrincipalID != "p-admin" || event.Metadata["username"] != "newuser" || event.Metadata["ip"] != nil {
 		t.Fatalf("expected dashboard-created-user audit actor to be the managed admin, got %+v", event)
 	}
 	assertNoSensitiveAuditMetadata(t, event)
@@ -218,6 +219,40 @@ func TestDashboardManagedUserDetailPageDisabledUserHidesTokenCreateForm(t *testi
 	}
 	if !strings.Contains(body, "Enable this managed user before creating a managed token.") {
 		t.Fatalf("expected inline disabled-user token creation guidance, body=%q", body)
+	}
+}
+
+func TestDashboardAdminAuditIP(t *testing.T) {
+	s, _, store, cookie := provisionalServer(t)
+	for _, tc := range []struct {
+		path, body, action, target, project string
+		extra                               map[string]any
+	}{
+		{"", "username=private&role=member", authAuditActionUserCreate, "p-user-private", "", map[string]any{"kind": "human", "role": "member"}},
+		{"/43/disable", "", authAuditActionUserDisable, "43", "", map[string]any{"enabled": false}},
+		{"/43/enable", "", authAuditActionUserEnable, "43", "", map[string]any{"enabled": true}},
+		{"/43/grants", "project=docs", authAuditActionGrantCreate, "43", "docs", map[string]any{"project": "docs"}},
+		{"/43/grants/docs/revoke", "", authAuditActionGrantRevoke, "43", "docs", map[string]any{"project": "docs"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			n := len(store.auditEvents)
+			r := httptest.NewRequest("POST", "https://example.com/dashboard/admin/users"+tc.path, strings.NewReader(tc.body+"&actor=44&password=private"))
+			r.AddCookie(cookie)
+			r.RemoteAddr = "[2001:db8::1]:4321"
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("X-Forwarded-For", "192.0.2.90")
+			r.Header.Set("Forwarded", "for=192.0.2.91")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			if w.Code != 303 || len(store.auditEvents) != n+1 {
+				t.Fatalf("status %d, added events %d", w.Code, len(store.auditEvents)-n)
+			}
+			e := store.auditEvents[n]
+			tc.extra["ip"] = "2001:db8::1"
+			if e.ActorPrincipalID != "42" || e.ActorSource != "managed_web" || e.Action != tc.action || e.TargetPrincipalID != tc.target || e.Project != tc.project || e.Outcome != "success" || !reflect.DeepEqual(e.Metadata, tc.extra) {
+				t.Errorf("unexpected audit: %+v", e)
+			}
+		})
 	}
 }
 

@@ -123,6 +123,16 @@ func (s *CloudServer) dashboardAdminLayout(r *http.Request, title string, compon
 	return dashboard.Layout(title, s.dashboardDisplayName(r), "admin", s.isDashboardAdmin(r), s.version, component)
 }
 
+func dashboardAuditMetadata(r *http.Request, actor cloudauth.Principal, metadata map[string]any) map[string]any {
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		delete(metadata, "username")
+		if peer := webIP(r); peer.IsValid() {
+			metadata["ip"] = peer.String()
+		}
+	}
+	return metadata
+}
+
 // handleDashboardCreateManagedUser handles POST /dashboard/admin/users.
 func (s *CloudServer) handleDashboardCreateManagedUser(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.requireManagedAdmin(w, r)
@@ -155,7 +165,7 @@ func (s *CloudServer) handleDashboardCreateManagedUser(w http.ResponseWriter, r 
 		http.Error(w, fmt.Sprintf("create user: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionUserCreate, user.PrincipalID, "", map[string]any{"kind": string(cloudauth.PrincipalKindHuman), "role": role, "username": username}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionUserCreate, user.PrincipalID, "", dashboardAuditMetadata(r, actor, map[string]any{"kind": string(cloudauth.PrincipalKindHuman), "role": role, "username": username})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -190,7 +200,7 @@ func (s *CloudServer) handleDashboardSetManagedUserEnabled(w http.ResponseWriter
 		http.Error(w, fmt.Sprintf("set user enabled: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, action, principalID, "", map[string]any{"enabled": enabled}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, action, principalID, "", dashboardAuditMetadata(r, actor, map[string]any{"enabled": enabled})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -438,7 +448,7 @@ func (s *CloudServer) handleDashboardCreateManagedGrant(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("create grant: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantCreate, principalID, project, map[string]any{"project": project}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantCreate, principalID, project, dashboardAuditMetadata(r, actor, map[string]any{"project": project})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -471,7 +481,7 @@ func (s *CloudServer) handleDashboardRevokeManagedGrant(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("revoke grant: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantRevoke, principalID, project, map[string]any{"project": project}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantRevoke, principalID, project, dashboardAuditMetadata(r, actor, map[string]any{"project": project})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}

@@ -17,30 +17,33 @@ type dashboardGroupSpy struct {
 	err   error
 }
 
-func (s *dashboardGroupSpy) record(args ...string) error {
+func (s *dashboardGroupSpy) record(ctx context.Context, args ...string) error {
+	if peer, ok := cloudstore.ManagedGroupPeer(ctx); !ok || peer.String() != "192.0.2.1" {
+		return errors.New("missing managed dashboard peer")
+	}
 	s.calls = append(s.calls, strings.Join(args, "/"))
 	return s.err
 }
-func (s *dashboardGroupSpy) CreateGroup(_ context.Context, a, n, d string) (string, error) {
-	return "7", s.record("create", a, n, d)
+func (s *dashboardGroupSpy) CreateGroup(ctx context.Context, a, n, d string) (string, error) {
+	return "7", s.record(ctx, "create", a, n, d)
 }
-func (s *dashboardGroupSpy) UpdateGroup(_ context.Context, a, id, n, d string) error {
-	return s.record("update", a, id, n, d)
+func (s *dashboardGroupSpy) UpdateGroup(ctx context.Context, a, id, n, d string) error {
+	return s.record(ctx, "update", a, id, n, d)
 }
-func (s *dashboardGroupSpy) DeleteGroup(_ context.Context, a, id string) error {
-	return s.record("delete", a, id)
+func (s *dashboardGroupSpy) DeleteGroup(ctx context.Context, a, id string) error {
+	return s.record(ctx, "delete", a, id)
 }
-func (s *dashboardGroupSpy) AddGroupMember(_ context.Context, a, id, u string) error {
-	return s.record("add", a, id, u)
+func (s *dashboardGroupSpy) AddGroupMember(ctx context.Context, a, id, u string) error {
+	return s.record(ctx, "add", a, id, u)
 }
-func (s *dashboardGroupSpy) RemoveGroupMember(_ context.Context, a, id, u string) error {
-	return s.record("remove", a, id, u)
+func (s *dashboardGroupSpy) RemoveGroupMember(ctx context.Context, a, id, u string) error {
+	return s.record(ctx, "remove", a, id, u)
 }
-func (s *dashboardGroupSpy) GrantGroupProject(_ context.Context, a, id, p string) error {
-	return s.record("grant", a, id, p)
+func (s *dashboardGroupSpy) GrantGroupProject(ctx context.Context, a, id, p string) error {
+	return s.record(ctx, "grant", a, id, p)
 }
-func (s *dashboardGroupSpy) RevokeGroupProject(_ context.Context, a, id, p string) error {
-	return s.record("revoke", a, id, p)
+func (s *dashboardGroupSpy) RevokeGroupProject(ctx context.Context, a, id, p string) error {
+	return s.record(ctx, "revoke", a, id, p)
 }
 func (s *dashboardGroupSpy) ListGroups(context.Context) ([]cloudstore.Group, error) {
 	return []cloudstore.Group{{ID: "7", Name: "Backend", Description: "API <team>", MemberIDs: []string{"43"}, Projects: []string{"docs"}}, {ID: "8", Name: "Frontend", MemberIDs: []string{"43"}, Projects: []string{"docs"}}}, s.err

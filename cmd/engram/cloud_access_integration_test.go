@@ -292,6 +292,9 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 		t.Fatalf("expected only the authorized push, got %d chunks", len(manifest.Chunks))
 	}
 	web("activity", "", member, 200)
+	auditEvents, err := store.ListAuthAuditEvents(ctx, cloudstore.AuthAuditQuery{})
+	check(err)
+	checkManagedAuditViews(t, web, admin, member, auditEvents, actor.PrincipalID, id, ids["desktop"], first, secrets)
 	replacement := issue()
 	if replacement == temporary {
 		t.Fatal("reissued the same password")

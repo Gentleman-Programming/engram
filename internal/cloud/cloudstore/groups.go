@@ -3,8 +3,22 @@ package cloudstore
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 )
+
+type managedGroupPeerKey struct{}
+
+// WithManagedGroupPeer carries the authenticated dashboard request's peer
+// to the transactional group audit. It does not grant administrator access.
+func WithManagedGroupPeer(ctx context.Context, peer netip.Addr) context.Context {
+	return context.WithValue(ctx, managedGroupPeerKey{}, peer)
+}
+
+func ManagedGroupPeer(ctx context.Context) (netip.Addr, bool) {
+	peer, ok := ctx.Value(managedGroupPeerKey{}).(netip.Addr)
+	return peer, ok
+}
 
 type Group struct {
 	ID          string
@@ -69,6 +83,12 @@ func (cs *CloudStore) changeGroup(ctx context.Context, actor string, event AuthA
 	}
 	event.ActorSource = "dashboard"
 	event.Metadata = map[string]any{"group_id": id}
+	if peer, managed := ManagedGroupPeer(ctx); managed {
+		event.ActorSource = "managed_web"
+		if peer.IsValid() {
+			event.Metadata["ip"] = peer.String()
+		}
+	}
 	if err := dashboardAudit(ctx, tx, event.TargetPrincipalID, event); err != nil {
 		return "", err
 	}

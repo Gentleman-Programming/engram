@@ -13,4 +13,6 @@ Sign in to the managed dashboard as an administrator and select **Audit Log** be
 
 **Export this page** downloads only the selected page with the same filters and order: `GET /dashboard/admin/audit/export.csv` or `GET /dashboard/admin/audit/export.json`. Each request reads the current log, so newer events can shift page boundaries. CSV prefixes possible spreadsheet formulas with an apostrophe; use the JSON array for original values.
 
+For user creation, enable/disable, provisional access, direct grants and group changes in the managed dashboard, `managed_web` identifies the authenticated session source. The IP is the immediate connection peer, not a value from `Forwarded` or `X-Forwarded-For`. Behind a reverse proxy, this is typically the proxy's IP, not the browser's.
+
 The view and downloads include event ID, UTC timestamp, actor, source, valid IP when available, action, target, project, group and token IDs, outcome and previous/new boolean values when recorded. They omit reasons, credentials and raw metadata. The dashboard cannot edit or delete events. Retention is unchanged.
