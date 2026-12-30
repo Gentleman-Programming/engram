@@ -772,6 +772,23 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			PRIMARY KEY (principal_id, project)
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_groups (
+			id BIGSERIAL PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+			description TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_group_members (
+			group_id BIGINT NOT NULL REFERENCES cloud_groups(id) ON DELETE CASCADE,
+			principal_id BIGINT NOT NULL REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
+			PRIMARY KEY (group_id, principal_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_group_members_principal ON cloud_group_members(principal_id)`,
+		`CREATE TABLE IF NOT EXISTS cloud_group_projects (
+			group_id BIGINT NOT NULL REFERENCES cloud_groups(id) ON DELETE CASCADE,
+			project TEXT NOT NULL CHECK (project <> ''),
+			PRIMARY KEY (group_id, project)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_group_projects_project ON cloud_group_projects(project)`,
 		`CREATE TABLE IF NOT EXISTS cloud_auth_audit_log (
 			id BIGSERIAL PRIMARY KEY,
 			occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

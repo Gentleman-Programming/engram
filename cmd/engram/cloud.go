@@ -138,6 +138,7 @@ func cloudRuntimeServerOptions(cfg cloud.Config, cs *cloudstore.CloudStore, allo
 		cloudserver.WithVersion(version),
 	}
 	if cfg.AuthMode == cloud.AuthManaged {
+		grantStore = cloudEffectiveGrantStore{store: cs}
 		options = append(options, cloudserver.WithManagedDashboard(cs, cfg.TOTPKey, cfg.BootstrapToken))
 	} else {
 		options = append(options,
