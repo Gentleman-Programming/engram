@@ -85,6 +85,11 @@ var newCloudRuntime = func(ctx context.Context, cfg cloud.Config) (cloudServerRu
 }
 
 func newCloudRuntimeWithReceipt(ctx context.Context, cfg cloud.Config, verifier *cloudstore.StartupReceiptVerifier) (cloudServerRuntime, error) {
+	token := strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_TOKEN"))
+	insecure := envBool("ENGRAM_CLOUD_INSECURE_NO_AUTH")
+	if err := validateCloudAuthMode(cfg, token, insecure); err != nil {
+		return nil, err
+	}
 	started := time.Now()
 	fmt.Fprintln(os.Stderr, "engram cloud startup: initializing PostgreSQL store and session index")
 	allowedProjects := normalizeAllowedProjects(cfg.AllowedProjects)
@@ -93,15 +98,20 @@ func newCloudRuntimeWithReceipt(ctx context.Context, cfg cloud.Config, verifier 
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "engram cloud startup: PostgreSQL store and session index initialized elapsed=%s\n", time.Since(started).Round(time.Millisecond))
+	if err := checkCloudBootstrap(ctx, cs, &cfg); err != nil {
+		_ = cs.Close()
+		return nil, err
+	}
 	if !covered {
 		if err := backfillAllowedProjectMutationChunks(ctx, cs, allowedProjects); err != nil {
 			_ = cs.Close()
 			return nil, err
 		}
 	}
-	token := strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_TOKEN"))
-	cs.SetDashboardAllowedProjects(allowedProjects)
-	insecureNoAuth := token == "" && envBool("ENGRAM_CLOUD_INSECURE_NO_AUTH")
+	if cfg.AuthMode == cloud.AuthLegacy {
+		cs.SetDashboardAllowedProjects(allowedProjects)
+	}
+	insecureNoAuth := token == "" && insecure
 	authenticator, managedHasher, err := buildRuntimeAuthenticator(cfg, cs, allowedProjects, token, insecureNoAuth)
 	if err != nil {
 		_ = cs.Close()
@@ -121,14 +131,20 @@ func newCloudRuntimeWithReceipt(ctx context.Context, cfg cloud.Config, verifier 
 func cloudRuntimeServerOptions(cfg cloud.Config, cs *cloudstore.CloudStore, allowedProjects []string, authenticator cloudserver.Authenticator, managedHasher *auth.ManagedTokenHasher, grantStore cloudProjectGrantStore) []cloudserver.Option {
 	options := []cloudserver.Option{
 		cloudserver.WithHost(cfg.BindHost),
-		cloudserver.WithProjectAuthorizer(auth.NewProjectScopeAuthorizer(allowedProjects)),
 		cloudserver.WithAdminIdentityStore(cs),
 		cloudserver.WithManagedTokenHasher(managedHasher),
 		cloudserver.WithPrincipalStateStore(cs),
-		cloudserver.WithDashboardAdminToken(cfg.AdminToken),
 		cloudserver.WithMaxPushBodyBytes(cfg.MaxPushBodyBytes),
-		cloudserver.WithSyncStatusProvider(cloudDashboardStatusProvider{store: cs, projects: allowedProjects}),
 		cloudserver.WithVersion(version),
+	}
+	if cfg.AuthMode == cloud.AuthManaged {
+		options = append(options, cloudserver.WithManagedDashboard(cs, cfg.TOTPKey, cfg.BootstrapToken))
+	} else {
+		options = append(options,
+			cloudserver.WithProjectAuthorizer(auth.NewProjectScopeAuthorizer(allowedProjects)),
+			cloudserver.WithDashboardAdminToken(cfg.AdminToken),
+			cloudserver.WithSyncStatusProvider(cloudDashboardStatusProvider{store: cs, projects: allowedProjects}),
+		)
 	}
 	if authenticator != nil {
 		options = append(options, cloudserver.WithPrincipalProjectAuthorizer(cloudPrincipalProjectAuthorizer{store: grantStore}))
@@ -172,12 +188,12 @@ func buildRuntimeAuthenticator(cfg cloud.Config, cs *cloudstore.CloudStore, allo
 	if err != nil {
 		return nil, nil, err
 	}
-	authSvc.SetBearerToken(token)
-	authSvc.SetAllowedProjects(allowedProjects)
-	authSvc.SetDashboardSessionTokens([]string{cfg.AdminToken})
-
-	resolverConfig := auth.ResolverConfig{
-		Legacy: auth.LegacyCredentials{SyncToken: token, AdminToken: cfg.AdminToken},
+	var resolverConfig auth.ResolverConfig
+	if cfg.AuthMode == cloud.AuthLegacy {
+		authSvc.SetBearerToken(token)
+		authSvc.SetAllowedProjects(allowedProjects)
+		authSvc.SetDashboardSessionTokens([]string{cfg.AdminToken})
+		resolverConfig.Legacy = auth.LegacyCredentials{SyncToken: token, AdminToken: cfg.AdminToken}
 	}
 	var managedHasher *auth.ManagedTokenHasher
 	pepper := strings.TrimSpace(cfg.TokenPepper)
@@ -1093,9 +1109,13 @@ func runCloudServe(cfg cloud.Config) error {
 
 func validateCloudServeAuthConfig() error {
 	token := strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_TOKEN"))
-	adminToken := strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_ADMIN"))
+	cfg := cloud.ConfigFromEnv()
 	insecureNoAuth := envBool("ENGRAM_CLOUD_INSECURE_NO_AUTH")
-	allowlist := normalizeAllowedProjects(cloud.ConfigFromEnv().AllowedProjects)
+	if cfg.AuthMode != cloud.AuthLegacy {
+		return validateCloudAuthMode(cfg, token, insecureNoAuth)
+	}
+	adminToken := cfg.AdminToken
+	allowlist := normalizeAllowedProjects(cfg.AllowedProjects)
 	jwtSecretEnv := strings.TrimSpace(os.Getenv("ENGRAM_JWT_SECRET"))
 	if insecureNoAuth && token != "" {
 		return fmt.Errorf("conflicting cloud auth configuration: ENGRAM_CLOUD_INSECURE_NO_AUTH=1 cannot be used together with ENGRAM_CLOUD_TOKEN")

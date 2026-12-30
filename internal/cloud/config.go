@@ -1,12 +1,24 @@
 package cloud
 
 import (
+	"encoding/base64"
 	"os"
 	"strconv"
 	"strings"
 )
 
+type AuthMode uint8
+
+const (
+	AuthLegacy AuthMode = iota // Preserve existing installations and zero-value configs.
+	AuthManaged
+	authInvalid
+)
+
 type Config struct {
+	AuthMode         AuthMode
+	TOTPKey          []byte
+	BootstrapToken   string
 	DSN              string
 	JWTSecret        string
 	CORSOrigins      []string
@@ -47,6 +59,19 @@ func IsDefaultJWTSecret(secret string) bool {
 
 func ConfigFromEnv() Config {
 	cfg := DefaultConfig()
+	if mode, ok := os.LookupEnv("ENGRAM_CLOUD_AUTH_MODE"); ok {
+		switch strings.TrimSpace(mode) {
+		case "legacy":
+		case "managed":
+			cfg.AuthMode = AuthManaged
+			cfg.BootstrapToken = strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_BOOTSTRAP_TOKEN"))
+			if key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_TOTP_KEY"))); err == nil {
+				cfg.TOTPKey = key
+			}
+		default:
+			cfg.AuthMode = authInvalid
+		}
+	}
 	cfg.StartupReceiptDir = strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_STARTUP_RECEIPT_DIR"))
 	if v := strings.TrimSpace(os.Getenv("ENGRAM_DATABASE_URL")); v != "" {
 		cfg.DSN = v
