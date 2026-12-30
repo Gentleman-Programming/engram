@@ -150,6 +150,7 @@ Engram keeps memory local by default. The local SQLite database is authoritative
 | Local memory and the runtime model | [Architecture](docs/ARCHITECTURE.md) |
 | Share memory with Git | [Git Sync reference](DOCS.md#git-sync-chunked) |
 | Use optional Cloud replication | [Engram Cloud](docs/engram-cloud/README.md) |
+| Administer Cloud accounts, project access and devices | [Cloud administration](docs/engram-cloud/administration.md) |
 | Diagnose or recover Cloud operations | [Cloud troubleshooting](docs/engram-cloud/troubleshooting.md) |
 
 For an existing local database, use the guided upgrade sequence. If the dry run reports changes, apply them before bootstrap; otherwise continue directly to bootstrap.

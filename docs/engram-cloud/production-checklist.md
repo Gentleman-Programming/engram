@@ -15,9 +15,10 @@ Use this checklist before operating a self-hosted Engram Cloud endpoint for user
 
 ### Configuration and secrets
 
-- [ ] Configure the required Cloud runtime values: `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_ALLOWED_PROJECTS`, `ENGRAM_CLOUD_TOKEN`, and a non-default `ENGRAM_JWT_SECRET` for authenticated mode.
+- [ ] Choose the authentication mode with the [administration guide](administration.md). For new deployments, follow [managed startup](managed-startup.md): configure `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_AUTH_MODE=managed` and the three independent secrets. Remove the one-time bootstrap token after enrollment. Do not configure global credentials or an allowlist.
+- [ ] For authenticated legacy deployments, retain `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_ALLOWED_PROJECTS`, `ENGRAM_CLOUD_TOKEN` and a non-default `ENGRAM_JWT_SECRET`. Follow the [migration runbook](migration.md) before switching modes.
 - [ ] Store secret values outside source control and restrict access to the operators and deployment processes that need them. The reference Compose flow keeps its `.env` file on the server and out of Git.
-- [ ] Treat `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_TOKEN`, `ENGRAM_JWT_SECRET`, and, when used, `ENGRAM_CLOUD_ADMIN` and `ENGRAM_CLOUD_TOKEN_PEPPER` as deployment secrets. The reference Compose example also uses `POSTGRES_PASSWORD`.
+- [ ] Protect database credentials, session keys, token peppers, TOTP keys, bootstrap tokens and legacy credentials as deployment secrets. Keep recoverable copies of required keys separate from database backups.
 - [ ] Share the same random `ENGRAM_JWT_SECRET` (at least 32 bytes) across replicas. To revoke legacy and managed dashboard sessions without revoking sync tokens, rotate only this secret and take every replica still using the old value out of service.
 - [ ] If managed-token authentication is enabled, keep `ENGRAM_CLOUD_TOKEN_PEPPER` distinct from `ENGRAM_JWT_SECRET`. It is required both when issuing managed tokens and when the running Cloud runtime authenticates them.
 - [ ] Define who may change each secret, where its current value is stored, and how rotation triggers a safe redeployment. Operators own rotation and redeployment; this guide does not provide a secret manager or rotation automation.
@@ -34,7 +35,7 @@ Use this checklist before operating a self-hosted Engram Cloud endpoint for user
 ### Restore rehearsal
 
 - [ ] Restore a backup into an isolated environment, using a separate endpoint and database from production.
-- [ ] Start the restored Cloud runtime with its own protected configuration; do not reuse production credentials merely to perform the rehearsal.
+- [ ] Keep the restored endpoint isolated. Use dedicated test credentials and protect any restored production data. To verify existing device tokens and TOTP enrollments, the corresponding pepper and TOTP key must match the backup.
 - [ ] Verify the restored endpoint responds at `GET /health` and that an authorized test client can complete `engram sync --cloud --project <project>`.
 - [ ] Confirm observable success: `engram sync --cloud --status --project <project>` reports the expected restored remote chunks and a pending-import state you understand, and the expected replicated data is visible in the isolated dashboard. Record the result and any gaps before relying on the backup process.
 
@@ -50,4 +51,4 @@ Use this checklist before operating a self-hosted Engram Cloud endpoint for user
 |---|---|
 | Cloud sync API, dashboard, authenticated-mode configuration requirements, and the documented health endpoint | TLS termination, reverse proxy, ingress/firewall rules, secret storage and rotation, durable storage, backups, restore rehearsal, and deployment version selection |
 
-This checklist does not configure infrastructure, select a provider, implement high availability, supply backup or monitoring products, define recovery objectives, or change PostgreSQL configuration. Use the [Quickstart](./quickstart.md) for the supported setup and runtime variables, and the [Technical Cloud Reference](../../DOCS.md#cloud-cli-opt-in) for the full command and endpoint contract.
+Use [managed startup](managed-startup.md) for new installations, the [Quickstart](./quickstart.md) for legacy examples and the [Technical Cloud Reference](../../DOCS.md#cloud-cli-opt-in) for command and endpoint details.
