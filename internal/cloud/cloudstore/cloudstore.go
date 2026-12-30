@@ -739,6 +739,10 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS cloud_dashboard_bootstrap (
 			completed BOOLEAN PRIMARY KEY CHECK (completed)
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_migration (
+			singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+			principal_id BIGINT NOT NULL REFERENCES cloud_human_users(principal_id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS cloud_dashboard_credentials (
 			principal_id BIGINT PRIMARY KEY REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
 			generation BIGINT NOT NULL DEFAULT 1,

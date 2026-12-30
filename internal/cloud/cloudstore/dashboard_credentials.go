@@ -35,8 +35,8 @@ type DashboardCredentials struct {
 // VerifiedDashboardCredentials comes from the authenticator after it checks
 // the new password and verifies the enrollment code at LastStep.
 type VerifiedDashboardCredentials struct {
-	PasswordVerifier string   `json:"-"`
-	SealedSeed       []byte   `json:"-"`
+	PasswordVerifier string `json:"-"`
+	SealedSeed       []byte `json:"-"`
 	LastStep         int64
 	BackupDigests    []string `json:"-"`
 }
@@ -69,12 +69,7 @@ func (cs *CloudStore) BootstrapDashboard(ctx context.Context, params CreateHuman
 		return HumanUser{}, ErrDashboardCredentials
 	}
 	return cs.createFirstAdmin(ctx, params, func(tx *sql.Tx, id string) error {
-		var completed bool
-		err := tx.QueryRowContext(ctx, `INSERT INTO cloud_dashboard_bootstrap VALUES (TRUE) ON CONFLICT DO NOTHING RETURNING completed`).Scan(&completed)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrAdminAlreadyExists
-		}
-		if err != nil {
+		if err := markDashboardBootstrapped(ctx, tx); err != nil {
 			return err
 		}
 		v, err := bind(id)
@@ -93,6 +88,15 @@ func (cs *CloudStore) BootstrapDashboard(ctx context.Context, params CreateHuman
 		}
 		return dashboardAudit(ctx, tx, id, audit)
 	})
+}
+
+func markDashboardBootstrapped(ctx context.Context, tx *sql.Tx) error {
+	var completed bool
+	err := tx.QueryRowContext(ctx, `INSERT INTO cloud_dashboard_bootstrap VALUES (TRUE) ON CONFLICT DO NOTHING RETURNING completed`).Scan(&completed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAdminAlreadyExists
+	}
+	return err
 }
 
 const dashboardLookup = `SELECT p.id::text, h.username, p.role, c.state, c.generation, c.password_verifier, c.sealed_seed, c.last_step
@@ -163,11 +167,13 @@ func (cs *CloudStore) SetDashboardTemporaryPassword(ctx context.Context, id, ver
 	if strings.TrimSpace(verifier) == "" {
 		return ErrDashboardCredentials
 	}
-	return cs.changeDashboard(ctx, id, adminOnly || strings.TrimSpace(audit.ActorSource) == "console", audit, `
+	return cs.changeDashboard(ctx, id, adminOnly || strings.TrimSpace(audit.ActorSource) == "console", audit, setDashboardTemporary, verifier)
+}
+
+const setDashboardTemporary = `
 		INSERT INTO cloud_dashboard_credentials (principal_id, state, password_verifier) VALUES ($1, 'temporary', $2)
 		ON CONFLICT (principal_id) DO UPDATE SET generation = cloud_dashboard_credentials.generation + 1,
-		state = 'temporary', password_verifier = $2, sealed_seed = NULL, last_step = -1, backup_digests = '[]'`, verifier)
-}
+		state = 'temporary', password_verifier = $2, sealed_seed = NULL, last_step = -1, backup_digests = '[]'`
 
 // ConsumeDashboardTemporary permits only a restricted setup session bound to
 // id and generation+1. Never issue one from a later, refreshed snapshot.
