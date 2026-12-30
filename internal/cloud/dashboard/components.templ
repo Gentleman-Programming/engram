@@ -987,7 +987,7 @@ templ ManagedUsersPage(canManageManagedUsers bool) {
 // create/revoke) post to internal/cloud/cloudserver-owned routes that enforce
 // managed-admin authorization and audit; this page only renders state and
 // links to those routes — it never decides authorization itself.
-templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers bool) {
+templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers, canIssueProvisional bool) {
 	<section class="frame-section">
 		<div class="section-header">
 			<div>
@@ -1023,6 +1023,15 @@ templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.Princ
 				</form>
 			}
 		</div>
+		if canIssueProvisional {
+			<h3 class="section-block-title">Dashboard Access</h3>
+			<div class="data-frame">
+				<p class="muted">Issuing a temporary password replaces the current password, TOTP and recovery codes and ends existing dashboard sessions.</p>
+				<form method="post" action={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(user.PrincipalID) + "/provisional") } class="managed-user-form">
+					<button type="submit">Issue Temporary Password</button>
+				</form>
+			</div>
+		}
 		<h3 class="section-block-title">Tokens</h3>
 		<div class="data-frame">
 			if canManageManagedUsers && user.Enabled {
@@ -1139,6 +1148,18 @@ templ ManagedUserAdministrationNotice() {
 	<div class="data-frame policy-note">
 		<p><strong>Managed-user administration requires a managed admin token.</strong> Sign in with a token issued by <code>engram cloud bootstrap admin --issue-token ...</code>. If the sole enabled managed admin has no token, use <code>engram cloud bootstrap recover-token</code>.</p>
 	</div>
+}
+
+templ ProvisionalAccessPage(user cloudstore.HumanUser, password string) {
+	<section class="frame-section">
+		<h2>Temporary password for { user.Username }</h2>
+		<div class="data-frame policy-note danger-note">
+			<p><strong>This password is shown only once.</strong> Deliver it securely to { user.Username }.</p>
+			<pre class="token-reveal">{ password }</pre>
+			<p class="muted">Sign in once to choose a new password and verify a new authenticator. If setup is interrupted, issue another temporary password.</p>
+		</div>
+		<a href={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(user.PrincipalID)) }>Back to { user.Username }</a>
+	</section>
 }
 
 // ManagedUserTokenCreatedPage renders the show-once raw token page immediately

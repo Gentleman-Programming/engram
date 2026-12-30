@@ -350,6 +350,7 @@ func (s *CloudServer) routes() {
 	})
 	if s.managed != nil {
 		s.managed.mount(s.mux)
+		s.mux.HandleFunc("POST /dashboard/admin/users/{principalID}/provisional", s.requireDashboardSession(s.handleDashboardProvisional))
 	} else {
 		s.mux.HandleFunc("GET /dashboard/bootstrap", s.handleDashboardBootstrapPage)
 		s.mux.HandleFunc("POST /dashboard/bootstrap", s.handleDashboardBootstrapSubmit)
