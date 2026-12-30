@@ -1,0 +1,105 @@
+package dashboard
+
+import "strings"
+
+templ managedAccessPage(title, instructions, errorMsg string) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme="dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title } — Engram Cloud</title>
+			<link rel="stylesheet" href="/dashboard/static/pico.min.css"/>
+			<link rel="stylesheet" href="/dashboard/static/styles.css"/>
+		</head>
+		<body class="shell-body">
+			<div class="shell-backdrop">
+				<main class="login-shell">
+					<section class="login-sidepanel">
+						<p class="section-kicker">CLOUD ACTIVE</p>
+						<h1>Engram Cloud</h1>
+						<p class="login-lead">{ instructions }</p>
+					</section>
+					<section class="login-container">
+						<h2>{ title }</h2>
+						if errorMsg != "" {
+							<div class="login-error" role="alert">{ errorMsg }</div>
+						}
+						{ children... }
+					</section>
+				</main>
+			</div>
+		</body>
+	</html>
+}
+
+templ ManagedLoginPage(errorMsg string) {
+	@managedAccessPage("Sign In", "Use your dashboard account. Sync tokens are for your devices only.", errorMsg) {
+		<form method="post" action="/dashboard/login" class="login-form">
+			<label>
+				Username
+				<input type="text" name="username" required autocomplete="username"/>
+			</label>
+			<label>
+				Password
+				<input type="password" name="password" required autocomplete="current-password"/>
+			</label>
+			<label>
+				Code from your authenticator app or backup code
+				<input type="text" name="code" autocomplete="one-time-code" aria-describedby="code-help"/>
+			</label>
+			<small id="code-help">Leave this blank only when signing in with a one-time provisional password.</small>
+			<button type="submit" class="shell-button">Sign In</button>
+		</form>
+	}
+}
+
+templ ManagedBootstrapPage(errorMsg string) {
+	@managedAccessPage("Create the first administrator", "Enter the bootstrap token and choose a username. Next, set a password and connect an authenticator app.", errorMsg) {
+		<form method="post" action="/dashboard/bootstrap" class="login-form">
+			<label>
+				Bootstrap token
+				<input type="password" name="token" required autocomplete="off"/>
+			</label>
+			<label>
+				Username
+				<input type="text" name="username" required autocomplete="username"/>
+			</label>
+			<button type="submit" class="shell-button">Continue to setup</button>
+		</form>
+	}
+}
+
+// ManagedSetupPage expects a PNG data URI generated locally by the server.
+templ ManagedSetupPage(errorMsg, secret, qrDataURI string) {
+	@managedAccessPage("Set up your account", "Choose a new password and verify your authenticator app before signing in.", errorMsg) {
+		<p class="login-copy">Scan the QR code with your authenticator app or enter this setup key manually:</p>
+		<code>{ secret }</code>
+		if strings.HasPrefix(qrDataURI, "data:image/png;base64,") {
+			<img src={ templ.SafeURL(qrDataURI) } alt="QR code for authenticator setup" width="256" height="256"/>
+		}
+		<form method="post" action="/dashboard/setup" class="login-form">
+			<label>
+				New password
+				<input type="password" name="password" required autocomplete="new-password"/>
+			</label>
+			<label>
+				Authenticator code
+				<input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code"/>
+			</label>
+			<button type="submit" class="shell-button">Verify and finish setup</button>
+		</form>
+	}
+}
+
+templ ManagedBackupCodesPage(codes []string) {
+	@managedAccessPage("Save your backup codes", "Each code can be used once in place of an authenticator code if you lose access to your app.", "") {
+		<p class="login-copy">These codes are shown only once. Store them somewhere safe before continuing.</p>
+		<ul>
+			for _, code := range codes {
+				<li><code>{ code }</code></li>
+			}
+		</ul>
+		<a href="/dashboard/login">Continue to sign in</a>
+	}
+}
