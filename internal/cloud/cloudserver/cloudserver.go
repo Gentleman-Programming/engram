@@ -80,6 +80,7 @@ type CloudServer struct {
 	managedHasher       *cloudauth.ManagedTokenHasher
 	dashboardScope      func(context.Context, []string) (dashboard.DashboardStore, error)
 	dashboardSessionKey []byte
+	managed             *managedDashboard
 	dashboardAdmin      string
 	port                int
 	host                string
@@ -261,6 +262,9 @@ func (s *CloudServer) Handler() http.Handler {
 	if s.mux == nil {
 		s.routes()
 	}
+	if s.managed != nil {
+		return s.managed.protect(s.mux)
+	}
 	return s.mux
 }
 
@@ -273,6 +277,12 @@ func (s *CloudServer) pushBodyLimit() int64 {
 
 func (s *CloudServer) routes() {
 	s.mux = http.NewServeMux()
+	if s.managed != nil && (s.managed.login == nil || s.managed.sessions == nil || s.principalAuth == nil || s.principalProject == nil) {
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "managed authentication unavailable", http.StatusServiceUnavailable)
+		})
+		return
+	}
 	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/dashboard/", http.StatusFound)
 	})
@@ -307,6 +317,7 @@ func (s *CloudServer) routes() {
 		createSessionCookie = nil
 	}
 	dashboard.Mount(s.mux, dashboard.MountConfig{
+		ManagedAccess:       s.managed != nil,
 		RequireSession:      s.authorizeDashboardRequest,
 		ValidateLoginToken:  validateLoginToken,
 		CreateSessionCookie: createSessionCookie,
@@ -337,8 +348,12 @@ func (s *CloudServer) routes() {
 		StatusProvider:    s.syncStatus,
 		Version:           s.version,
 	})
-	s.mux.HandleFunc("GET /dashboard/bootstrap", s.handleDashboardBootstrapPage)
-	s.mux.HandleFunc("POST /dashboard/bootstrap", s.handleDashboardBootstrapSubmit)
+	if s.managed != nil {
+		s.managed.mount(s.mux)
+	} else {
+		s.mux.HandleFunc("GET /dashboard/bootstrap", s.handleDashboardBootstrapPage)
+		s.mux.HandleFunc("POST /dashboard/bootstrap", s.handleDashboardBootstrapSubmit)
+	}
 	// Dashboard-rendered Managed Users surface (cloud-user-token-management
 	// PR4). Registered directly on the mux (like /dashboard/bootstrap above)
 	// rather than through dashboard.Mount, because these mutation routes need
@@ -363,6 +378,10 @@ func (s *CloudServer) routes() {
 	s.mux.HandleFunc("POST /sync/prompt-source-attestations/verify", s.withAuth(s.handleVerifyPromptSourceAttestation))
 	s.mux.HandleFunc("POST /sync/mutations/push", s.withAuth(s.handleMutationPush))
 	s.mux.HandleFunc("GET /sync/mutations/pull", s.withAuth(s.handleMutationPull))
+	// Device credentials never authorize administration.
+	if s.managed != nil {
+		return
+	}
 	s.mux.HandleFunc("GET /admin/users", s.withAuth(s.handleAdminListUsers))
 	s.mux.HandleFunc("POST /admin/users", s.withAuth(s.handleAdminCreateUser))
 	s.mux.HandleFunc("POST /admin/users/{principalID}/enable", s.withAuth(s.handleAdminEnableUser))
@@ -384,7 +403,7 @@ func (s *CloudServer) dashboardStoreForRequest(store dashboard.DashboardStore) f
 	}
 	return func(r *http.Request) (dashboard.DashboardStore, error) {
 		principal, ok := s.dashboardPrincipalFromRequest(r)
-		if !ok || principal.Source != cloudauth.PrincipalSourceManagedToken {
+		if !ok || (principal.Source != cloudauth.PrincipalSourceManagedToken && principal.Source != cloudauth.PrincipalSourceManagedWeb) {
 			return store, nil
 		}
 		if s.principalProject == nil {
@@ -441,6 +460,9 @@ func (s *CloudServer) authenticateRequest(w http.ResponseWriter, r *http.Request
 			return r, false
 		}
 		principal, err := s.principalAuth.ResolveBearerToken(r.Context(), token)
+		if s.managed != nil && err == nil && principal.Source != cloudauth.PrincipalSourceManagedToken {
+			err = cloudauth.ErrUnknownToken
+		}
 		if err != nil {
 			s.recordRequestAuthDeniedAudit(r, requestAuthDenyReason(err))
 			http.Error(w, fmt.Sprintf("unauthorized: %v", err), http.StatusUnauthorized)
@@ -557,6 +579,9 @@ func bearerTokenFromRequest(r *http.Request) (string, error) {
 }
 
 func (s *CloudServer) authorizeDashboardRequest(r *http.Request) error {
+	if s.managed != nil {
+		return s.managed.authorize(r)
+	}
 	if s.auth == nil {
 		return nil
 	}
@@ -620,7 +645,7 @@ func (s *CloudServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *CloudServer) isDashboardAdmin(r *http.Request) bool {
 	if principal, ok := s.dashboardPrincipalFromRequest(r); ok {
-		return principal.Role == cloudauth.RoleAdmin && (principal.Source == cloudauth.PrincipalSourceManagedToken || principal.Source == cloudauth.PrincipalSourceLegacyEnvAdmin)
+		return isManagedAdminPrincipal(principal) || (principal.Role == cloudauth.RoleAdmin && principal.Source == cloudauth.PrincipalSourceLegacyEnvAdmin)
 	}
 	return s.verifyLegacyDashboardAdminCookie(r)
 }

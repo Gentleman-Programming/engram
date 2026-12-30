@@ -26,6 +26,7 @@ const (
 
 const (
 	PrincipalSourceManagedToken   PrincipalSource = "managed_token"
+	PrincipalSourceManagedWeb     PrincipalSource = "managed_web"
 	PrincipalSourceLegacyEnvSync  PrincipalSource = "legacy_env_sync"
 	PrincipalSourceLegacyEnvAdmin PrincipalSource = "legacy_env_admin"
 	PrincipalSourceBootstrapCLI   PrincipalSource = "bootstrap_cli"
@@ -134,7 +135,7 @@ func (r Role) Valid() bool { return r == RoleAdmin || r == RoleMember }
 func (s PrincipalSource) String() string { return string(s) }
 
 func (s PrincipalSource) Valid() bool {
-	return s == PrincipalSourceManagedToken || s == PrincipalSourceLegacyEnvSync || s == PrincipalSourceLegacyEnvAdmin || s == PrincipalSourceBootstrapCLI || s == PrincipalSourceInsecureDev
+	return s == PrincipalSourceManagedWeb || s == PrincipalSourceManagedToken || s == PrincipalSourceLegacyEnvSync || s == PrincipalSourceLegacyEnvAdmin || s == PrincipalSourceBootstrapCLI || s == PrincipalSourceInsecureDev
 }
 
 func (p Principal) Validate() error {

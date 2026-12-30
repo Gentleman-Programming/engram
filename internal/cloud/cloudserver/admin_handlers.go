@@ -381,7 +381,7 @@ func (s *CloudServer) requireManagedAdmin(w http.ResponseWriter, r *http.Request
 }
 
 func isManagedAdminPrincipal(principal cloudauth.Principal) bool {
-	return principal.Role == cloudauth.RoleAdmin && principal.Source == cloudauth.PrincipalSourceManagedToken
+	return principal.Role == cloudauth.RoleAdmin && (principal.Source == cloudauth.PrincipalSourceManagedToken || principal.Source == cloudauth.PrincipalSourceManagedWeb)
 }
 
 func (s *CloudServer) adminStore(w http.ResponseWriter) (AdminIdentityStore, bool) {

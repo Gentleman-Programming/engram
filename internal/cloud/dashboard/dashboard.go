@@ -39,6 +39,8 @@ type staticSyncStatusProvider struct {
 func (s staticSyncStatusProvider) Status() SyncStatus { return s.status }
 
 type MountConfig struct {
+	// ManagedAccess leaves login and logout routing to the cloud server.
+	ManagedAccess         bool
 	RequireSession        func(r *http.Request) error
 	ValidateLoginToken    func(token string) error
 	CreateSessionCookie   func(w http.ResponseWriter, r *http.Request, token string) error
@@ -155,9 +157,11 @@ func Mount(mux *http.ServeMux, cfg MountConfig) {
 	mux.Handle("GET /dashboard/static/", http.StripPrefix("/dashboard/static/", http.FileServer(http.FS(staticSub))))
 
 	mux.HandleFunc("GET /dashboard/health", h.handleHealth)
-	mux.HandleFunc("GET /dashboard/login", h.handleLoginPage)
-	mux.HandleFunc("POST /dashboard/login", h.handleLoginSubmit)
-	mux.HandleFunc("POST /dashboard/logout", h.handleLogout)
+	if !cfg.ManagedAccess {
+		mux.HandleFunc("GET /dashboard/login", h.handleLoginPage)
+		mux.HandleFunc("POST /dashboard/login", h.handleLoginSubmit)
+		mux.HandleFunc("POST /dashboard/logout", h.handleLogout)
+	}
 
 	mux.HandleFunc("GET /dashboard", h.requireScopedSession((*handlers).handleDashboardHome))
 	mux.HandleFunc("GET /dashboard/", h.requireScopedSession((*handlers).handleDashboardHome))
