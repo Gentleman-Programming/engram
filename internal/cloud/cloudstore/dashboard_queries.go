@@ -1618,6 +1618,14 @@ func (s *DashboardScopedStore) SetProjectSyncEnabled(project string, enabled boo
 	return s.base.SetProjectSyncEnabled(project, enabled, updatedBy, reason)
 }
 
+func (s *DashboardScopedStore) SetManagedProjectSyncEnabled(ctx context.Context, project string, enabled bool, updatedBy, reason, actorID, ip string) error {
+	project, err := s.scopedProject(project)
+	if err != nil {
+		return err
+	}
+	return s.base.SetManagedProjectSyncEnabled(ctx, project, enabled, updatedBy, reason, actorID, ip)
+}
+
 func (s *DashboardScopedStore) IsProjectSyncEnabled(project string) (bool, error) {
 	project, err := s.scopedProject(project)
 	if err != nil {
