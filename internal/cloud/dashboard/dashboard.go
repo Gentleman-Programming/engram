@@ -853,7 +853,7 @@ func (h *handlers) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	component := ManagedUsersPage(p.CanManageManagedUsers())
+	component := ManagedUsersPage(p.CanManageManagedUsers(), h.cfg.ManagedAccess)
 	if isHTMXRequest(r) {
 		renderComponent(w, r, component)
 		return

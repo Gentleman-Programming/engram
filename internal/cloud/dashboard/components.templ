@@ -944,7 +944,7 @@ templ ManagedUsersListPartial(users []cloudstore.HumanUser, canManageManagedUser
 // and mutation routes (create/enable/disable/tokens/grants) are owned by
 // internal/cloud/cloudserver, which enforces managed-admin authorization and
 // audit for every mutation; this page only renders the form and outcomes.
-templ ManagedUsersPage(canManageManagedUsers bool) {
+templ ManagedUsersPage(canManageManagedUsers, managedAccess bool) {
 	<section class="frame-section">
 		<div class="section-header">
 			<div>
@@ -953,6 +953,9 @@ templ ManagedUsersPage(canManageManagedUsers bool) {
 			</div>
 		</div>
 		@adminNav("users")
+		if managedAccess && canManageManagedUsers {
+			<a href="/dashboard/admin/groups">Groups and project access</a>
+		}
 		if canManageManagedUsers {
 			<div class="data-frame">
 				<p class="section-kicker">CREATE MANAGED USER</p>
@@ -987,7 +990,7 @@ templ ManagedUsersPage(canManageManagedUsers bool) {
 // create/revoke) post to internal/cloud/cloudserver-owned routes that enforce
 // managed-admin authorization and audit; this page only renders state and
 // links to those routes — it never decides authorization itself.
-templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers, canIssueProvisional bool) {
+templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers, canIssueProvisional, managedWeb bool) {
 	<section class="frame-section">
 		<div class="section-header">
 			<div>
@@ -1001,6 +1004,9 @@ templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.Princ
 			}
 		</div>
 		@adminNav("users")
+		if managedWeb {
+			<a href={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(user.PrincipalID) + "/access") }>Groups and effective projects</a>
+		}
 		if !canManageManagedUsers {
 			@ManagedUserAdministrationNotice()
 		}

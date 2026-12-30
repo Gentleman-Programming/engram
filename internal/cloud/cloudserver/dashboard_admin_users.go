@@ -245,8 +245,9 @@ func (s *CloudServer) handleDashboardManagedUserDetail(w http.ResponseWriter, r 
 		return
 	}
 	actor, _ := PrincipalFromContext(r.Context())
-	canIssue := s.managed != nil && actor.Source == cloudauth.PrincipalSourceManagedWeb && actor.ID != user.PrincipalID && user.Enabled
-	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, s.canManageManagedUsers(r), canIssue)))
+	managedWeb := s.managed != nil && actor.Source == cloudauth.PrincipalSourceManagedWeb
+	canIssue := managedWeb && actor.ID != user.PrincipalID && user.Enabled
+	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, s.canManageManagedUsers(r), canIssue, managedWeb)))
 }
 
 // handleDashboardCreateManagedToken handles POST /dashboard/admin/users/{principalID}/tokens.
