@@ -351,6 +351,9 @@ func (s *CloudServer) routes() {
 	if s.managed != nil {
 		s.managed.mount(s.mux)
 		s.mountDashboardGroups()
+		for _, path := range []string{auditPath, auditPath + "/export.csv", auditPath + "/export.json"} {
+			s.mux.HandleFunc("GET "+path, s.requireDashboardSession(s.handleDashboardAudit))
+		}
 		s.mux.HandleFunc("GET /dashboard/tokens", s.requireDashboardSession(s.handleDashboardTokens))
 		s.mux.HandleFunc("POST /dashboard/tokens", s.requireDashboardSession(s.handleDashboardCreateToken))
 		s.mux.HandleFunc("POST /dashboard/tokens/{tokenID}/revoke", s.requireDashboardSession(s.handleDashboardRevokeToken))

@@ -1,0 +1,59 @@
+package dashboard
+
+import (
+	"net/url"
+	"strconv"
+)
+
+templ ManagedAudit(rows []ManagedAuditRow, q url.Values, page int, more bool) {
+	<section class="frame-section">
+		<p class="section-kicker">SECURITY AND ADMINISTRATION</p>
+		<h2>Audit Log</h2>
+		<form method="get" action="/dashboard/admin/audit">
+			<div class="grid">
+				<label>From (UTC)<input type="date" name="from" value={ q.Get("from") }/></label>
+				<label>To (UTC)<input type="date" name="to" value={ q.Get("to") }/></label>
+				<label>Actor ID<input name="actor" value={ q.Get("actor") }/></label>
+				<label>Target ID<input name="target" value={ q.Get("target") }/></label>
+			</div>
+			<div class="grid">
+				<label>Project, group ID or token ID<input name="resource" value={ q.Get("resource") }/></label>
+				<label>Action<input name="action" value={ q.Get("action") }/></label>
+				<label>Outcome<input name="outcome" value={ q.Get("outcome") }/></label>
+			</div>
+			<button type="submit">Filter</button>
+		</form>
+		<div class="pagination-bar">
+			if page > 1 {
+				<a href={ managedAuditURL(q, page-1, "") }>Previous</a>
+			}
+			<span>Page { strconv.Itoa(page) }</span>
+			if more {
+				<a href={ managedAuditURL(q, page+1, "") }>Next</a>
+			}
+			<span>Export this page: <a href={ managedAuditURL(q, page, "/export.csv") }>CSV</a> · <a href={ managedAuditURL(q, page, "/export.json") }>JSON</a></span>
+		</div>
+		if len(rows) == 0 {
+			@EmptyState("No audit events on this page", "Adjust the filters or return to an earlier page.")
+		} else {
+			<div class="table-scroll">
+				<table class="data-table">
+					<thead><tr>
+						for _, column := range ManagedAuditColumns() {
+							<th>{ column }</th>
+						}
+					</tr></thead>
+					<tbody>
+						for _, row := range rows {
+							<tr>
+								for _, cell := range row.Cells() {
+									<td>{ cell }</td>
+								}
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</section>
+}
