@@ -48,9 +48,15 @@ func validateCloudAuthMode(cfg cloud.Config, token string, insecure bool) error 
 	return nil
 }
 
+type cloudStartupStore interface {
+	DashboardBootstrapped(context.Context) (bool, error)
+	PreparedDashboardAdmin(context.Context) (string, error)
+	ListPrincipals(context.Context) ([]cloudstore.Principal, error)
+}
+
 // Check the durable marker on every startup, including insecure legacy starts
 // and restarts covered by a startup receipt. Account deletion cannot reset it.
-func checkCloudBootstrap(ctx context.Context, cs *cloudstore.CloudStore, cfg *cloud.Config) error {
+func checkCloudBootstrap(ctx context.Context, cs cloudStartupStore, cfg *cloud.Config) error {
 	done, err := cs.DashboardBootstrapped(ctx)
 	if err != nil {
 		return fmt.Errorf("check cloud dashboard bootstrap: %w", err)
@@ -63,6 +69,16 @@ func checkCloudBootstrap(ctx context.Context, cs *cloudstore.CloudStore, cfg *cl
 		return nil
 	}
 	if cfg.AuthMode == cloud.AuthManaged {
+		prepared, err := cs.PreparedDashboardAdmin(ctx)
+		if err != nil {
+			return fmt.Errorf("check prepared dashboard administrator: %w", err)
+		}
+		if prepared != "" {
+			if cfg.BootstrapToken != "" {
+				return fmt.Errorf("prepared administrator requires ENGRAM_CLOUD_BOOTSTRAP_TOKEN to be unset")
+			}
+			return nil
+		}
 		if cfg.BootstrapToken == "" {
 			return fmt.Errorf("initial managed setup requires ENGRAM_CLOUD_BOOTSTRAP_TOKEN")
 		}

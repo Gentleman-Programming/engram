@@ -30,13 +30,21 @@ var (
 	recoveryReadPassword = term.ReadPassword
 )
 
+func bootstrapUsername(args []string) string {
+	if len(args) != 2 || args[0] != "--username" || strings.HasPrefix(strings.TrimSpace(args[1]), "-") {
+		return ""
+	}
+	return strings.TrimSpace(args[1])
+}
+
 func cmdCloudRecoverAdmin(args []string) {
-	if len(args) != 2 || args[0] != "--username" || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(strings.TrimSpace(args[1]), "-") {
+	username := bootstrapUsername(args)
+	if username == "" {
 		fmt.Fprintln(os.Stderr, "usage:", recoverAdminUsage)
 		exitFunc(1)
 		return
 	}
-	if err := recoverAdmin(context.Background(), strings.TrimSpace(args[1])); err != nil {
+	if err := recoverAdmin(context.Background(), username); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		exitFunc(1)
 		return
@@ -81,28 +89,12 @@ func recoverAdmin(ctx context.Context, username string) error {
 		return fail("denied", denied)
 	}
 
-	read := func(prompt string) ([]byte, error) {
-		fmt.Fprint(os.Stderr, prompt)
-		password, err := recoveryReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
-		return password, err
+	verifier, err := readTemporaryVerifier(fd)
+	if errors.Is(err, errPasswordMismatch) {
+		return fail("denied", err.Error())
 	}
-	password, err := read("Temporary password: ")
-	defer clear(password)
 	if err != nil {
-		return fail("error", "cannot read temporary password")
-	}
-	confirmation, err := read("Confirm temporary password: ")
-	defer clear(confirmation)
-	if err != nil {
-		return fail("error", "cannot read temporary password")
-	}
-	if len(password) == 0 || !bytes.Equal(password, confirmation) {
-		return fail("denied", "enter matching non-empty passwords")
-	}
-	verifier, err := cloudauth.HashPassword(string(password))
-	if err != nil {
-		return fail("error", failed)
+		return fail("error", err.Error())
 	}
 
 	// The store rechecks the role under lock and commits the audit with the reset.
@@ -115,4 +107,34 @@ func recoverAdmin(ctx context.Context, username string) error {
 		return fail("error", failed)
 	}
 	return nil
+}
+
+func readConsoleSecret(fd uintptr, prompt string) ([]byte, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	value, err := recoveryReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	return value, err
+}
+
+var errPasswordMismatch = errors.New("enter matching non-empty passwords")
+
+func readTemporaryVerifier(fd uintptr) (string, error) {
+	password, err := readConsoleSecret(fd, "Temporary password: ")
+	defer clear(password)
+	if err != nil {
+		return "", errors.New("cannot read temporary password")
+	}
+	confirmation, err := readConsoleSecret(fd, "Confirm temporary password: ")
+	defer clear(confirmation)
+	if err != nil {
+		return "", errors.New("cannot read temporary password")
+	}
+	if len(password) == 0 || !bytes.Equal(password, confirmation) {
+		return "", errPasswordMismatch
+	}
+	verifier, err := cloudauth.HashPassword(string(password))
+	if err != nil {
+		return "", errors.New("could not issue temporary password")
+	}
+	return verifier, nil
 }

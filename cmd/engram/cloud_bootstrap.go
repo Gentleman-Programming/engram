@@ -77,7 +77,9 @@ func cmdCloudBootstrap() {
 		exitFunc(1)
 		return
 	}
-	switch strings.TrimSpace(os.Args[3]) {
+	switch command := strings.TrimSpace(os.Args[3]); command {
+	case "prepare-admin", "commit-managed":
+		cmdCloudMigration(command, os.Args[4:])
 	case "admin":
 		cmdCloudBootstrapAdmin()
 	case "recover-admin":
@@ -88,6 +90,10 @@ func cmdCloudBootstrap() {
 		printCloudBootstrapUsage()
 		fmt.Println("usage: " + recoverAdminUsage)
 		fmt.Println("recover-admin prompts for a one-time managed dashboard password on a terminal")
+		fmt.Println("usage: engram cloud bootstrap prepare-admin --username <name>")
+		fmt.Println("prepare-admin sets a temporary password for an existing administrator without switching modes")
+		fmt.Println("usage: engram cloud bootstrap commit-managed --username <name>")
+		fmt.Println("commit-managed permanently disables legacy startup after password and fresh TOTP verification")
 	default:
 		printCloudBootstrapUsage()
 		fmt.Fprintf(os.Stderr, "error: unknown cloud bootstrap subcommand: %s\n", os.Args[3])
