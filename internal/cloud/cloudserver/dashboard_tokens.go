@@ -1,8 +1,8 @@
 package cloudserver
 
 import (
+	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	cloudauth "github.com/Gentleman-Programming/engram/v3/internal/cloud/auth"
@@ -55,7 +55,7 @@ func (s *CloudServer) handleDashboardCreateToken(w http.ResponseWriter, r *http.
 	}
 	_, err = store.CreatePrincipalTokenWithAudit(r.Context(), cloudstore.CreatePrincipalTokenParams{
 		PrincipalID: actor.ID, CreatedByPrincipalID: actor.ID, Name: name, TokenPrefix: token.Prefix, TokenHash: hash,
-	}, adminAuditEvent(actor, authAuditActionTokenCreate, actor.ID, "", nil))
+	}, adminAuditEvent(actor, authAuditActionTokenCreate, actor.ID, "", map[string]any{"ip": webIP(r).String()}))
 	if err != nil {
 		http.Error(w, "cannot create device token", http.StatusInternalServerError)
 		return
@@ -70,25 +70,17 @@ func (s *CloudServer) handleDashboardRevokeToken(w http.ResponseWriter, r *http.
 		return
 	}
 	id := r.PathValue("tokenID")
-	// Token IDs and ownership are immutable. Never use a posted principal or
-	// allow the administrative revoke operation to target an arbitrary ID.
-	tokens, err := store.ListPrincipalTokens(r.Context(), actor.ID)
-	if err != nil {
-		http.Error(w, "cannot list device tokens", http.StatusInternalServerError)
-		return
-	}
-	if !slices.ContainsFunc(tokens, func(t cloudstore.PrincipalToken) bool {
-		return t.ID == id && t.PrincipalID == actor.ID && t.RevokedAt == nil
-	}) {
+	err := store.RevokeDashboardToken(r.Context(), id, actor.ID, "", webIP(r).String(), false)
+	if errors.Is(err, cloudstore.ErrPrincipalTokenNotFound) {
 		http.NotFound(w, r)
 		return
 	}
-	if err := store.RevokePrincipalToken(r.Context(), id, actor.ID, ""); err != nil {
-		http.Error(w, "cannot revoke device token", http.StatusInternalServerError)
+	if errors.Is(err, cloudstore.ErrAuthAuditInsertFailed) {
+		http.Error(w, "cannot record revocation audit", http.StatusInternalServerError)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionTokenRevoke, actor.ID, "", map[string]any{"id": id}); err != nil {
-		http.Error(w, "cannot record revocation audit", http.StatusInternalServerError)
+	if err != nil {
+		http.Error(w, "cannot revoke device token", http.StatusInternalServerError)
 		return
 	}
 	redirectDashboardAdmin(w, r, "/dashboard/tokens")

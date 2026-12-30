@@ -253,6 +253,12 @@ func TestManagedWebAdminTokenOwnership(t *testing.T) {
 	if !tokenRevealPattern.MatchString(webPost(t, s, "admin/users/42/tokens", "name=device", cookie, 200).Body.String()) {
 		t.Fatal("expected own token reveal")
 	}
+	if len(store.auditEvents) != 2 {
+		t.Fatal("expected revocation and creation audits")
+	}
+	if event := store.auditEvents[1]; event.Action != authAuditActionTokenCreate || event.Metadata["ip"] != "192.0.2.1" || event.Metadata["name"] != nil || event.Metadata["token_prefix"] != nil {
+		t.Error("managed web creation must record the peer IP without label or prefix")
+	}
 }
 
 // TestDashboardCreateManagedTokenShowsRawTokenOnceAndSanitizesFutureViews

@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/hmac"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
@@ -25,7 +26,8 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 		t.Skip("requires PostgreSQL")
 	}
 	managedCloudEnv(t)
-	t.Setenv("ENGRAM_DATABASE_URL", openIsolatedCloudRuntimeSchema(t))
+	dsn := openIsolatedCloudRuntimeSchema(t)
+	t.Setenv("ENGRAM_DATABASE_URL", dsn)
 	t.Setenv("ENGRAM_CLOUD_STARTUP_RECEIPT_DIR", "")
 	ctx := t.Context()
 	check := func(err error) {
@@ -44,11 +46,12 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	web := func(path, form string, session *http.Cookie, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		method := http.MethodGet
-		if form != "" {
+		if form != "" || strings.HasSuffix(path, "/revoke") {
 			method = http.MethodPost
 		}
 		r := httptest.NewRequest(method, "https://example.test/dashboard/"+path, strings.NewReader(form))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("X-Forwarded-For", "203.0.113.8")
 		if session != nil {
 			r.AddCookie(session)
 		}
@@ -227,7 +230,36 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	}
 	pull(laptop, 200)
 	pull(desktop, 200)
-	web("tokens/"+ids["device"]+"/revoke", "reason=lost", member, 303)
+	ownerPath := "tokens/" + ids["device"] + "/revoke"
+	adminPath := "admin/tokens/" + ids["desktop"] + "/revoke"
+	web("tokens/0"+ids["device"]+"/revoke", "", member, 404)
+	web("admin/tokens/0/revoke", "reason=missing", admin, 400)
+	web(ownerPath, "", admin, 404)
+	web(adminPath, "reason=denied", member, 403)
+
+	db, err := sql.Open("pgx", dsn)
+	check(err)
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `ALTER TABLE cloud_auth_audit_log ADD CONSTRAINT reject_revoke CHECK (action <> 'token.revoke')`)
+	check(err)
+	web(ownerPath, "", member, 500)
+	web(adminPath, "reason=retired", admin, 500)
+	remaining, err := store.ListPrincipalTokens(ctx, id)
+	check(err)
+	if len(remaining) != 2 {
+		t.Fatal("rejected revocations changed token count")
+	}
+	for _, token := range remaining {
+		if token.RevokedAt != nil || token.RevokedByPrincipalID != "" || token.RevocationReason != "" {
+			t.Errorf("rejected revocation changed device %s", token.ID)
+		}
+	}
+	pull(laptop, 200)
+	pull(desktop, 200)
+	_, err = db.ExecContext(ctx, `ALTER TABLE cloud_auth_audit_log DROP CONSTRAINT reject_revoke`)
+	check(err)
+	web(ownerPath, "", member, 303)
+	web(ownerPath, "", member, 404)
 	pull(laptop, 401)
 	push(laptop, "revoked", 401)
 	push(desktop, "allowed", 200)
@@ -239,7 +271,19 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	check(store.RevokeGroupProject(ctx, actor.PrincipalID, second, "docs"))
 	access(403)
 	push(desktop, "blocked", 403)
-	web("admin/tokens/"+ids["desktop"]+"/revoke", "reason=retired", admin, 303)
+	web(adminPath, "reason=retired&principal_id="+actor.PrincipalID, admin, 303)
+	web(adminPath, "reason=duplicate", admin, 303)
+	revoked, err := store.ListPrincipalTokens(ctx, id)
+	check(err)
+	for _, token := range revoked {
+		wantActor, wantReason := id, ""
+		if token.ID == ids["desktop"] {
+			wantActor, wantReason = actor.PrincipalID, "retired"
+		}
+		if token.RevokedAt == nil || token.RevokedByPrincipalID != wantActor || token.RevocationReason != wantReason {
+			t.Fatal("incorrect revocation control data")
+		}
+	}
 	pull(desktop, 401)
 	push(desktop, "retired", 401)
 	manifest, err := store.ReadManifest(ctx, "docs")
@@ -269,7 +313,10 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 			if event.ActorSource != string(auth.PrincipalSourceManagedWeb) || event.Outcome != "success" {
 				t.Fatal("incorrect device audit source or outcome")
 			}
-			tokenEvents[event.Action+":"+event.ActorPrincipalID]++
+			if event.TargetPrincipalID != id || event.Metadata["ip"] != "192.0.2.1" || len(event.Metadata) != 2 || event.ReasonCode != "" {
+				t.Fatal("incorrect device audit target, IP or metadata")
+			}
+			tokenEvents[event.Action+":"+event.ActorPrincipalID+":"+fmt.Sprint(event.Metadata["id"])]++
 		}
 		if event.Action == "recovery.issue" && (event.ActorPrincipalID != actor.PrincipalID || event.ActorSource != string(auth.PrincipalSourceManagedWeb) || event.TargetPrincipalID != id) {
 			t.Fatal("incorrect provisional issuance attribution")
@@ -278,7 +325,8 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 			counts[event.Action+":"+event.Outcome]++
 		}
 	}
-	if tokenEvents["token.create:"+id] != 2 || tokenEvents["token.revoke:"+id] != 1 || tokenEvents["token.revoke:"+actor.PrincipalID] != 1 || len(tokenEvents) != 3 {
+	if tokenEvents["token.create:"+id+":"+ids["device"]] != 1 || tokenEvents["token.create:"+id+":"+ids["desktop"]] != 1 ||
+		tokenEvents["token.revoke:"+id+":"+ids["device"]] != 1 || tokenEvents["token.revoke:"+actor.PrincipalID+":"+ids["desktop"]] != 1 || len(tokenEvents) != 4 {
 		t.Fatal("incorrect device audit attribution")
 	}
 	for key, want := range map[string]int{

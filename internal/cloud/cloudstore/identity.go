@@ -857,6 +857,55 @@ func (cs *CloudStore) MarkPrincipalTokenUsed(ctx context.Context, tokenID string
 	return nil
 }
 
+// RevokeDashboardToken checks ownership in the write itself. Only the managed
+// admin route may revoke another principal's token.
+func (cs *CloudStore) RevokeDashboardToken(ctx context.Context, tokenID, actorID, reason, ip string, administrative bool) error {
+	if cs == nil || cs.db == nil {
+		return fmt.Errorf("cloudstore: not initialized")
+	}
+	// The owner route accepts only exact IDs from the device listing.
+	if !administrative {
+		id, err := strconv.ParseInt(tokenID, 10, 64)
+		if err != nil || strconv.FormatInt(id, 10) != tokenID {
+			return ErrPrincipalTokenNotFound
+		}
+	}
+	tx, err := cs.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var owner, id string
+	err = tx.QueryRowContext(ctx, `
+		UPDATE cloud_principal_tokens
+		SET revoked_at = NOW(), revoked_by_principal_id = $2, revocation_reason = $3
+		WHERE id = $1 AND revoked_at IS NULL AND ($4 OR principal_id = $2)
+		RETURNING principal_id::text, id::text`, tokenID, actorID, nullableText(reason), administrative).Scan(&owner, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Admin retries still redirect but never replace the first reason or event.
+		if administrative {
+			var revoked bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cloud_principal_tokens WHERE id = $1 AND revoked_at IS NOT NULL)`, tokenID).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+		}
+		return ErrPrincipalTokenNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("cloudstore: revoke principal token: %w", err)
+	}
+	if err := dashboardAudit(ctx, tx, owner, AuthAuditEvent{
+		ActorPrincipalID: actorID, ActorSource: "managed_web", Action: "token.revoke",
+		Metadata: map[string]any{"id": id, "ip": ip},
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (cs *CloudStore) RevokePrincipalToken(ctx context.Context, tokenID, revokedByPrincipalID, reason string) error {
 	if cs == nil || cs.db == nil {
 		return fmt.Errorf("cloudstore: not initialized")

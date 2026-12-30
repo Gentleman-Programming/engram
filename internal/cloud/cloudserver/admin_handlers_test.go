@@ -149,6 +149,31 @@ func (s *adminTestStore) ListPrincipalTokens(_ context.Context, principalID stri
 	return out, nil
 }
 
+func (s *adminTestStore) RevokeDashboardToken(ctx context.Context, tokenID, actorID, reason, ip string, administrative bool) error {
+	for _, token := range s.tokens {
+		if token.ID != tokenID || (!administrative && token.PrincipalID != actorID) {
+			continue
+		}
+		if token.RevokedAt != nil {
+			if administrative {
+				return nil
+			}
+			return cloudstore.ErrPrincipalTokenNotFound
+		}
+		if s.auditErr != nil {
+			return cloudstore.ErrAuthAuditInsertFailed
+		}
+		if err := s.RevokePrincipalToken(ctx, tokenID, actorID, reason); err != nil {
+			return err
+		}
+		return s.InsertAuthAuditEvent(ctx, cloudstore.AuthAuditEvent{
+			ActorPrincipalID: actorID, ActorSource: "managed_web", TargetPrincipalID: token.PrincipalID,
+			Action: authAuditActionTokenRevoke, Outcome: authAuditOutcomeSuccess, Metadata: map[string]any{"id": tokenID, "ip": ip},
+		})
+	}
+	return cloudstore.ErrPrincipalTokenNotFound
+}
+
 func (s *adminTestStore) RevokePrincipalToken(_ context.Context, tokenID, revokedByPrincipalID, reason string) error {
 	s.revokeTokenCalls++
 	if s.revokeTokenErr != nil {

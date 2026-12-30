@@ -39,3 +39,7 @@ Check the device name, status and last use in **Device tokens**. Choose **Revoke
 beside the lost laptop to stop its sync without disconnecting your desktop.
 An administrator can also revoke a token without seeing its secret. Create a
 replacement if needed. Revocation doesn't erase data already stored locally.
+
+If the dashboard cannot record the revocation in the audit log, the revocation
+fails and the token remains active. Resolve the audit error, retry **Revoke**,
+and confirm the device shows **Revoked**.

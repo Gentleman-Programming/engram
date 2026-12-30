@@ -37,6 +37,7 @@ type AdminIdentityStore interface {
 	CreatePrincipalTokenWithAudit(ctx context.Context, params cloudstore.CreatePrincipalTokenParams, audit cloudstore.AuthAuditEvent) (cloudstore.PrincipalToken, error)
 	ListPrincipalTokens(ctx context.Context, principalID string) ([]cloudstore.PrincipalToken, error)
 	RevokePrincipalToken(ctx context.Context, tokenID, revokedByPrincipalID, reason string) error
+	RevokeDashboardToken(ctx context.Context, tokenID, actorID, reason, ip string, administrative bool) error
 	CreateProjectGrant(ctx context.Context, params cloudstore.CreateProjectGrantParams) (cloudstore.ProjectGrant, error)
 	ListProjectGrants(ctx context.Context, principalID string) ([]cloudstore.ProjectGrant, error)
 	RevokeProjectGrant(ctx context.Context, principalID, project string) error

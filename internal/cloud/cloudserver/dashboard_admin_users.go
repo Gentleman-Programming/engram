@@ -315,6 +315,10 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("hash token: %v", err), http.StatusInternalServerError)
 		return
 	}
+	metadata := map[string]any{"token_prefix": managedToken.Prefix, "name": name}
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		metadata = map[string]any{"ip": webIP(r).String()}
+	}
 	token, err := store.CreatePrincipalTokenWithAudit(r.Context(),
 		cloudstore.CreatePrincipalTokenParams{
 			PrincipalID:          principalID,
@@ -323,7 +327,7 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 			Name:                 name,
 			CreatedByPrincipalID: actor.ID,
 		},
-		adminAuditEvent(actor, authAuditActionTokenCreate, principalID, "", map[string]any{"token_prefix": managedToken.Prefix, "name": name}),
+		adminAuditEvent(actor, authAuditActionTokenCreate, principalID, "", metadata),
 	)
 	if err != nil {
 		if errors.Is(err, cloudstore.ErrPrincipalDisabled) {
@@ -383,11 +387,20 @@ func (s *CloudServer) handleDashboardRevokeManagedToken(w http.ResponseWriter, r
 	}
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	principalID := strings.TrimSpace(r.FormValue("principal_id"))
-	if err := store.RevokePrincipalToken(r.Context(), tokenID, actor.ID, reason); err != nil {
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		err := store.RevokeDashboardToken(r.Context(), tokenID, actor.ID, reason, webIP(r).String(), true)
+		if errors.Is(err, cloudstore.ErrAuthAuditInsertFailed) {
+			http.Error(w, "cannot record revocation audit", http.StatusInternalServerError)
+			return
+		}
+		if err != nil {
+			http.Error(w, "cannot revoke device token", http.StatusBadRequest)
+			return
+		}
+	} else if err := store.RevokePrincipalToken(r.Context(), tokenID, actor.ID, reason); err != nil {
 		http.Error(w, fmt.Sprintf("revoke token: %v", err), http.StatusBadRequest)
 		return
-	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionTokenRevoke, "", "", map[string]any{"id": tokenID, "reason": reason}); err != nil {
+	} else if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionTokenRevoke, "", "", map[string]any{"id": tokenID, "reason": reason}); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
