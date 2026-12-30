@@ -224,6 +224,9 @@ func New(store ChunkStore, authSvc Authenticator, port int, opts ...Option) *Clo
 			ReasonMessage: "sync status provider is unavailable",
 		}},
 	}
+	if keys, ok := authSvc.(interface{ DashboardPrincipalSessionKey() []byte }); ok {
+		s.dashboardSessionKey = keys.DashboardPrincipalSessionKey()
+	}
 	if resolver, ok := authSvc.(principalResolver); ok {
 		s.principalAuth = resolver
 	}

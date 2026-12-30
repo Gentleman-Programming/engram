@@ -3,7 +3,6 @@ package cloudserver
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -85,31 +84,32 @@ func (s *CloudServer) dashboardSessionTokenForRequest(ctx context.Context, beare
 	}
 	if s.principalAuth != nil {
 		principal, err := s.principalAuth.ResolveBearerToken(ctx, bearerToken)
-		if err == nil {
-			// Successful admin/dashboard login is an authoritative security
-			// event: audit it synchronously and fail closed (never mint a
-			// session) if the audit event cannot be recorded. This is an
-			// audit-then-mint order: the opposite of the
-			// mutation-then-audit-then-fail pattern used by recordAdminAudit
-			// for admin API mutations, where the audit happens AFTER an
-			// authoritative mutation already occurred. Here, minting the
-			// session IS the authoritative action, so it must never happen
-			// without a recorded audit trail.
-			if auditErr := s.recordDashboardLoginAudit(ctx, principal, authAuditOutcomeSuccess, "", false, false); auditErr != nil {
-				return "", auditErr
+		if err != nil {
+			if adminToken := strings.TrimSpace(s.dashboardAdmin); adminToken == "" || !hmac.Equal([]byte(bearerToken), []byte(adminToken)) {
+				// The token may have been revoked since form validation.
+				s.recordDashboardLoginAuditBestEffort(ctx, cloudauth.Principal{}, authAuditOutcomeDenied, authAuditReasonInvalidToken, false)
+				return "", err
 			}
-			if principal.Source == cloudauth.PrincipalSourceManagedToken {
-				return s.mintDashboardPrincipalSession(principal)
-			}
-			return s.dashboardSessionToken(bearerToken)
+			principal = legacyDashboardAdminAuditPrincipal()
 		}
-		if adminToken := strings.TrimSpace(s.dashboardAdmin); adminToken == "" || !hmac.Equal([]byte(bearerToken), []byte(adminToken)) {
-			return "", err
+
+		managed := principal.Source == cloudauth.PrincipalSourceManagedToken
+		_, legacyCodec := s.auth.(dashboardSessionCodec)
+		if (managed && len(s.dashboardSessionKey) < dashboardSessionKeyBytes) || (!managed && !legacyCodec) {
+			s.recordDashboardLoginAuditBestEffort(ctx, principal, authAuditOutcomeDenied, "session_unavailable", false)
+			return "", ErrDashboardSessionCodecRequired
 		}
-		legacyPrincipal := legacyDashboardAdminAuditPrincipal()
-		recovery, recoveryCheckFailed := s.isLegacyRecoveryLogin(ctx)
-		if auditErr := s.recordDashboardLoginAudit(ctx, legacyPrincipal, authAuditOutcomeSuccess, "", recovery, recoveryCheckFailed); auditErr != nil {
+		var recovery, recoveryCheckFailed bool
+		if principal.Source == cloudauth.PrincipalSourceLegacyEnvAdmin {
+			recovery, recoveryCheckFailed = s.isLegacyRecoveryLogin(ctx)
+		}
+		// Audit synchronously before minting: a failed insert must never
+		// leave a usable dashboard session without a recorded login.
+		if auditErr := s.recordDashboardLoginAudit(ctx, principal, authAuditOutcomeSuccess, "", recovery, recoveryCheckFailed); auditErr != nil {
 			return "", auditErr
+		}
+		if managed {
+			return s.mintDashboardPrincipalSession(principal)
 		}
 	}
 	return s.dashboardSessionToken(bearerToken)
@@ -378,26 +378,13 @@ func (s *CloudServer) revalidateDashboardPrincipal(ctx context.Context, principa
 }
 
 func (s *CloudServer) signDashboardPrincipalSession(payloadPart string) ([]byte, error) {
-	key, err := s.dashboardPrincipalSessionKey()
-	if err != nil {
-		return nil, err
+	if len(s.dashboardSessionKey) < dashboardSessionKeyBytes {
+		return nil, ErrDashboardSessionCodecRequired
 	}
-	mac := hmac.New(sha256.New, key)
+	mac := hmac.New(sha256.New, s.dashboardSessionKey)
 	_, _ = mac.Write([]byte("engram-dashboard-principal-session:v1:"))
 	_, _ = mac.Write([]byte(payloadPart))
 	return mac.Sum(nil), nil
-}
-
-func (s *CloudServer) dashboardPrincipalSessionKey() ([]byte, error) {
-	if len(s.dashboardSessionKey) >= dashboardSessionKeyBytes {
-		return s.dashboardSessionKey, nil
-	}
-	key := make([]byte, dashboardSessionKeyBytes)
-	if _, err := rand.Read(key); err != nil {
-		return nil, fmt.Errorf("generate dashboard session key: %w", err)
-	}
-	s.dashboardSessionKey = key
-	return s.dashboardSessionKey, nil
 }
 
 func (s *CloudServer) handleDashboardBootstrapPage(w http.ResponseWriter, r *http.Request) {

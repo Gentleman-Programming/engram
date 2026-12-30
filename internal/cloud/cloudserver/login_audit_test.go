@@ -138,7 +138,7 @@ func TestDashboardAdminLoginAuditsAcceptedManagedPrincipal(t *testing.T) {
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	store := newLoginAuditTestStore()
 	store.principals["p-admin"] = dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 
 	rec := performDashboardLogin(t, srv, "admin-token")
@@ -158,7 +158,7 @@ func TestDashboardAdminLoginAuditsAcceptedManagedPrincipal(t *testing.T) {
 
 func TestDashboardAdminLoginAuditsRejectedInvalidToken(t *testing.T) {
 	store := newLoginAuditTestStore()
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 
 	rec := performDashboardLogin(t, srv, "not-a-real-token")
@@ -197,7 +197,7 @@ func TestDashboardManagedAdminLoginFailsClosedOnAuditError(t *testing.T) {
 	store := newLoginAuditTestStore()
 	store.principals["p-admin"] = dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	store.auditErr = errors.New("audit store unavailable")
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 
 	rec := performDashboardLogin(t, srv, "admin-token")
@@ -366,14 +366,6 @@ func TestDashboardBootstrapSubmitConcurrentRequestsCreateExactlyOneAdmin(t *test
 	store := newLoginAuditTestStore()
 	srv := New(store, legacyAdminOnlyAuthService(t), 0, WithAdminIdentityStore(store), WithDashboardAdminToken("legacy-admin-token"))
 	cookie := managedDashboardLogin(t, srv, "legacy-admin-token", false)
-	// Pre-warm the lazily-initialized dashboard principal session signing
-	// key single-threaded. dashboardPrincipalSessionKey's lazy
-	// generate-on-first-use is an unrelated, pre-existing concurrency gap
-	// (not one of the confirmed findings this test targets); resolving it
-	// here keeps this test focused on the first-admin bootstrap TOCTOU fix.
-	if _, err := srv.dashboardPrincipalSessionKey(); err != nil {
-		t.Fatalf("pre-warm dashboard session key: %v", err)
-	}
 
 	const attempts = 5
 	codes := make(chan int, attempts)
@@ -428,7 +420,7 @@ func TestDashboardMemberLoginIsAuditedUnderRoleNeutralDashboardLoginAction(t *te
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	store := newLoginAuditTestStore()
 	store.principals["p-member"] = dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 
 	rec := performDashboardLogin(t, srv, "member-token")
@@ -499,7 +491,7 @@ func TestDashboardBootstrapAuditsRejectedNonLegacyRecoveryAccess(t *testing.T) {
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	store := newLoginAuditTestStore()
 	store.principals["p-admin"] = dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 
 	cookie := managedDashboardLogin(t, srv, "admin-token", false)
@@ -552,7 +544,7 @@ func TestBootstrapAuditBestEffortDefaultsEmptyActorSource(t *testing.T) {
 
 func TestDashboardLoginAuditIsSkippedWithoutAdminIdentityStore(t *testing.T) {
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	stateStore := newManagedDashboardPrincipalStore(dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true))
 	srv := New(stateStore, authn, 0, WithPrincipalStateStore(stateStore))
 

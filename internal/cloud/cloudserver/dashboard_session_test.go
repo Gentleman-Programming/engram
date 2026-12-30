@@ -95,7 +95,7 @@ func performDashboardRequest(srv *CloudServer, method, path string, cookie *http
 func TestManagedDashboardAdminLoginSetsSignedCookieAndRevalidatesAccess(t *testing.T) {
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	store := newManagedDashboardPrincipalStore(dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true))
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	srv := New(store, authn, 0, WithPrincipalStateStore(store))
 
 	cookie := managedDashboardLogin(t, srv, "admin-token", true)
@@ -128,7 +128,7 @@ func TestManagedDashboardAdminLoginSetsSignedCookieAndRevalidatesAccess(t *testi
 func TestManagedDashboardMemberCannotAccessAdminBehavior(t *testing.T) {
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	store := newManagedDashboardPrincipalStore(dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true))
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithPrincipalStateStore(store))
 
 	cookie := managedDashboardLogin(t, srv, "member-token", false)
@@ -330,7 +330,7 @@ func TestDashboardPrincipalHTTPRequestsUseScopedStoresAndFailClosed(t *testing.T
 	)
 	store := &dashboardPrincipalHTTPStore{managedDashboardPrincipalStore: state}
 	authorizer := &dashboardPrincipalGrantAuthorizer{grants: map[string][]string{"principal-a": {"project-a"}, "principal-b": {"project-b"}}}
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"token-a": principals[0], "token-b": principals[1]}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"token-a": principals[0], "token-b": principals[1]})
 	srv := New(store, authn, 0,
 		WithPrincipalStateStore(store),
 		WithPrincipalProjectAuthorizer(authorizer),
@@ -366,7 +366,7 @@ func TestDashboardPrincipalUnsupportedManagedStoreFailsClosed(t *testing.T) {
 	principal := dashboardManagedPrincipal("principal-a", cloudstore.PrincipalRoleAdmin, true)
 	state := newManagedDashboardPrincipalStore(dashboardStoredPrincipal("principal-a", cloudstore.PrincipalRoleAdmin, true))
 	store := &dashboardPrincipalHTTPStore{managedDashboardPrincipalStore: state}
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"token-a": principal}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"token-a": principal})
 	srv := New(store, authn, 0, WithPrincipalStateStore(store), WithPrincipalProjectAuthorizer(&dashboardPrincipalGrantAuthorizer{grants: map[string][]string{"principal-a": {"project-a"}}}))
 	cookie := managedDashboardLogin(t, srv, "token-a", false)
 	assertDashboardPrincipalHTTPStatus(t, srv, cookie, "/dashboard/activity", http.StatusServiceUnavailable)
@@ -400,7 +400,7 @@ func assertDashboardPrincipalHTTPBody(t *testing.T, srv *CloudServer, cookie *ht
 func TestManagedDashboardSessionLosesAccessAfterDisableOrDemotion(t *testing.T) {
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	store := newManagedDashboardPrincipalStore(dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true))
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	srv := New(store, authn, 0, WithPrincipalStateStore(store))
 
 	cookie := managedDashboardLogin(t, srv, "admin-token", false)

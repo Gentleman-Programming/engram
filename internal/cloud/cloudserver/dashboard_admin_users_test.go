@@ -22,7 +22,7 @@ func dashboardAdminUsersTestServer(t *testing.T) (*CloudServer, *loginAuditTestS
 	store := newLoginAuditTestStore()
 	store.principals["p-admin"] = dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	hasher, err := cloudauth.NewManagedTokenHasher([]byte("test-token-pepper-at-least-32-bytes"))
 	if err != nil {
 		t.Fatalf("new token hasher: %v", err)
@@ -64,7 +64,7 @@ func TestDashboardCreateManagedUserRequiresManagedAdmin(t *testing.T) {
 	store := newLoginAuditTestStore()
 	store.principals["p-member"] = dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 	cookie := managedDashboardLogin(t, srv, "member-token", false)
 
@@ -93,7 +93,7 @@ func TestDashboardCreateManagedTokenRequiresManagedAdmin(t *testing.T) {
 	store.principals["p-member"] = dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	store.users = append(store.users, cloudstore.HumanUser{PrincipalID: "p-target", Username: "target-user", Role: cloudstore.PrincipalRoleMember, Enabled: true})
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 	cookie := managedDashboardLogin(t, srv, "member-token", false)
 

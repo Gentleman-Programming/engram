@@ -18,6 +18,7 @@ Use this checklist before operating a self-hosted Engram Cloud endpoint for user
 - [ ] Configure the required Cloud runtime values: `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_ALLOWED_PROJECTS`, `ENGRAM_CLOUD_TOKEN`, and a non-default `ENGRAM_JWT_SECRET` for authenticated mode.
 - [ ] Store secret values outside source control and restrict access to the operators and deployment processes that need them. The reference Compose flow keeps its `.env` file on the server and out of Git.
 - [ ] Treat `ENGRAM_DATABASE_URL`, `ENGRAM_CLOUD_TOKEN`, `ENGRAM_JWT_SECRET`, and, when used, `ENGRAM_CLOUD_ADMIN` and `ENGRAM_CLOUD_TOKEN_PEPPER` as deployment secrets. The reference Compose example also uses `POSTGRES_PASSWORD`.
+- [ ] Share the same random `ENGRAM_JWT_SECRET` (at least 32 bytes) across replicas. To revoke legacy and managed dashboard sessions without revoking sync tokens, rotate only this secret and take every replica still using the old value out of service.
 - [ ] If managed-token authentication is enabled, keep `ENGRAM_CLOUD_TOKEN_PEPPER` distinct from `ENGRAM_JWT_SECRET`. It is required both when issuing managed tokens and when the running Cloud runtime authenticates them.
 - [ ] Define who may change each secret, where its current value is stored, and how rotation triggers a safe redeployment. Operators own rotation and redeployment; this guide does not provide a secret manager or rotation automation.
 
