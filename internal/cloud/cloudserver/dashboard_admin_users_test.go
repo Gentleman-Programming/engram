@@ -221,6 +221,40 @@ func TestDashboardManagedUserDetailPageDisabledUserHidesTokenCreateForm(t *testi
 	}
 }
 
+func TestManagedWebAdminTokenOwnership(t *testing.T) {
+	s, _, store, cookie := provisionalServer(t)
+	hasher, err := cloudauth.NewManagedTokenHasher([]byte("test-token-pepper-at-least-32-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.managedHasher = hasher
+	const other = "/dashboard/admin/users/43"
+	page := performDashboardRequest(s, http.MethodGet, other, cookie)
+	if page.Code != 200 || strings.Contains(page.Body.String(), other+"/tokens") || strings.Contains(page.Body.String(), "Create one above") {
+		t.Error("another user's detail page offered token creation")
+	}
+	w := performDashboardForm(s, http.MethodPost, other+"/tokens", "name=device&principal_id=42", cookie, false)
+	if w.Code != 403 || w.Body.String() != "cannot create tokens for another user\n" || store.createTokenCalls != 0 || len(store.tokens) != 0 || len(store.auditEvents) != 0 {
+		t.Errorf("cross-user creation: status %d, calls %d, tokens %d, events %d", w.Code, store.createTokenCalls, len(store.tokens), len(store.auditEvents))
+	}
+	store.tokens = append(store.tokens, cloudstore.PrincipalToken{ID: "device", PrincipalID: "43"})
+	page = performDashboardRequest(s, http.MethodGet, other, cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "/dashboard/admin/tokens/device/revoke") {
+		t.Fatal("missing administrative revoke form")
+	}
+	webPost(t, s, "admin/tokens/device/revoke", "reason=lost", cookie, 303)
+	if store.revokeTokenCalls != 1 {
+		t.Fatal("expected administrative revocation")
+	}
+	page = performDashboardRequest(s, http.MethodGet, "/dashboard/admin/users/42", cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "/dashboard/admin/users/42/tokens") {
+		t.Fatal("missing self-issuance form")
+	}
+	if !tokenRevealPattern.MatchString(webPost(t, s, "admin/users/42/tokens", "name=device", cookie, 200).Body.String()) {
+		t.Fatal("expected own token reveal")
+	}
+}
+
 // TestDashboardCreateManagedTokenShowsRawTokenOnceAndSanitizesFutureViews
 // proves the show-once contract end to end: the token-created response body
 // contains the raw token exactly once, is a direct POST response (never a

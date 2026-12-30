@@ -21,3 +21,10 @@ You cannot reset your own access here.
 
 If the password is lost or setup is interrupted, issue another one. Neither
 a device token nor a legacy dashboard session can perform this reset.
+
+## Device access
+
+Each user [creates their own device tokens](device-tokens.md). Administrators
+can revoke them under **Managed Users**, but cannot issue them for another
+account. In managed mode, `POST /dashboard/admin/users/{principalID}/tokens`
+returns 403 for another user.

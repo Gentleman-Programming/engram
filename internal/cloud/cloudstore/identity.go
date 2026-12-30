@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -500,6 +501,12 @@ func (cs *CloudStore) CreatePrincipalTokenWithAudit(ctx context.Context, params 
 	token, err := scanPrincipalToken(tx.QueryRowContext(ctx, q, values.principalID, values.tokenPrefix, values.tokenHash, values.name, values.createdByPrincipalID))
 	if err != nil {
 		return PrincipalToken{}, err
+	}
+	if audit.ActorSource == "managed_web" {
+		metadata := make(map[string]any, len(audit.Metadata)+1)
+		maps.Copy(metadata, audit.Metadata)
+		metadata["id"] = token.ID
+		audit.Metadata = metadata
 	}
 	if err := insertAuthAuditEvent(ctx, tx, audit); err != nil {
 		return PrincipalToken{}, fmt.Errorf("%w: %w", ErrAuthAuditInsertFailed, err)

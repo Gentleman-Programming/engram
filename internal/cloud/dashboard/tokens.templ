@@ -1,0 +1,69 @@
+package dashboard
+
+import (
+	"context"
+	"net/url"
+
+	"github.com/Gentleman-Programming/engram/v3/internal/cloud/cloudstore"
+)
+
+type deviceTokenLinkKey struct{}
+
+// WithDeviceTokenLink enables the account link for an authenticated managed web session.
+func WithDeviceTokenLink(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deviceTokenLinkKey{}, true)
+}
+
+templ DeviceTokens(tokens []cloudstore.PrincipalToken) {
+	<section class="frame-section">
+		<p class="section-kicker">ACCOUNT</p>
+		<h2>Device tokens</h2>
+		<p>Create a separate sync token for each installation. Revoking a token disconnects only that installation.</p>
+		<form method="post" action="/dashboard/tokens">
+			<label>Device name<input name="name" required placeholder="Work laptop"/></label>
+			<button type="submit">Create token</button>
+		</form>
+		if len(tokens)==0 {
+			<p class="muted">No tokens yet. Enter a device name to create your first token.</p>
+		} else {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Device</th><th>Status</th><th>Last used</th><th>Action</th></tr></thead>
+					<tbody>
+						for _, token := range tokens {
+							<tr>
+								<td>{ emptyDash(token.Name) }</td>
+								<td>
+									if token.RevokedAt!=nil {
+										@StatusBadge("Revoked","danger")
+									} else {
+										@StatusBadge("Active","success")
+									}
+								</td>
+								<td>{ formatTimePtr(token.LastUsedAt) }</td>
+								<td>
+									if token.RevokedAt==nil {
+										<form method="post" action={ templ.SafeURL("/dashboard/tokens/"+url.PathEscape(token.ID)+"/revoke") } class="switch-form">
+											<button type="submit" class="switch-button is-on">Revoke</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</section>
+}
+
+templ DeviceTokenCreated(name, raw string) {
+	<section class="frame-section">
+		<h2>Device token for { name }</h2>
+		<div class="data-frame policy-note danger-note">
+			<p><strong>This token is shown only once.</strong> Copy it now and store it securely on this device.</p>
+			<pre class="token-reveal">{ raw }</pre>
+		</div>
+		<a href="/dashboard/tokens">Back to device tokens</a>
+	</section>
+}

@@ -146,7 +146,7 @@ func (m *managedDashboard) authorize(r *http.Request) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
-	*r = *r.WithContext(WithPrincipal(r.Context(), p))
+	*r = *r.WithContext(dashboard.WithDeviceTokenLink(WithPrincipal(r.Context(), p)))
 	return nil
 }
 

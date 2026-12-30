@@ -31,6 +31,9 @@ templ Layout(title string, username string, activeTab string, isAdmin bool, vers
 						</div>
 						<div class="user-info">
 							<span class="user-name">{ username }</span>
+							if ctx.Value(deviceTokenLinkKey{}) == true {
+								<a class="user-link" href="/dashboard/tokens">Device tokens</a>
+							}
 							<form method="post" action="/dashboard/logout" style="margin:0">
 								<button type="submit" class="user-link logout-link">
 									Logout

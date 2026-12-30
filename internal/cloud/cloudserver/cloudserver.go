@@ -351,6 +351,9 @@ func (s *CloudServer) routes() {
 	if s.managed != nil {
 		s.managed.mount(s.mux)
 		s.mountDashboardGroups()
+		s.mux.HandleFunc("GET /dashboard/tokens", s.requireDashboardSession(s.handleDashboardTokens))
+		s.mux.HandleFunc("POST /dashboard/tokens", s.requireDashboardSession(s.handleDashboardCreateToken))
+		s.mux.HandleFunc("POST /dashboard/tokens/{tokenID}/revoke", s.requireDashboardSession(s.handleDashboardRevokeToken))
 		s.mux.HandleFunc("POST /dashboard/admin/users/{principalID}/provisional", s.requireDashboardSession(s.handleDashboardProvisional))
 	} else {
 		s.mux.HandleFunc("GET /dashboard/bootstrap", s.handleDashboardBootstrapPage)

@@ -247,7 +247,13 @@ func (s *CloudServer) handleDashboardManagedUserDetail(w http.ResponseWriter, r 
 	actor, _ := PrincipalFromContext(r.Context())
 	managedWeb := s.managed != nil && actor.Source == cloudauth.PrincipalSourceManagedWeb
 	canIssue := managedWeb && actor.ID != user.PrincipalID && user.Enabled
-	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, s.canManageManagedUsers(r), canIssue, managedWeb)))
+	canManage := s.canManageManagedUsers(r)
+	canCreateToken := canManage && s.allowsDashboardTokenTarget(actor, user.PrincipalID)
+	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, canManage, canIssue, managedWeb, canCreateToken)))
+}
+
+func (s *CloudServer) allowsDashboardTokenTarget(actor cloudauth.Principal, principalID string) bool {
+	return s.managed == nil || actor.ID == principalID
 }
 
 // handleDashboardCreateManagedToken handles POST /dashboard/admin/users/{principalID}/tokens.
@@ -270,6 +276,10 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 	principalID := strings.TrimSpace(r.PathValue("principalID"))
 	if principalID == "" {
 		http.Error(w, "principal id is required", http.StatusBadRequest)
+		return
+	}
+	if !s.allowsDashboardTokenTarget(actor, principalID) {
+		http.Error(w, "cannot create tokens for another user", http.StatusForbidden)
 		return
 	}
 	if !parseDashboardMutationForm(w, r) {

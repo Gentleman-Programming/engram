@@ -990,7 +990,7 @@ templ ManagedUsersPage(canManageManagedUsers, managedAccess bool) {
 // create/revoke) post to internal/cloud/cloudserver-owned routes that enforce
 // managed-admin authorization and audit; this page only renders state and
 // links to those routes — it never decides authorization itself.
-templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers, canIssueProvisional, managedWeb bool) {
+templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.PrincipalToken, grants []cloudstore.ProjectGrant, canManageManagedUsers, canIssueProvisional, managedWeb, canCreateToken bool) {
 	<section class="frame-section">
 		<div class="section-header">
 			<div>
@@ -1040,21 +1040,21 @@ templ ManagedUserDetailPage(user cloudstore.HumanUser, tokens []cloudstore.Princ
 		}
 		<h3 class="section-block-title">Tokens</h3>
 		<div class="data-frame">
-			if canManageManagedUsers && user.Enabled {
+			if canCreateToken && user.Enabled {
 				<form method="post" action={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(user.PrincipalID) + "/tokens") } class="managed-user-form">
 					<input type="text" name="name" placeholder="Token label (optional)" autocomplete="off"/>
 					<button type="submit">Create Token</button>
 				</form>
 				<p class="muted">Tokens are shown only once, immediately after creation. Engram Cloud cannot redisplay a raw token afterward — revoke it and create a new one if it is lost.</p>
-			} else if canManageManagedUsers {
+			} else if canCreateToken {
 				<div class="policy-note danger-note">
 					<p><strong>Token creation unavailable.</strong> Enable this managed user before creating a managed token.</p>
 				</div>
 			}
 			if len(tokens) == 0 {
-				if canManageManagedUsers && user.Enabled {
+				if canCreateToken && user.Enabled {
 					@EmptyState("No Tokens", "This user has no managed tokens yet. Create one above to let it authenticate sync requests.")
-				} else if canManageManagedUsers {
+				} else if canCreateToken {
 					@EmptyState("No Tokens", "This disabled user has no managed tokens. Enable the user before creating one.")
 				} else {
 					@EmptyState("No Tokens", "This user has no managed tokens to review.")

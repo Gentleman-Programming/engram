@@ -40,6 +40,7 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	store, handler := runtime.store, runtime.server.Handler()
 	defer store.Close()
 
+	var deviceTokens []string
 	web := func(path, form string, session *http.Cookie, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		method := http.MethodGet
@@ -55,6 +56,11 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s: got %d cache=%q, want %d no-store", method, path, w.Code, w.Header().Get("Cache-Control"), want)
+		}
+		for _, token := range deviceTokens {
+			if strings.Contains(w.Body.String(), token) || strings.Contains(fmt.Sprint(w.Header()), token) {
+				t.Fatal("device token redisplayed")
+			}
 		}
 		return w
 	}
@@ -158,7 +164,32 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	web("login", login+memberPassword, nil, 401)
 	member := cookie(web("login", login+memberPassword+"&code="+backup[0], nil, 303))
 	web("admin/users/"+actor.PrincipalID+"/provisional", "issue=1", member, 403)
-	token := capture(web(detail+"/tokens", "name=device", admin, 200), reveal)[0]
+	web(detail+"/tokens", "name=device", admin, 403)
+	device := func(name string) string {
+		t.Helper()
+		w := web("tokens", "name="+name, member, 200)
+		token := capture(w, reveal)[0]
+		if strings.Count(w.Body.String(), token) != 1 || strings.Contains(fmt.Sprint(w.Header()), token) {
+			t.Fatal("device token not confined to one reveal")
+		}
+		deviceTokens = append(deviceTokens, token)
+		if len(web("login", "token="+token, nil, 401).Result().Cookies()) != 0 {
+			t.Fatal("device token issued a dashboard cookie")
+		}
+		return token
+	}
+	laptop, desktop := device("device"), device("desktop")
+	tokens, err := store.ListPrincipalTokens(ctx, id)
+	check(err)
+	ids := map[string]string{}
+	for _, token := range tokens {
+		ids[token.Name] = token.ID
+	}
+	if len(tokens) != 2 || ids["device"] == "" || ids["desktop"] == "" {
+		t.Fatal("expected two member devices")
+	}
+	web("tokens", "", member, 200)
+	web(detail, "", admin, 200)
 
 	_, err = store.CreateProjectGrant(ctx, cloudstore.CreateProjectGrantParams{PrincipalID: id, Project: "docs", GrantedByPrincipalID: actor.PrincipalID})
 	check(err)
@@ -171,7 +202,7 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 		return group
 	}
 	first, second := grantGroup("Editors"), grantGroup("Reviewers")
-	push := func(key string, want int) {
+	push := func(token, key string, want int) {
 		t.Helper()
 		payload := fmt.Sprintf(`{"created_by":"bob","entries":[{"project":"docs","entity":"session","entity_key":"%[1]s","op":"upsert","payload":{"id":"%[1]s","directory":"/tmp/docs"}}]}`, key)
 		r := httptest.NewRequest(http.MethodPost, "/sync/mutations/push", strings.NewReader(payload))
@@ -183,14 +214,23 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 			t.Fatalf("push: got %d want %d", w.Code, want)
 		}
 	}
-	access := func(want int) {
+	pull := func(token string, want int) {
 		t.Helper()
-		web("projects/docs", "", member, want)
 		if got, _ := doBearerRequest(t, handler, http.MethodGet, "/sync/pull?project=docs", token); got != want {
 			t.Fatalf("pull: got %d want %d", got, want)
 		}
 	}
-	push("allowed", 200)
+	access := func(want int) {
+		t.Helper()
+		web("projects/docs", "", member, want)
+		pull(desktop, want)
+	}
+	pull(laptop, 200)
+	pull(desktop, 200)
+	web("tokens/"+ids["device"]+"/revoke", "reason=lost", member, 303)
+	pull(laptop, 401)
+	push(laptop, "revoked", 401)
+	push(desktop, "allowed", 200)
 	access(200)
 	check(store.RevokeProjectGrant(ctx, id, "docs"))
 	access(200)
@@ -198,7 +238,10 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	access(200)
 	check(store.RevokeGroupProject(ctx, actor.PrincipalID, second, "docs"))
 	access(403)
-	push("blocked", 403)
+	push(desktop, "blocked", 403)
+	web("admin/tokens/"+ids["desktop"]+"/revoke", "reason=retired", admin, 303)
+	pull(desktop, 401)
+	push(desktop, "retired", 401)
 	manifest, err := store.ReadManifest(ctx, "docs")
 	check(err)
 	if len(manifest.Chunks) != 1 {
@@ -218,15 +261,25 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	events, err := store.ListAuthAuditEvents(ctx, cloudstore.AuthAuditQuery{})
 	check(err)
 	counts := map[string]int{}
+	tokenEvents := map[string]int{}
 	for i, event := range events {
 		// Timestamp fractions can coincidentally match a six-digit TOTP.
 		events[i].OccurredAt = time.Time{}
+		if event.Action == "token.create" || event.Action == "token.revoke" {
+			if event.ActorSource != string(auth.PrincipalSourceManagedWeb) || event.Outcome != "success" {
+				t.Fatal("incorrect device audit source or outcome")
+			}
+			tokenEvents[event.Action+":"+event.ActorPrincipalID]++
+		}
 		if event.Action == "recovery.issue" && (event.ActorPrincipalID != actor.PrincipalID || event.ActorSource != string(auth.PrincipalSourceManagedWeb) || event.TargetPrincipalID != id) {
 			t.Fatal("incorrect provisional issuance attribution")
 		}
 		if event.TargetPrincipalID == id || event.Project == "docs" && event.ActorPrincipalID == actor.PrincipalID {
 			counts[event.Action+":"+event.Outcome]++
 		}
+	}
+	if tokenEvents["token.create:"+id] != 2 || tokenEvents["token.revoke:"+id] != 1 || tokenEvents["token.revoke:"+actor.PrincipalID] != 1 || len(tokenEvents) != 3 {
+		t.Fatal("incorrect device audit attribution")
 	}
 	for key, want := range map[string]int{
 		"user.create:success": 1, "recovery.issue:success": 2,
