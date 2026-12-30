@@ -309,6 +309,10 @@ func (cs *CloudStore) CreateFirstAdminHumanUser(ctx context.Context, params Crea
 	if cs == nil || cs.db == nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: not initialized")
 	}
+	return cs.createFirstAdmin(ctx, params, nil)
+}
+
+func (cs *CloudStore) createFirstAdmin(ctx context.Context, params CreateHumanUserParams, enroll func(*sql.Tx, string) error) (HumanUser, error) {
 	username := strings.TrimSpace(params.Username)
 	if username == "" {
 		return HumanUser{}, fmt.Errorf("cloudstore: username is required")
@@ -356,6 +360,11 @@ func (cs *CloudStore) CreateFirstAdminHumanUser(ctx context.Context, params Crea
 	var human HumanUser
 	if err := tx.QueryRowContext(ctx, humanQ, principal.ID, username, nullableText(params.Email)).Scan(&human.PrincipalID, &human.Username, &human.Email, &human.CreatedAt); err != nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: create first admin human user: %w", err)
+	}
+	if enroll != nil {
+		if err := enroll(tx, principal.ID); err != nil {
+			return HumanUser{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: commit first admin: %w", err)
@@ -1159,6 +1168,12 @@ func guardLastActiveAdminTx(ctx context.Context, tx *sql.Tx, principalID string,
 	// advisory-to-row inversion with token issuance and recovery.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_active_admin_guard'))`); err != nil {
 		return fmt.Errorf("cloudstore: lock active admin guard: %w", err)
+	}
+	// Never revive a dashboard session or pending setup on re-enable.
+	if currentEnabled && !nextEnabled {
+		if _, err := tx.ExecContext(ctx, `UPDATE cloud_dashboard_credentials SET generation = generation + 1 WHERE principal_id = $1`, principalID); err != nil {
+			return fmt.Errorf("cloudstore: invalidate dashboard sessions: %w", err)
+		}
 	}
 	if currentRole != PrincipalRoleAdmin || !currentEnabled {
 		return nil

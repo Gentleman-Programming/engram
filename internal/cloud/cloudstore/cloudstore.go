@@ -736,6 +736,20 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			email TEXT UNIQUE,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_bootstrap (
+			completed BOOLEAN PRIMARY KEY CHECK (completed)
+		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_credentials (
+			principal_id BIGINT PRIMARY KEY REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
+			generation BIGINT NOT NULL DEFAULT 1,
+			state TEXT NOT NULL CHECK (state IN ('temporary', 'setup', 'active')),
+			password_verifier TEXT NOT NULL CHECK (password_verifier <> ''),
+			sealed_seed BYTEA,
+			last_step BIGINT NOT NULL DEFAULT -1,
+			backup_digests JSONB NOT NULL DEFAULT '[]',
+			CHECK (CASE WHEN state = 'active' THEN sealed_seed IS NOT NULL AND octet_length(sealed_seed) = 48 AND last_step >= 0
+				ELSE sealed_seed IS NULL AND last_step = -1 AND backup_digests = '[]' END)
+		)`,
 		`CREATE TABLE IF NOT EXISTS cloud_principal_tokens (
 			id BIGSERIAL PRIMARY KEY,
 			principal_id BIGINT NOT NULL REFERENCES cloud_principals(id) ON DELETE CASCADE,
