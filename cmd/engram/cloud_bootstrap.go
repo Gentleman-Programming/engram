@@ -80,10 +80,14 @@ func cmdCloudBootstrap() {
 	switch strings.TrimSpace(os.Args[3]) {
 	case "admin":
 		cmdCloudBootstrapAdmin()
+	case "recover-admin":
+		cmdCloudRecoverAdmin(os.Args[4:])
 	case "recover-token":
 		cmdCloudBootstrapRecoverToken()
 	case "--help", "-h", "help":
 		printCloudBootstrapUsage()
+		fmt.Println("usage: " + recoverAdminUsage)
+		fmt.Println("recover-admin prompts for a one-time managed dashboard password on a terminal")
 	default:
 		printCloudBootstrapUsage()
 		fmt.Fprintf(os.Stderr, "error: unknown cloud bootstrap subcommand: %s\n", os.Args[3])
