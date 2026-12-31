@@ -513,7 +513,7 @@ use the LIKE term cap. Valid inputs are not silently truncated by this policy.
   - `compact=true` drops the inline content preview from `Pinned`/`Recent Observations` bullets, keeping just `- [type] **title**`
   - `max_bytes`: `0`, omitted, invalid, or negative preserves the unbounded legacy output; a positive value caps the complete rendered context at that many bytes (silently clamped to `65536`). Truncation is UTF-8-safe and appends a `[truncated]` marker when it fits within the requested budget.
   - Invalid or unparseable values silently fall back to their default — never a `400`
-- `GET /context/compaction` — Runtime compaction context scoped strictly to one persisted session. Query: `?session_id=X`. The server derives the session project; this endpoint does not accept project or scope selection.
+- `GET /context/compaction` — Runtime compaction context scoped strictly to one persisted session. Query: `?session_id=X&max_bytes=N`. The server derives the session project; this endpoint does not accept project or scope selection. A positive `max_bytes` works as in `GET /context` and puts the memories before the prompts, so the cut drops the prompts first.
 
 ### Passive Capture
 

@@ -46,13 +46,16 @@ When resuming an ended, directory-bound host, new numeric continuations inherit 
 Post-compaction allows up to three seconds for native session resolution within
 the ten-second host hook. Prompt submission keeps its short budget. If the core
 reports a resolution timeout or missing registration, the hook explains that
-failure while retaining prior context and withholding agent-attributed writes
+failure while withholding agent-attributed writes
 until the session can be confirmed.
 On implicit local TCP, one native invocation resolves the project directly at
-the configured origin and reuses it for context even if the runtime session
-cannot be confirmed. If an older CLI rejects the local compaction option, the
+the configured origin and reuses it for the summary instruction. If an older CLI rejects the local compaction option, the
 adapter uses the legacy project-first sequence after that rejected invocation.
 Agent-attributed writes require a confirmed runtime session.
+
+### Codex injected context
+
+On startup, resume and clear, the hook injects the session identity and the Memory Protocol, not memories: the agent searches them when it needs them. After compaction it adds the recovery of that same session, at most 4,096 bytes, because Codex keeps 10,000 bytes of a hook's output. An unconfirmed session gets no recovery.
 
 ### Codex Bash passive capture
 
@@ -198,8 +201,8 @@ plugin/claude-code/
 ├── .claude-plugin/plugin.json     # Plugin manifest
 ├── hooks/hooks.json               # PreToolUse binding + SessionStart (context, host-process bind)/SubagentStop/SessionEnd lifecycle hooks
 ├── scripts/
-│   ├── session-start.sh           # Ensures server, creates session, imports chunks, injects context
-│   ├── post-compaction.sh         # Injects previous context + recovery instructions
+│   ├── session-start.sh           # Ensures server, creates session, imports chunks, injects session ID and protocol
+│   ├── post-compaction.sh         # Injects this session's recovery + instructions
 │   ├── user-prompt-submit.sh      # Loads MCP tools on first prompt; Windows Git Bash safe mode
 │   ├── user-prompt-submit.ps1     # Optional Windows-native fallback for locked-down endpoints
 │   ├── subagent-stop.sh           # Passive capture trigger on subagent completion
@@ -247,11 +250,11 @@ Identity-lock waits, readiness and the retry share the confirmation deadline. Sy
 1. Ensures the engram HTTP server is running
 2. Registers the session via the API with `resume: true`, so a resumed conversation whose session already ended gets a live `<id>:resume:N` continuation instead of a refused registration. The registration is `project_owned`, except when the ended session is a legacy `shared` root (created before Claude registered project-owned sessions): it is resumed as `shared` so the continuation stays resolvable. A new continuation inherits the complete persisted root scope, so a same-project resume from another non-Git directory or linked worktree does not split registration from write binding and closure.
 3. Auto-imports git-synced chunks from `.engram/manifest.json` (if present)
-4. Injects previous session context into Claude's initial context
+4. Injects the confirmed session ID and the Memory Protocol, not memories: the agent searches them with `mem_context` and `mem_search` when it needs them
 
 **On compaction** (`compact`):
-1. Injects the previous session context + compacted summary
-2. Tells the agent: "FIRST ACTION REQUIRED — call `mem_session_summary` with this content before doing anything else"
+1. Injects the session ID, the Memory Protocol and the recovery of that same session, at most 4,608 bytes, because Claude Code replaces hook output above 10,000 characters with a 2,000-character preview
+2. Tells the agent to call `mem_session_summary` with the compacted summary first, and `mem_context` only if it needs more project memory
 3. This ensures no work is lost when context is compressed
 
 **On session end**:
@@ -298,7 +301,7 @@ PowerShell local override/testing example for locked-down Windows endpoints:
 - Strict rules for **when to save** (mandatory after bugfixes, decisions, discoveries)
 - **When to search** memory (reactive + proactive)
 - **Session close protocol** — mandatory `mem_session_summary` before ending
-- **After compaction** — 3-step recovery: persist summary → load context → continue
+- **After compaction** — persist the summary, then continue; load more context only if needed
 
 ---
 

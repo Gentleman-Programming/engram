@@ -346,8 +346,8 @@ func TestMemoryProtocolHookRecoveryAndLifecyclePreserved(t *testing.T) {
 					}
 				}
 				if hook == "post-compaction.sh" {
-					if !regexp.MustCompile(`(?s)FIRST: Call mem_session_summary.*THEN: Call mem_context.*call mem_search.*Only THEN continue`).MatchString(text) {
-						t.Error("compaction summary-first progressive recovery was lost")
+					if !regexp.MustCompile(`(?s)FIRST: Call mem_session_summary.*THEN continue working.*Call mem_context if you need`).MatchString(text) {
+						t.Error("compaction must save the summary first and leave mem_context optional")
 					}
 				}
 			})

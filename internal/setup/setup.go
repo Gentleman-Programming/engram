@@ -192,9 +192,16 @@ non-obvious root causes, real constraints, and resumption-relevant pending work.
 Group related conclusions deliberately, not every task, response, or event.
 Exclude secrets, private data, speculation, raw dumps, and routine progress.
 
+Search Engram when the request refers to earlier work or could depend on it.
 Search when materially useful for recall or related work; mere project mentions do not require a search.
-For recall: mem_context, then mem_search with distinctive keywords, then mem_get_observation for full content.
-Narrow by project/type after broad recall as needed.
+When the user asks to recall past work:
+1. Start with mem_context, then search with 2-3 distinctive keywords.
+2. Ordinary mem_search is scoped to the detected active project and returns memories with any term,
+   best full matches first; hits do not prove the topic exists. If they are off topic, try other keywords.
+   If a scoped search is empty or still off topic, search once more with
+   all_projects:true before concluding no memory exists.
+3. After hits, narrow follow-up searches by project, type, or match_mode:"all",
+   then use mem_get_observation for full content.
 
 For selected writes, use mem_search on the bounded topic in the intended project and scope before writing.
 Read candidates in full with mem_get_observation; snippets are not identity evidence.

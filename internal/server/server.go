@@ -1492,7 +1492,8 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 // GET /context, matching conflictsMaxLimit.
 const contextMaxSectionLimit = 500
 
-// contextMaxBytes is the largest total context budget accepted by GET /context.
+// contextMaxBytes is the largest total context budget accepted by GET /context
+// and GET /context/compaction.
 const contextMaxBytes = agentops.MaxContextBytes
 
 // clampContextLimit caps a positive per-section limit at
@@ -1588,7 +1589,7 @@ func (s *Server) handleCompactionContext(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	context, err := s.store.FormatCompactionContext(r.Context(), sessionID)
+	context, err := s.store.FormatCompactionContext(r.Context(), sessionID, contextBytesQuery(r))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, http.StatusNotFound, "session not found")
