@@ -621,7 +621,7 @@ Examples:
 					mcp.Description("Optional topic identifier for upserts (e.g. architecture/auth-model). Reuses and updates the latest observation in same project+scope."),
 				),
 				mcp.WithString("project",
-					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
+					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, project detected for cwd, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
 				),
 				mcp.WithString("org",
 					mcp.Description("Optional org — a free-text grouping axis orthogonal to scope. Overrides the org inherited from .engram/config.json for the current directory, if any."),
@@ -923,7 +923,7 @@ Examples:
 					mcp.Description("Optional non-negative integer cursor returned as history_cursor by a previous truncated include_history response; submit it in a follow-up call to fetch the older page. Omit for the most recent page."),
 				),
 				mcp.WithString("project",
-					mcp.Description("Optional project for response context, validated against known projects. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership."),
+					mcp.Description("Optional project for response context, validated against known projects and the project detected for cwd. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership."),
 				),
 			),
 			handleGetObservation(s, cfg, activity),
@@ -980,7 +980,7 @@ GUIDELINES:
 					mcp.Description(sessionIDPropertyDescription),
 				),
 				mcp.WithString("project",
-					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
+					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, project detected for cwd, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
 				),
 				mcp.WithString("project_choice_reason",
 					mcp.Description("Must be user_selected_after_ambiguous_project, and only after the user explicitly chose one of available_projects from an ambiguous_project error."),
@@ -3386,6 +3386,12 @@ func resolveSaveWriteProjectForSession(s *store.Store, projectChoice string, exp
 			}
 		}
 
+		if !explicitProjectHasSeparatorCollapse(trimmedProjectChoice, project) {
+			if detected, ok := explicitDetectedProject(s, project, cwd, captureProjectDetector(s)); ok {
+				return detected, nil
+			}
+		}
+
 		return projectpkg.DetectionResult{AvailableProjects: knownWriteProjects(s, cwdRes)}, &unknownProjectError{
 			Name:              project,
 			AvailableProjects: knownWriteProjects(s, cwdRes),
@@ -3632,8 +3638,9 @@ func resolveReadProject(s *store.Store, override string) (projectpkg.DetectionRe
 }
 
 // resolveMCPProject is the MCP adapter around the shared mode-aware resolver.
-// Cwd detection remains allowed to identify an empty/new repository, while an
-// explicit request or process override must name an existing bucket.
+// Cwd detection remains allowed to identify an empty/new repository. A process
+// override must name an existing bucket; an explicit request must name an
+// existing bucket or the project detected for cwd.
 func resolveMCPProject(s *store.Store, explicit, defaultProject string) (projectpkg.DetectionResult, error) {
 	return resolveMCPProjectWithPolicy(s, explicit, defaultProject, true)
 }
@@ -3662,6 +3669,11 @@ func resolveMCPProjectWithDetector(s *store.Store, explicit, defaultProject stri
 	}
 	var unknown *projectpkg.UnknownProjectError
 	if errors.As(err, &unknown) {
+		if strings.TrimSpace(explicit) != "" {
+			if detected, ok := explicitDetectedProject(s, unknown.Name, cwd, detect); ok {
+				return detected, nil
+			}
+		}
 		stats, err := loadMCPStats(s)
 		if err != nil {
 			return result, err
@@ -3672,6 +3684,23 @@ func resolveMCPProjectWithDetector(s *store.Store, explicit, defaultProject stri
 		return result, &invalidExplicitProjectError{Name: firstProjectValue(explicit, defaultProject), Reason: err.Error()}
 	}
 	return result, err
+}
+
+// explicitDetectedProject accepts an explicit name without stored data when it
+// is the project omission would resolve for directory. Inspection runs first so
+// a mismatched name never establishes a Git binding.
+func explicitDetectedProject(s *store.Store, project, directory string, detect func(string) projectpkg.DetectionResult) (projectpkg.DetectionResult, bool) {
+	var res projectpkg.DetectionResult
+	for _, resolve := range []func(string) projectpkg.DetectionResult{s.InspectProject, detect} {
+		res = resolve(directory)
+		if res.Error != nil {
+			return projectpkg.DetectionResult{}, false
+		}
+		if detected, _ := store.NormalizeProject(res.Project); detected != project {
+			return projectpkg.DetectionResult{}, false
+		}
+	}
+	return projectpkg.DetectionResult{Project: project, Source: projectpkg.SourceExplicitOverride, Path: res.Path}, true
 }
 
 func firstProjectValue(explicit, defaultProject string) string {
@@ -3813,7 +3842,7 @@ func writeProjectErrorResult(activity *SessionActivity, sessionID string, res pr
 	var unknownProjectErr *unknownProjectError
 	if errors.As(err, &unknownProjectErr) {
 		return errorWithMeta("unknown_project",
-			fmt.Sprintf("Project %q is not backed by known context. Use an existing project, a matching session, repo .engram/config.json, or ambiguous-project recovery.", unknownProjectErr.Name),
+			fmt.Sprintf("Project %q is not backed by known context. Use an existing project, a matching session, repo .engram/config.json, the project detected for the current directory, or ambiguous-project recovery.", unknownProjectErr.Name),
 			unknownProjectErr.AvailableProjects,
 		)
 	}
