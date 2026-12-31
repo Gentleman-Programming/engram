@@ -48,10 +48,14 @@ func TestCodexShellNativeURLIntent(t *testing.T) {
 				if script == "session-start.sh" && want == "" {
 					healthCalls = 2
 				}
-				if strings.Count(string(calls), "instance-id\n") != healthCalls/2 || strings.Count(string(calls), "curl ") != healthCalls+2 {
+				contextCalls := 0
+				if script == "post-compaction.sh" {
+					contextCalls = 1
+				}
+				if strings.Count(string(calls), "instance-id\n") != healthCalls/2 || strings.Count(string(calls), "curl ") != healthCalls+contextCalls+1 {
 					t.Fatal("unexpected ownership preflight or HTTP command count")
 				}
-				trace := "curl /project/current\nhook " + action + "\ncurl /context\n"
+				trace := "curl /project/current\nhook " + action + "\n" + strings.Repeat("curl /context/compaction\n", contextCalls)
 				// The fixture CLI predates the optional compaction project field.
 				if script == "post-compaction.sh" && want == "" {
 					trace = "unsupported local compaction\n" + trace
@@ -308,7 +312,7 @@ reject() { printf "curl\n" >> "$INTENT_REJECTED"; exit 97; }
 case "$2" in
  "http://127.0.0.1:19437/health") [ "$4" = 1 ] || reject; route=/health; body='\''{"instance_id":"fixture-instance"}'\'' ;;
  "$INTENT_PROJECT_URL") [ "$4" = 2 ] || reject; route=/project/current; body='\''{"project":"intent-project","project_source":"config"}'\'' ;;
- "http://127.0.0.1:19437/context?project=intent-project&compact=1&pinned=10&max_bytes=4608") [ "$4" = 3 ] || reject; route=/context; body='\''{"context":""}'\'' ;;
+ "http://127.0.0.1:19437/context/compaction?session_id=intent-host&max_bytes=4096") [ "$4" = 3 ] || reject; route=/context/compaction; body='\''{"context":""}'\'' ;;
  *) reject ;;
 esac
 printf "curl %s\n" "$route" >> "$INTENT_CALLS"

@@ -134,8 +134,15 @@ Memory operations are internal bookkeeping, never the user-facing answer. Comple
 
 ### SEARCH AND SESSION CLOSE
 Search when materially useful for recall or related work; mere project mentions do not require a search.
-For recall: mem_context, then mem_search with distinctive keywords, then mem_get_observation for full content.
-Narrow by project/type after broad recall as needed.
+When the user asks to recall past work:
+1. Start with mem_context, then search with 2-3 distinctive keywords.
+2. Ordinary mem_search is scoped to the detected active project and returns memories with any term,
+   best full matches first; hits do not prove the topic exists. If they are off topic, try other keywords.
+   If a scoped search is empty or still off topic, search once more with
+   all_projects:true before concluding no memory exists.
+3. After hits, narrow follow-up searches by project, type, or match_mode:"all",
+   then use mem_get_observation for full content.
+
 At significant explicit closure or handoff, call mem_session_summary with Goal, Instructions,
 Discoveries, Accomplished, Next Steps, Relevant Files. Ordinary task completion does not require a summary.
 Summary persistence does not end the session; Codex's SessionEnd hook owns lifecycle closure.

@@ -117,13 +117,14 @@ engram_curl() {
 }
 
 # Lifecycle hooks register through the server; it owns continuation allocation.
-# Keep the project for the hook's subsequent history request.
+# Keep the project and confirmed ID for the hook's later steps.
 engram_register_claude_session() {
   local id="$1" project="$2" dir="$3" source="${4:-}"
   local mode="project_owned" encoded_id session="" persisted_project=""
   local response code lookup_status attempt registration context
   CLAUDE_LIFECYCLE_PROJECT="$project"
   CLAUDE_LIFECYCLE_CONTEXT_HANDLED=0
+  CLAUDE_LIFECYCLE_ENCODED_ID=""
   if [ -z "$id" ]; then
     return 0
   fi
@@ -186,7 +187,12 @@ engram_register_claude_session() {
       } 2>/dev/null | ENGRAM_URL="$ENGRAM_EXTERNAL_URL" ENGRAM_PORT="$ENGRAM_PORT" ENGRAM_SOCKET="$ENGRAM_SOCKET" \
         engram hook claude-session-context --receipt 2>/dev/null
     ); then
-      [ -z "$context" ] || printf '%s\n' "$context"
+      if [ -n "$context" ]; then
+        printf '%s\n' "$context"
+        # The confirmed ID, which differs from the host's in a resumed session.
+        context=${context#*'session ID (JSON): '}
+        CLAUDE_LIFECYCLE_ENCODED_ID=$(printf '%s' "${context%%$'\n'*}" | jq -j '@uri' 2>/dev/null) || CLAUDE_LIFECYCLE_ENCODED_ID=""
+      fi
     else
       printf '%s\n' "warning: Engram could not confirm session registration or its context binding." >&2
     fi
@@ -297,8 +303,15 @@ Memory operations are internal bookkeeping, never the user-facing answer. Comple
 
 ### SEARCH AND SESSION CLOSE
 Search when materially useful for recall or related work; mere project mentions do not require a search.
-For recall: mem_context, then mem_search with distinctive keywords, then mem_get_observation for full content.
-Narrow by project/type after broad recall as needed.
+When the user asks to recall past work:
+1. Start with mem_context, then search with 2-3 distinctive keywords.
+2. Ordinary mem_search is scoped to the detected active project and returns memories with any term,
+   best full matches first; hits do not prove the topic exists. If they are off topic, try other keywords.
+   If a scoped search is empty or still off topic, search once more with
+   all_projects:true before concluding no memory exists.
+3. After hits, narrow follow-up searches by project, type, or match_mode:"all",
+   then use mem_get_observation for full content.
+
 At significant explicit closure or handoff, call mem_session_summary with Goal, Instructions,
 Discoveries, Accomplished, Next Steps, Relevant Files. Ordinary task completion does not require a summary.
 Summary persistence does not end the session; Claude's SessionEnd hook owns lifecycle closure.

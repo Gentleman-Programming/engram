@@ -145,29 +145,15 @@ if [ -f "${CWD}/.engram/manifest.json" ]; then
   ) >/dev/null 2>&1 &
 fi
 
-# Fetch memory context
-CONTEXT=""
-if [ -n "$PROJECT" ]; then
-  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  # Codex keeps 10,000 bytes of a hook's output and drops the middle. The rest
-  # of this output takes up to about 5,200, so ask for at most 4,608. compact=1
-  # drops the body previews, which mem_get_observation returns.
-  CONTEXT=$(curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=10&max_bytes=4608" --max-time 3 2>/dev/null | jq -r '.context // empty')
-fi
-
-# Inject Memory Protocol + context — stdout is returned to Codex as additionalContext
+# Inject the session ID and Memory Protocol, not the memories: the agent searches
+# them when it needs them. stdout is returned to Codex as additionalContext
 printf '%s\n' "$SESSION_HANDOFF"
 if [ "${ENGRAM_PROFILE:-}" = core ] && [ "$SESSION_REGISTERED" = 1 ]; then
-  engram_print_core_context startup "$CONTEXT"
+  engram_print_core_context startup
   exit 0
 fi
 if [ "$SESSION_REGISTERED" = 1 ]; then
   engram_print_memory_protocol
-fi
-
-# Inject memory context if available
-if [ -n "$CONTEXT" ]; then
-  printf "\n%s\n" "$CONTEXT"
 fi
 
 exit 0

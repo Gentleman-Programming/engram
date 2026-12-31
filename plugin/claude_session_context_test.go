@@ -47,9 +47,9 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 					switch r.URL.Path {
 					case "/project/current":
 						_, _ = io.WriteString(w, `{"project":"new-cwd-owner","project_source":"config"}`)
-					case "/context":
-						if r.URL.Query().Get("project") != "persisted-owner" {
-							t.Error("context lost independent persisted project")
+					case "/context/compaction":
+						if got := r.URL.Query().Get("session_id"); got != host+":resume:2" {
+							t.Errorf("recovered session %q, want the live continuation", got)
 						}
 						_, _ = io.WriteString(w, `{"context":"synthetic history"}`)
 					case "/sessions/" + host:
@@ -84,11 +84,15 @@ func TestClaudeLifecycleConfirmedContext(t *testing.T) {
 				if !strings.Contains(output, `Confirmed Engram session ID (JSON): "context-resume-host:resume:2"`) {
 					t.Fatalf("missing effective continuation in %s context: %q", mode, output)
 				}
-				if !strings.Contains(output, "synthetic history") {
-					t.Fatalf("history missing: %q", output)
+				recovery := strings.Index(output, "synthetic history")
+				if (recovery >= 0) != (script == "post-compaction.sh") {
+					t.Fatalf("session recovery belongs only after compaction: %q", output)
 				}
-				if strings.Index(output, "Confirmed Engram session ID") > strings.Index(output, "synthetic history") {
-					t.Fatal("identity must precede optional history")
+				if recovery >= 0 && strings.Index(output, "Confirmed Engram session ID") > recovery {
+					t.Fatal("identity must precede the session recovery")
+				}
+				if script == "post-compaction.sh" && mode != "core" && !strings.Contains(output, "Use project: 'persisted-owner'") {
+					t.Fatalf("summary lost the persisted project: %q", output)
 				}
 				if strings.Contains(output, "ACTIVE PROTOCOL") != (mode == "full") {
 					t.Fatalf("protocol mode changed: %q", output)

@@ -7179,30 +7179,6 @@ func (s *Store) FormatContextWithOptionsContext(ctx context.Context, project, sc
 	var b strings.Builder
 	b.WriteString("## Memory from Previous Sessions\n\n")
 
-	// Byte limits, here and in the hosts that show this text, cut what comes
-	// later, so memories go before sessions and prompts.
-	if len(pinned) > 0 {
-		b.WriteString("### Pinned\n")
-		for _, obs := range pinned {
-			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
-				break
-			}
-			writeObservationBullet(&b, obs, opts.Compact)
-		}
-		b.WriteString("\n")
-	}
-
-	if len(observations) > 0 {
-		b.WriteString("### Recent Observations\n")
-		for _, obs := range observations {
-			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
-				break
-			}
-			writeObservationBullet(&b, obs, opts.Compact)
-		}
-		b.WriteString("\n")
-	}
-
 	if len(sessions) > 0 {
 		b.WriteString("### Recent Sessions\n")
 		for _, sess := range sessions {
@@ -7226,6 +7202,28 @@ func (s *Store) FormatContextWithOptionsContext(ctx context.Context, project, sc
 				break
 			}
 			fmt.Fprintf(&b, "- %s: %s\n", timeutil.FormatLocal(p.CreatedAt), truncate(p.Content, 200))
+		}
+		b.WriteString("\n")
+	}
+
+	if len(pinned) > 0 {
+		b.WriteString("### Pinned\n")
+		for _, obs := range pinned {
+			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
+				break
+			}
+			writeObservationBullet(&b, obs, opts.Compact)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(observations) > 0 {
+		b.WriteString("### Recent Observations\n")
+		for _, obs := range observations {
+			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
+				break
+			}
+			writeObservationBullet(&b, obs, opts.Compact)
 		}
 		b.WriteString("\n")
 	}
@@ -7274,7 +7272,9 @@ func truncateUTF8Prefix(s string, maxBytes int) string {
 // FormatCompactionContext returns runtime context that is strictly limited to
 // one persisted session. The session's project is derived from the store and
 // is never supplied by the caller. All reads honor ctx.
-func (s *Store) FormatCompactionContext(ctx context.Context, sessionID string) (string, error) {
+// A positive maxBytes caps the text and puts the memories before the prompts,
+// so the cut drops the prompts first.
+func (s *Store) FormatCompactionContext(ctx context.Context, sessionID string, maxBytes int) (string, error) {
 	session, err := s.GetSessionContext(ctx, sessionID)
 	if err != nil {
 		return "", err
@@ -7307,12 +7307,18 @@ func (s *Store) FormatCompactionContext(ctx context.Context, sessionID string) (
 	}
 	fmt.Fprintf(&b, "- **%s** (%s)%s [%d observations]\n\n", session.ID, timeutil.FormatLocal(session.StartedAt), summary, observationCount)
 
-	if len(prompts) > 0 {
+	writePrompts := func() {
+		if len(prompts) == 0 {
+			return
+		}
 		b.WriteString("### Recent User Prompts\n")
 		for _, p := range prompts {
 			fmt.Fprintf(&b, "- %s: %s\n", timeutil.FormatLocal(p.CreatedAt), truncate(p.Content, 200))
 		}
 		b.WriteString("\n")
+	}
+	if maxBytes <= 0 {
+		writePrompts()
 	}
 	if len(pinned) > 0 {
 		b.WriteString("### Pinned\n")
@@ -7328,8 +7334,11 @@ func (s *Store) FormatCompactionContext(ctx context.Context, sessionID string) (
 		}
 		b.WriteString("\n")
 	}
+	if maxBytes > 0 {
+		writePrompts()
+	}
 
-	return b.String(), nil
+	return limitContextBytes(b.String(), maxBytes), nil
 }
 
 // writeObservationBullet renders one observation-shaped bullet shared by the

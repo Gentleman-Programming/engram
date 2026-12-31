@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -21,7 +22,7 @@ import (
 // Codex 0.180.0 counts bytes and drops the middle.
 const hookOutputLimit = 10000
 
-func TestLifecycleContextFitsHookOutput(t *testing.T) {
+func TestLifecycleHookOutput(t *testing.T) {
 	requireHookBinaries(t)
 	binary := bashScriptPath(t, buildEngramBinary(t))
 	for host, size := range map[string]func(string) int{
@@ -33,7 +34,7 @@ func TestLifecycleContextFitsHookOutput(t *testing.T) {
 			ownership = store.SessionOwnershipShared
 		}
 		for _, script := range []string{"session-start.sh", "post-compaction.sh"} {
-			for name, filler := range map[string]string{"ascii": "word ", "multibyte": "記憶 "} {
+			for name, filler := range map[string]string{"ascii": "word ", "multibyte": "記憶 ", "older server": "word "} {
 				t.Run(host+"/"+script+"/"+name, func(t *testing.T) {
 					root := t.TempDir()
 					db, err := store.New(store.FallbackConfig(filepath.Join(root, "data")))
@@ -41,40 +42,40 @@ func TestLifecycleContextFitsHookOutput(t *testing.T) {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { _ = db.Close() })
-					long := strings.Repeat(filler, 60)
-					for i := range 6 {
-						id := fmt.Sprintf("past-%d", i)
-						if err := db.StartSessionWithOwnershipMode(id, "full-project", root, store.SessionOwnershipProjectOwned); err != nil {
-							t.Fatal(err)
-						}
-						for range 2 {
-							if _, err := db.AddPrompt(store.AddPromptParams{SessionID: id, Project: "full-project", Content: long}); err != nil {
-								t.Fatal(err)
-							}
-						}
-						if err := db.EndSession(id, long); err != nil {
-							t.Fatal(err)
-						}
-					}
 					const sessionID = "context-size-host"
 					if err := db.StartSessionWithOwnershipMode(sessionID, "full-project", root, ownership); err != nil {
 						t.Fatal(err)
 					}
-					for i := range 45 {
-						id, err := db.AddObservation(store.AddObservationParams{
-							SessionID: sessionID, Project: "full-project", Scope: "project", Type: "decision",
-							Title: fmt.Sprintf("memory %02d %s", i, strings.Repeat(filler, 16)), Content: fmt.Sprintf("body %02d", i),
-						})
-						if err != nil {
+					if err := db.StartSessionWithOwnershipMode("other", "full-project", root, store.SessionOwnershipProjectOwned); err != nil {
+						t.Fatal(err)
+					}
+					add := func(session, title string) {
+						t.Helper()
+						if _, err := db.AddObservation(store.AddObservationParams{
+							SessionID: session, Project: "full-project", Scope: "project", Type: "decision",
+							Title: title, Content: title + strings.Repeat(filler, 80),
+						}); err != nil {
 							t.Fatal(err)
 						}
-						if i < 25 {
-							if err := db.PinObservation(id); err != nil {
+					}
+					add("other", "foreign memory")
+					for i := range 45 {
+						add(sessionID, fmt.Sprintf("memory %02d", i))
+						if i < 12 {
+							if _, err := db.AddPrompt(store.AddPromptParams{SessionID: sessionID, Project: "full-project", Content: strings.Repeat(filler, 60)}); err != nil {
 								t.Fatal(err)
 							}
 						}
 					}
-					endpoint := httptest.NewServer(server.New(db, 0).Handler())
+					production := server.New(db, 0).Handler()
+					endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if name == "older server" {
+							query := r.URL.Query()
+							query.Del("max_bytes")
+							r.URL.RawQuery = query.Encode()
+						}
+						production.ServeHTTP(w, r)
+					}))
 					defer endpoint.Close()
 					if err := os.Mkdir(filepath.Join(root, ".engram"), 0700); err != nil {
 						t.Fatal(err)
@@ -105,13 +106,17 @@ func TestLifecycleContextFitsHookOutput(t *testing.T) {
 					if got := size(output); got > hookOutputLimit {
 						t.Errorf("hook printed %d, %s keeps %d", got, host, hookOutputLimit)
 					}
-					for _, want := range []string{sessionID, "ACTIVE PROTOCOL", "not a replacement for `mem_save`", "memory 44", "### Recent Sessions"} {
+					for _, want := range []string{sessionID, "ACTIVE PROTOCOL", "not a replacement for `mem_save`"} {
 						if !strings.Contains(output, want) {
 							t.Errorf("missing %q (stderr %q)", want, diagnostic.String())
 						}
 					}
-					if recent, sessions := strings.Index(output, "### Recent Observations"), strings.Index(output, "### Recent Sessions"); recent < 0 || recent > sessions {
-						t.Errorf("recent memories must come first: observations at %d, sessions at %d", recent, sessions)
+					recovers := script == "post-compaction.sh" && name != "older server"
+					if got := strings.Contains(output, "memory 44"); got != recovers {
+						t.Errorf("newest memory of this session present = %v, want %v", got, recovers)
+					}
+					if strings.Contains(output, "foreign memory") {
+						t.Error("another session's memory was injected")
 					}
 				})
 			}

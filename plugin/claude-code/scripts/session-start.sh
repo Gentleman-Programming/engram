@@ -132,19 +132,8 @@ if [ -f "${CWD}/.engram/manifest.json" ]; then
   ) >/dev/null 2>&1 &
 fi
 
-# Fetch memory context
-CONTEXT=""
-if [ -n "$PROJECT" ]; then
-  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  # Claude Code hands the model at most 10,000 characters of a hook's output; a
-  # longer one becomes a file path and a 2,000-character preview. The rest of
-  # this output takes up to about 4,500, so ask for at most 5 KiB. compact=1
-  # drops the body previews, which mem_get_observation returns.
-  CONTEXT=$(engram_curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=10&max_bytes=5120" --max-time 3 | jq -r '.context // empty' 2>/dev/null)
-fi
-
 if [ "${ENGRAM_PROFILE:-}" = core ]; then
-  engram_print_core_context startup "$CONTEXT"
+  engram_print_core_context startup
   exit 0
 fi
 # Resolve protocol verbosity mode for this slug. All slim/full branching
@@ -157,14 +146,10 @@ if [ "$mode" != "slim" ]; then
   mode="full"
 fi
 
-# Inject Memory Protocol + context — stdout goes to Claude as additionalContext
+# Inject the Memory Protocol, not the memories: the agent searches them when it
+# needs them. stdout goes to Claude as additionalContext
 if [ "$mode" != "slim" ]; then
   engram_print_memory_protocol
-fi
-
-# Inject memory context if available
-if [ -n "$CONTEXT" ]; then
-  printf "\n%s\n" "$CONTEXT"
 fi
 
 exit 0
