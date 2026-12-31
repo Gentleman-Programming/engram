@@ -24,3 +24,14 @@ internal/sync/sync.go	ManifestSummary
 internal/sync/sync.go	NewLocal
 internal/sync/sync.go	NewWithTransport
 internal/sync/sync.go	filterByProject
+internal/vault/broker/agent.go	Frame.streamFrame
+internal/vault/broker/agent.go	HTTPFrame.streamFrame
+internal/vault/secret.go	Secret.Format
+internal/vault/secret.go	Secret.GoString
+internal/vault/secret.go	Secret.LogValue
+internal/vault/secret.go	Secret.MarshalJSON
+internal/vault/secret.go	Secret.String
+internal/vault/secret.go	Vault.Format
+internal/vault/secret.go	Vault.GoString
+internal/vault/secret.go	Vault.LogValue
+internal/vault/secret.go	Vault.String

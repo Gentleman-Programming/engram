@@ -206,3 +206,30 @@ func TestCompatibilityProbeAcceptsRealWALStore(t *testing.T) {
 		t.Fatal("probe mutated the store")
 	}
 }
+
+// The credential vault lives in its own directory under the data directory
+// and can be created before the first memory is written.
+func TestCompatibilityProbeIgnoresVaultDirectory(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "vault"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ProbeCompatibility(dir)
+	if err != nil || got.Status != "fresh" {
+		t.Fatalf("data dir holding only the vault directory: status %q, err %v; want fresh", got.Status, err)
+	}
+	// Only a directory of that name is the vault: a file is still refused.
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "vault"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeCompatibility(other); err == nil {
+		t.Fatal("a regular file named vault must still make the directory invalid")
+	}
+}
