@@ -149,7 +149,10 @@ fi
 CONTEXT=""
 if [ -n "$PROJECT" ]; then
   ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  CONTEXT=$(curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}" --max-time 3 2>/dev/null | jq -r '.context // empty')
+  # Codex keeps 10,000 bytes of a hook's output and drops the middle. The rest
+  # of this output takes up to about 5,200, so ask for at most 4,608. compact=1
+  # drops the body previews, which mem_get_observation returns.
+  CONTEXT=$(curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=10&max_bytes=4608" --max-time 3 2>/dev/null | jq -r '.context // empty')
 fi
 
 # Inject Memory Protocol + context — stdout is returned to Codex as additionalContext

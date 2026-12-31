@@ -24,7 +24,12 @@ PROJECT="$CLAUDE_LIFECYCLE_PROJECT"
 # Fetch context from previous sessions
 CONTEXT=""
 if [ -n "$PROJECT" ]; then
-  CONTEXT=$(engram_fetch_context "$PROJECT")
+  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
+  # Claude Code hands the model at most 10,000 characters of a hook's output; a
+  # longer one becomes a file path and a 2,000-character preview. The rest of
+  # this output takes up to about 4,500, so ask for at most 5 KiB. compact=1
+  # drops the body previews, which mem_get_observation returns.
+  CONTEXT=$(engram_curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=10&max_bytes=5120" --max-time 3 | jq -r '.context // empty' 2>/dev/null)
 fi
 
 if [ "${ENGRAM_PROFILE:-}" = core ]; then

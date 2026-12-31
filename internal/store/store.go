@@ -7179,6 +7179,30 @@ func (s *Store) FormatContextWithOptionsContext(ctx context.Context, project, sc
 	var b strings.Builder
 	b.WriteString("## Memory from Previous Sessions\n\n")
 
+	// Byte limits, here and in the hosts that show this text, cut what comes
+	// later, so memories go before sessions and prompts.
+	if len(pinned) > 0 {
+		b.WriteString("### Pinned\n")
+		for _, obs := range pinned {
+			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
+				break
+			}
+			writeObservationBullet(&b, obs, opts.Compact)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(observations) > 0 {
+		b.WriteString("### Recent Observations\n")
+		for _, obs := range observations {
+			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
+				break
+			}
+			writeObservationBullet(&b, obs, opts.Compact)
+		}
+		b.WriteString("\n")
+	}
+
 	if len(sessions) > 0 {
 		b.WriteString("### Recent Sessions\n")
 		for _, sess := range sessions {
@@ -7202,28 +7226,6 @@ func (s *Store) FormatContextWithOptionsContext(ctx context.Context, project, sc
 				break
 			}
 			fmt.Fprintf(&b, "- %s: %s\n", timeutil.FormatLocal(p.CreatedAt), truncate(p.Content, 200))
-		}
-		b.WriteString("\n")
-	}
-
-	if len(pinned) > 0 {
-		b.WriteString("### Pinned\n")
-		for _, obs := range pinned {
-			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
-				break
-			}
-			writeObservationBullet(&b, obs, opts.Compact)
-		}
-		b.WriteString("\n")
-	}
-
-	if len(observations) > 0 {
-		b.WriteString("### Recent Observations\n")
-		for _, obs := range observations {
-			if opts.MaxBytes > 0 && b.Len() > opts.MaxBytes {
-				break
-			}
-			writeObservationBullet(&b, obs, opts.Compact)
 		}
 		b.WriteString("\n")
 	}
