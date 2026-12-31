@@ -168,7 +168,7 @@ Install Engram's Pi-native package:
 engram setup pi
 ```
 
-This version of `engram setup pi` installs `npm:gentle-engram@0.9.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
+This version of `engram setup pi` installs `npm:gentle-engram@0.10.0`, replaces recognized historical npm pin strings, and preserves custom package entries.
 
 Pi agent writes use native `mem_*` tools. If Pi already has an Engram MCP entry, setup reports the file and key. For native-only writes, remove the `mcpServers.engram` key from that file and restart Pi. Keep the entries for your other MCP servers.
 
@@ -178,13 +178,13 @@ For versioned mise installations, setup selects the shim directory from an absol
 
 When [mise](https://mise.jdx.dev/) is detected in `PATH`, `engram setup pi` also auto-pins `npmCommand` in Pi's `settings.json` to `["mise", "exec", "node@<version>", "--", "npm"]`, preventing Node version drift from silently changing which npm root Pi uses. If `npmCommand` already exists in `settings.json`, the existing value is preserved. This step is a no-op when mise is not installed.
 
-For a manual upgrade of the personal Pi package on Engram 3.8.0, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
+For a manual upgrade of the personal Pi package on Engram 3.9.0, run the following command. Use it when an older native `mem_update` tool is still active and its schema lacks `expected_project`.
 
 ```bash
-pi install npm:gentle-engram@0.9.0
+pi install npm:gentle-engram@0.10.0
 ```
 
-An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.9.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
+An active `gentle-engram` pin in a trusted project's `.pi/settings.json` can override the personal package. If that project has a plain npm pin, run `pi install --local npm:gentle-engram@0.10.0` from the project directory. For a package entry with custom settings, update its `source` pin and keep the other fields. [Pi package scope](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/packages.md#understand-scope-and-identity)
 
 Restart Pi and check that the native `mem_update` tool exposes `expected_project`. Set it to the observation's existing project when updating.
 
@@ -302,7 +302,7 @@ Additional rules:
 - Empty, whitespace-only, path-like, or control-character names are rejected.
 - Names are normalized the same way the store normalizes projects.
 - Invalid explicit `project` names fail loudly.
-- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, or exact ambiguous-project recovery.
+- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, the project Engram detects for the current directory (even before it has stored data), or exact ambiguous-project recovery.
 - Unbacked explicit `project` values are rejected; `mem_save(project=...)` is a validated selection, not an arbitrary project-creation path.
 - If `session_id` is provided and no session exists, `mem_save` fails loudly instead of falling back to cwd/config detection.
 - If both explicit `project` and `session_id` are supplied, they must match after normalization or the write is rejected.
@@ -341,7 +341,7 @@ If validation returns `project_name_collision`, do not guess. Ask the user to di
 
 Alternatives: `cd` into the target repo before starting the MCP server, or add repo `.engram/config.json`.
 
-**Read tools** (`mem_search`, `mem_context`, `mem_stats`, `mem_timeline`, `mem_doctor`, `mem_get_observation`) accept an optional `project` override validated against known projects. Omit it to use the process override or cwd detection. For `mem_get_observation`, `project` selects response-envelope context only; the observation is still retrieved by ID without ownership filtering.
+**Read tools** (`mem_search`, `mem_context`, `mem_stats`, `mem_timeline`, `mem_doctor`, `mem_get_observation`) accept an optional `project` override validated against known projects and the project detected for the current directory, which may still be empty. Omit it to use the process override or cwd detection. For `mem_get_observation`, `project` selects response-envelope context only; the observation is still retrieved by ID without ownership filtering.
 
 `mem_get_observation` retains its read-only stored-owner fallback: only when cwd detection is ambiguous and the observation has a nonblank stored project does it use that project (`project_source: "stored_project"`, `project_path: ""`). This identifies the record's owner, not a verified repository path, and does not bypass malformed or unknown explicit/process overrides.
 
@@ -788,6 +788,34 @@ engram setup antigravity-cli
 ```
 
 This registers `mcpServers.engram` in the shared `~/.gemini/config/mcp_config.json` (read by Antigravity CLI, IDE, and SDK) and writes the Memory Protocol as a marker-delimited block in `~/.gemini/GEMINI.md`, preserving any existing content.
+
+**Hooks** — two native commands connect Antigravity CLI conversations to Engram. They read the hook JSON on stdin and need no bash, `jq` or `curl`:
+
+- `engram hook antigravity-session-start` starts the local server if it is down, registers the conversation as an Engram session, and injects one system message with the instruction to load the Engram tools, the session ID and the Memory Protocol. It injects no memories: the agent searches them when it needs them. It omits the ID if registration fails, and the protocol with `ENGRAM_PROFILE=core` or the slim protocol mode. A subagent gets only the instruction to load the tools.
+- `engram hook antigravity-pre-invocation` registers the conversation if needed and saves the user's prompt once per turn. It injects nothing, ignores subagents and never starts the server.
+
+Both always exit 0. With an explicit `ENGRAM_URL` or `ENGRAM_SOCKET`, neither command starts a server. `engram setup antigravity-cli` does not write these hooks; add them to an Antigravity `hooks.json` with the absolute path to `engram`:
+
+```json
+{
+  "engram": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"/absolute/path/to/engram\" hook antigravity-session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"/absolute/path/to/engram\" hook antigravity-pre-invocation",
+        "timeout": 10
+      }
+    ]
+  }
+}
+```
 
 **Manual** — open the MCP Store (`...` dropdown in the agent panel) → **Manage MCP Servers** → **View raw config**, and add to `~/.gemini/config/mcp_config.json`:
 

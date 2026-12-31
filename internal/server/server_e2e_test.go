@@ -1090,6 +1090,14 @@ func TestCompactionContextE2EIsSessionScoped(t *testing.T) {
 		}
 	}
 
+	limited, err := client.Get(ts.URL + "/context/compaction?session_id=runtime-a&max_bytes=96")
+	if err != nil {
+		t.Fatalf("get bounded compaction context: %v", err)
+	}
+	if got := decodeJSON[map[string]string](t, limited)["context"]; len(got) != 96 || !strings.HasSuffix(got, "[truncated]\n") {
+		t.Errorf("max_bytes=96 returned %d bytes: %q", len(got), got)
+	}
+
 	missing, err := client.Get(ts.URL + "/context/compaction")
 	if err != nil {
 		t.Fatalf("get missing compaction session: %v", err)

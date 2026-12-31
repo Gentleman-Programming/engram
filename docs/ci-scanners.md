@@ -1,8 +1,9 @@
 # CI scanners
 
-Two independent read-only CI jobs run on PRs, merge groups and main pushes:
-**Go Vulnerability Check** and **Workflow Validation**. Initial rollout is
-non-required, but both jobs fail honestly. The existing six required contexts,
+The read-only **Scanner and Runtime Checks** CI job runs on PRs, merge groups and
+main pushes. Its **Go Vulnerability Check** and **Workflow Validation** steps both
+run even when one fails. Initial rollout is non-required, but either failure fails
+the job. The existing six required contexts,
 issue approval checks and merge queue remain unchanged. Local evidence is not
 hosted execution or required-gate proof.
 
@@ -83,7 +84,7 @@ Existing findings should be reported, not repaired as unrelated rollout work.
 
 CI runs the wrapper/policy regressions automatically. The real integration suite
 is an explicit local command requiring both installed scanners and Node.js 24;
-it is not currently wired into CI. Each scanner job installs only its own tool.
+it is not currently wired into CI. The CI job installs both pinned tools.
 The strict workflow baseline test remains in place; its hash changes only after
 checking that the existing workflow is preserved apart from the scanner additions.
 Local integration, repository scans and policy reruns are separate evidence;

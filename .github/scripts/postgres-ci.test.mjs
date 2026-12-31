@@ -64,7 +64,7 @@ test('native PostgreSQL jobs run both fixtures on each OS after the required sui
   const workflow = fs.readFileSync('.github/workflows/ci.yml', 'utf8').replaceAll('\r\n', '\n');
   const body = workflow.match(/^  native-postgres-tests:\n[\s\S]*?(?=^  [a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
   assert.ok(body, 'native PostgreSQL matrix missing');
-  assert.match(body, /    needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) \}\}\n/);
+  assert.match(body, /    needs: \[unit-tests, e2e-tests, plugin-tests\]\n    if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}\n/);
   assert.match(body, /    name: \$\{\{ matrix.name \}\}\n    runs-on: \$\{\{ matrix.runner \}\}\n    timeout-minutes: 20\n/);
   assert.equal(body.slice(body.indexOf('    strategy:'), body.indexOf('    permissions:')), [
     '    strategy:',

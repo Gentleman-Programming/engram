@@ -425,7 +425,7 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 									return
 								}
 							}
-						case "/external/context":
+						case "/external/context/compaction":
 							if _, err := io.WriteString(w, `{"context":"retained-memory-context"}`); err != nil {
 								t.Errorf("write context: %v", err)
 								return
@@ -470,10 +470,13 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 					}
 					output := stdout.String()
 					if tc.name == "core" {
-						for _, want := range []string{"Engram core", "runtime-session", "retained-memory-context", "Never invent", "mem_save"} {
+						for _, want := range []string{"Engram core", "runtime-session", "Never invent", "mem_save"} {
 							if !strings.Contains(output, want) {
 								t.Errorf("missing core instruction %q: %s", want, output)
 							}
+						}
+						if got := strings.Contains(output, "retained-memory-context"); got != (event == "compact") {
+							t.Errorf("%s recovery present = %v", event, got)
 						}
 						if strings.Contains(output, "mem_session_") || strings.Contains(output, "ToolSearch") || strings.Contains(output, "mem_judge") {
 							t.Fatalf("unavailable tool in core: %s", output)
@@ -534,8 +537,9 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 							}
 						}
 					}
-					if !tc.noProject && !strings.Contains(output, "retained-memory-context") {
-						t.Error("memory context was lost")
+					// Only a confirmed session is recovered, and only after compaction.
+					if got, want := strings.Contains(output, "retained-memory-context"), tc.registered && event == "compact"; got != want {
+						t.Errorf("%s recovery present = %v, want %v", event, got, want)
 					}
 					for _, secret := range []string{"raw-payload-secret", "private-response-secret", "other-session"} {
 						if strings.Contains(output, secret) {
@@ -570,13 +574,13 @@ func TestCodexRegisteredSessionHandoff(t *testing.T) {
 					}
 					if event == "compact" {
 						first := strings.Index(output, "1. FIRST: Call mem_session_summary")
-						then := strings.Index(output, "2. THEN: Call mem_context")
+						then := strings.Index(output, "2. THEN continue working")
 						if tc.registered {
 							if first < 0 || then <= first || strings.Index(output, marker) > first {
-								t.Error("confirmed compaction must receive identity before summary, then recover context")
+								t.Error("confirmed compaction must receive identity before summary, then continue")
 							}
 						} else {
-							for _, forbidden := range []string{"ACTIVE PROTOCOL", "1. FIRST: Call mem_session_summary", "2. THEN: Call mem_context", "call mem_search", "Call `mem_save`", "Call `mem_session_summary`"} {
+							for _, forbidden := range []string{"ACTIVE PROTOCOL", "1. FIRST: Call mem_session_summary", "2. THEN continue working", "Call mem_context", "Call `mem_save`", "Call `mem_session_summary`"} {
 								if strings.Contains(output, forbidden) {
 									t.Errorf("unconfirmed compaction instructs tool use: %q", forbidden)
 								}
@@ -981,9 +985,9 @@ func TestCodexLocalCompactionReusesConfirmedProject(t *testing.T) {
 					} else {
 						_ = json.NewEncoder(w).Encode(map[string]string{"id": host, "status": "resolved"})
 					}
-				case "/context":
-					if r.URL.Query().Get("project") != project {
-						t.Errorf("wrong presentation project: %q", r.URL.Query().Get("project"))
+				case "/context/compaction":
+					if r.URL.Query().Get("session_id") != host || r.URL.Query().Get("max_bytes") != "4096" {
+						t.Errorf("wrong recovery request: %q", r.URL.RawQuery)
 					}
 					_, _ = io.WriteString(w, `{"context":"retained-local-context"}`)
 				default:
@@ -1019,7 +1023,7 @@ func TestCodexLocalCompactionReusesConfirmedProject(t *testing.T) {
 			if len(redirects) != 0 {
 				t.Fatal("native lookup reached the redirected authority")
 			}
-			wantContext := mode != "lookup rejected" && mode != "lookup deadline" && mode != "redirected lookup"
+			wantContext := mode == "confirmed"
 			if strings.Contains(out, "retained-local-context") != wantContext || strings.Contains(out, "untrusted") {
 				t.Fatalf("wrong local context handoff: %s", out)
 			}
@@ -1057,7 +1061,7 @@ func TestCodexLocalCompactionReusesConfirmedProject(t *testing.T) {
 				}
 			}
 			if wantContext {
-				want += "GET /context\n"
+				want += "GET /context/compaction\n"
 			}
 			var trace strings.Builder
 			for len(requests) != 0 {

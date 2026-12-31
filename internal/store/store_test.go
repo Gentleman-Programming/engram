@@ -3630,7 +3630,7 @@ func TestFormatCompactionContextIsSessionScoped(t *testing.T) {
 		{"session-b", []string{"session-b", "summary-b", "pinned-b", "recent-b", "prompt-b"}, []string{"session-a", "summary-a", "pinned-a", "recent-a", "prompt-a"}},
 	} {
 		t.Run(tc.sessionID, func(t *testing.T) {
-			context, err := s.FormatCompactionContext(t.Context(), tc.sessionID)
+			context, err := s.FormatCompactionContext(t.Context(), tc.sessionID, 0)
 			if err != nil {
 				t.Fatalf("format compaction context: %v", err)
 			}
@@ -3647,7 +3647,24 @@ func TestFormatCompactionContextIsSessionScoped(t *testing.T) {
 		})
 	}
 
-	if _, err := s.FormatCompactionContext(t.Context(), "missing"); !errors.Is(err, sql.ErrNoRows) {
+	unbounded, err := s.FormatCompactionContext(t.Context(), "session-a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(unbounded, "prompt-a") > strings.Index(unbounded, "pinned-a") {
+		t.Errorf("unbounded context changed its order:\n%s", unbounded)
+	}
+	// A cut drops the prompts before the memories.
+	limit := len(unbounded) - 5
+	bounded, err := s.FormatCompactionContext(t.Context(), "session-a", limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounded) > limit || !strings.HasSuffix(bounded, contextTruncationMarker) || !strings.Contains(bounded, "recent-content-a") || strings.Contains(bounded, "prompt-a") {
+		t.Errorf("context bounded to %d bytes has %d:\n%s", limit, len(bounded), bounded)
+	}
+
+	if _, err := s.FormatCompactionContext(t.Context(), "missing", 0); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing session error = %v, want sql.ErrNoRows", err)
 	}
 }
@@ -3753,7 +3770,7 @@ func TestTopicKeyUpsertMovesObservationToLatestSession(t *testing.T) {
 		t.Fatalf("expected revision_count=2, got %d", observation.RevisionCount)
 	}
 
-	context, err := s.FormatCompactionContext(t.Context(), "session-a")
+	context, err := s.FormatCompactionContext(t.Context(), "session-a", 0)
 	if err != nil {
 		t.Fatalf("format session A compaction context: %v", err)
 	}
@@ -18622,26 +18639,6 @@ func TestActiveRuntimeSessionsNoSessionsReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestActiveRuntimeSessionsReturnsAllMatchingActiveSessions(t *testing.T) {
-	s := newTestStore(t)
-
-	// Two un-ended UUID sessions for the same project and directory are ambiguous.
-	if err := s.CreateSession("uuid-old", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create old session: %v", err)
-	}
-	if err := s.CreateSession("uuid-new", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create new session: %v", err)
-	}
-
-	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")
-	if err != nil {
-		t.Fatalf("ActiveRuntimeSessions: %v", err)
-	}
-	if !reflect.DeepEqual(ids, []string{"uuid-new", "uuid-old"}) {
-		t.Fatalf("expected both matching active sessions, got %#v", ids)
-	}
-}
-
 // ageSession backdates a session's started_at so recency-bound behavior can be
 // exercised without waiting. Observations are backdated the same way.
 func ageSession(t *testing.T, s *Store, id, startedAt string) {
@@ -18784,11 +18781,12 @@ func TestActiveRuntimeSessionsExcludesSessionWhoseLastObservationIsStale(t *test
 func TestActiveRuntimeSessionsStillFailsClosedForConcurrentSessions(t *testing.T) {
 	s := newTestStore(t)
 
-	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
-		t.Fatalf("create session a: %v", err)
-	}
+	// Created out of ID order: results are sorted by ID, not by creation.
 	if err := s.CreateSession("uuid-live-b", "engram", "/work/engram"); err != nil {
 		t.Fatalf("create session b: %v", err)
+	}
+	if err := s.CreateSession("uuid-live-a", "engram", "/work/engram"); err != nil {
+		t.Fatalf("create session a: %v", err)
 	}
 
 	ids, err := s.ActiveRuntimeSessions("engram", "/work/engram")

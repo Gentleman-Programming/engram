@@ -13,7 +13,8 @@ The race command uses the default build tags: it does not run tests requiring
 the `e2e` tag, Windows-only tests, or tests skipped by their existing prerequisites.
 It does not filter or exclude packages or weaken assertions.
 
-The job inherits CI's PR, merge-group and main-push triggers and concurrency.
+The job runs on CI's PR and main-push triggers, not on merge groups, and
+inherits CI's concurrency.
 It waits for Unit, E2E and Plugin to finish, yielding runner capacity to required
 technical checks. Its `!cancelled()` job guard preserves execution even when
 those prerequisites fail or skip; explicit cancellation still cancels it.

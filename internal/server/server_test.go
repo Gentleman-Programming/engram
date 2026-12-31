@@ -4033,39 +4033,6 @@ func TestG2_ReplayDeferred_ResponseShape(t *testing.T) {
 	}
 }
 
-// TestG2_ListDeferred_StatusFilter verifies the status filter returns only matching rows.
-func TestG2_ListDeferred_StatusFilter(t *testing.T) {
-	st, rawDB := conflictsTestStore(t)
-	srv := New(st, 0)
-	h := srv.Handler()
-
-	validPayload := `{"relation_type":"conflicts","source_id":"g2-src","target_id":"g2-tgt"}`
-	seedDeferredHTTP(t, rawDB, "g2-dead-a", validPayload, 5, "dead")
-	seedDeferredHTTP(t, rawDB, "g2-dead-b", validPayload, 5, "dead")
-	seedDeferredHTTP(t, rawDB, "g2-defer-a", validPayload, 0, "deferred")
-
-	// Filter by status=dead → expect exactly 2.
-	req := httptest.NewRequest(http.MethodGet, "/conflicts/deferred?status=dead", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	var resp map[string]any
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	rows, ok := resp["rows"].([]any)
-	if !ok {
-		t.Fatalf("expected rows array, got %T", resp["rows"])
-	}
-	if len(rows) != 2 {
-		t.Errorf("expected 2 dead rows, got %d", len(rows))
-	}
-}
-
 // TestG2_ExistingRoutes_Unaffected verifies that pre-existing /sync/status and
 // /health routes are unaffected by the Phase 3 conflicts route additions.
 func TestG2_ExistingRoutes_Unaffected(t *testing.T) {

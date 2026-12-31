@@ -218,9 +218,10 @@ All required checks must pass before a PR can be merged. Issue API errors fail c
 
 #### Unsupported runtime rejection
 
-`Unsupported Node Runtime Rejection` runs only the existing
+The `Unsupported Node Runtime Rejection` step of **Scanner and Runtime Checks**
+runs only the existing
 `TestArtifactCoreUnsupportedNode` under Node22 with Go1.26.12. Node24 remains the
-ordinary supported test runtime. The separate ten-minute lane verifies the
+ordinary supported test runtime. The step verifies the
 actual major versions and requires a named executed pass and successful package
 completion via `prerequisite-coverage.mjs unsupported-node EVENTS.json GO_EXIT`.
 A skip or nonzero Go exit cannot satisfy it; the original no-spawn/cleanup and
@@ -230,7 +231,7 @@ proof that the hosted Node22 case executed.
 #### Observational Windows full-module baseline (#1891)
 
 `Windows Full Suite (Observational)` independently runs `go test -json -count=1 ./...`
-with default tags on native Windows x64 for PRs, merge groups and main pushes.
+with default tags on native Windows x64 for PRs and main pushes.
 `-count=1` executes fresh tests and avoids Go's test-result cache processing,
 which can continue after the package prints `ok` for SQLite-heavy fixtures.
 Compilation and module caches remain enabled. The bounded local observation in
@@ -245,7 +246,7 @@ The suite restores only the Go module and build directories under a separate
 Windows suite key. Its prefix binds the runner image, platform, exact Go version,
 target, CGO mode, active C compiler when applicable, and root module files.
 The tested revision completes the key. Only a successful canonical main push
-without an exact hit runs the save action. PRs and merge groups only restore.
+without an exact hit runs the save action. PRs only restore.
 A miss still runs the full build and tests. Compare transfer, compilation,
 suite and job times before concluding that CI is faster.
 
@@ -287,7 +288,7 @@ output without a completed exit/timing record. Wiring and structural tests do
 time and skip review are still missing. Optional-service and foreign-OS skips
 are not mandatory-prerequisite evidence or proof of executed packages; this
 job does not provision PostgreSQL or establish installed-host/distributed
-Pi/OpenCode placement. A finite PR/merge-group/main observation window and
+Pi/OpenCode placement. A finite PR/main observation window and
 explicit retain/promote/remove disposition remain pending before stable-baseline
 claims. Diagnose bounded dependencies separately; do not trim packages, mask
 failures or start an automatic patch-the-next-failure loop.
@@ -343,7 +344,7 @@ retain their trusted `pull_request_target` checkout boundaries; neither executes
 PR-head code. Local event-matrix tests do not prove hosted event delivery or
 measured savings; verify actual runs after integration on the trusted branch.
 
-Non-required PR checks include the Claude plugin version guard, lint, Windows setup and wrapper coverage, transient-artifact validation, **Policy Helper Tests** (the unchanged merge-queue, label-policy, transient-artifacts and PR-size-notice command, plus explicit `.github/scripts/ci-technical-contracts.test.mjs` execution and a separate step discovering available `.github/scripts/issue-*.test.mjs` regressions), and **Obsidian Build** (tests, typecheck, and build after dependency installation). Policy Helper Tests, Obsidian Build, and the Claude plugin version guard also run on merge groups; lint, Windows checks, and transient-artifact validation do not run as merge-group CI jobs. None of these are active `main` required contexts; a maintainer must explicitly add the Claude plugin version guard to the ruleset before it becomes required.
+Non-required PR checks include the Claude plugin version guard, lint, Windows setup and wrapper coverage, transient-artifact validation, **Policy Helper Tests** (the unchanged merge-queue, label-policy, transient-artifacts and PR-size-notice command, plus explicit `.github/scripts/ci-technical-contracts.test.mjs` execution and a separate step discovering available `.github/scripts/issue-*.test.mjs` regressions; then the Obsidian plugin's dependency installation, tests, typecheck, and build, which run even when a policy suite fails), and **Scanner and Runtime Checks** (vulnerability scan, workflow validation, Node 22 rejection, and jq 1.6 compatibility; each runs even when an earlier one fails). Policy Helper Tests, Scanner and Runtime Checks, and the Claude plugin version guard also run on merge groups; lint, Windows checks, and transient-artifact validation do not run as merge-group CI jobs. None of these are active `main` required contexts; a maintainer must explicitly add the Claude plugin version guard to the ruleset before it becomes required.
 
 ### CI job execution ceilings
 
@@ -359,7 +360,6 @@ sets these initial job-level `timeout-minutes` ceilings in
 | `e2e-tests` | 15 |
 | `windows-setup-test` | 20 |
 | `wrapper-tests-windows` | 15 |
-| `obsidian-build` | 10 |
 | `perf-ratchet` | 20 |
 
 Each ceiling includes the entire job, including checkout, tool/dependency setup
@@ -416,7 +416,7 @@ reports JSON pass/fail/skip scope. The 20-minute job and 10-minute per-binary
 ceilings are provisional, not measured Darwin guarantees.
 See [native scope, prerequisites and finite rollout](docs/ci-macos.md).
 No hosted Darwin result, installed-host/artifact qualification or new required
-context is claimed. Observe one normal PR, merge-group and main execution,
+context is claimed. Observe one normal PR and main execution,
 then explicitly decide promotion, focused fix or defer.
 
 The separate **Native macOS ARM64 Adapter Tests** lane (#2150, Mac portion)
@@ -480,8 +480,9 @@ These inspect workflow contracts; they do not execute the Go race suite.
 
 ### CI scanners (initially non-required)
 
-**Go Vulnerability Check** and **Workflow Validation** run independently on PRs,
-merge groups and main pushes. They preserve finding and tooling-failure exits;
+**Go Vulnerability Check** and **Workflow Validation** are steps of the
+**Scanner and Runtime Checks** job, which runs on PRs, merge groups and main
+pushes. A failure in one does not skip the other. They preserve finding and tooling-failure exits;
 non-required does not mean failures are ignored. Existing required gates remain
 unchanged. See [scanner setup, real-tool tests and result interpretation](docs/ci-scanners.md)
 for pinned Go 1.26.12, govulncheck v1.7.0 and actionlint v1.7.12 commands.
@@ -494,14 +495,19 @@ unapproved dependency upgrades.
 The `main` merge queue is already active. Contributors submit eligible PRs to the
 queue; the six required contexts above also run on each merge group.
 
-Unit, E2E and Plugin run before the full Race, Windows and native macOS Go
-suites to give the required technical checks first access to runners. The latter
-jobs still run after failed or skipped prerequisites unless the run is cancelled;
-their results remain separate checks. This ordering applies to PR, merge-group
-and main events, so advisory feedback on PRs can arrive later. No suite, event,
-required context or job timeout is removed. Other jobs remain independent;
-runner availability can still delay required checks. Queue latency improvements
-must be measured on subsequent hosted executions, not inferred from this order.
+Seven heavy advisory checks do not run on merge groups: Race, the Windows full
+suite, the native macOS Go suite, and the native Windows and macOS PostgreSQL and
+E2E checks. They run on PRs and on main pushes, which also refresh the Race and
+Windows caches. A regression that only appears when queued PRs are combined is
+therefore reported by these checks after the merge, on the main push.
+
+On those two events, Unit, E2E and Plugin run before the seven checks to give the
+required technical checks first access to runners. The seven checks still run
+after failed or skipped prerequisites unless the run is cancelled; their results
+remain separate checks, and advisory feedback on PRs can arrive later. Other jobs
+remain independent; runner availability can still delay required checks. Queue
+latency improvements must be measured on subsequent hosted executions, not
+inferred from this configuration.
 
 The effective queue rule was observed on **2026-10-09** with these settings:
 
@@ -908,7 +914,8 @@ and a 20-minute budget each. The Linux job and required checks are unchanged.
 
 ### Claude jq 1.6 response compatibility
 
-The Linux **Claude jq 1.6 Compatibility** job verifies the SHA-256 and version of
+The **Claude jq 1.6 Compatibility** step of the Linux **Scanner and Runtime
+Checks** job verifies the SHA-256 and version of
 an official jq 1.6 binary in runner-temporary storage, then runs only the HTTP
 response-validation cases and the selector's wrong-version regression. It does
 not replace the system jq or change native Windows coverage.
