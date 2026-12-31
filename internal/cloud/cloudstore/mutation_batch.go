@@ -41,8 +41,16 @@ func journalArgs(entry MutationEntry) []any {
 		mutationEntityKey(entry.Entity, entry.EntityKey), strings.TrimSpace(entry.Op), payload}
 }
 
+// Both writers append last, after all chunk and session writes. Take the
+// transaction lock before the first seq allocation and hold it through commit:
+// otherwise a later commit can advance the global pull cursor past unseen rows.
+const lockMutationJournalSQL = `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_mutations'))`
+
 // A nil seqs means chunk materialization, which doesn't return sequence numbers.
 func insertJournalEntries(ctx context.Context, conn *sql.Conn, tx *sql.Tx, entries []MutationEntry, seqs []int64) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	query := `INSERT INTO cloud_mutations (project, entity, entity_key, op, payload)
 		VALUES ($1, $2, $3, $4, $5)`
 	if seqs != nil {
@@ -75,12 +83,17 @@ func insertJournalEntries(ctx context.Context, conn *sql.Conn, tx *sql.Tx, entri
 			}
 			batched = true
 			var batch pgx.Batch
+			batch.Queue(lockMutationJournalSQL)
 			for _, entry := range entries {
 				batch.Queue(query, journalArgs(entry)...)
 			}
 			// One statement per entry keeps sequence allocation and errors in input
 			// order without retrying inserts. Drain before leaving Raw.
 			results := c.Conn().SendBatch(ctx, &batch)
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return fmt.Errorf("cloudstore: lock mutation journal: %w", err)
+			}
 			for i := range entries {
 				var err error
 				if seqs != nil {
@@ -108,6 +121,9 @@ func insertJournalEntries(ctx context.Context, conn *sql.Conn, tx *sql.Tx, entri
 		}
 	}
 
+	if _, err := tx.ExecContext(ctx, lockMutationJournalSQL); err != nil {
+		return fmt.Errorf("cloudstore: lock mutation journal: %w", err)
+	}
 	for i, entry := range entries {
 		var err error
 		if seqs != nil {

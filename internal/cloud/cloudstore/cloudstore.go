@@ -279,11 +279,6 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 	defer tx.Rollback()
 
 	counts := summarizeChunk(payload)
-	if len(mutations) > 0 {
-		if err := lockMutationJournal(ctx, tx); err != nil {
-			return err
-		}
-	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -991,17 +986,6 @@ type MutationChunkBackfillReport struct {
 	ChunksInserted      int    `json:"chunks_inserted"`
 }
 
-// lockMutationJournal keeps a higher seq from committing before a lower one
-// and advancing the global pull cursor past it. Both writers must take this
-// lock before allocating seq or locking chunk and session rows, since they
-// write those tables in opposite orders.
-func lockMutationJournal(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_mutations'))`); err != nil {
-		return fmt.Errorf("cloudstore: lock mutation journal: %w", err)
-	}
-	return nil
-}
-
 // InsertMutationBatch inserts a batch of mutations into the cloud_mutations journal.
 // Returns the sequence numbers assigned to each entry.
 // BW3: The entire batch is wrapped in a transaction — partial failures roll back
@@ -1018,6 +1002,13 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		return nil, err
 	}
 
+	// With no journal lock during materialization, overlapping batches must
+	// acquire rows in the same order: project, its one chunk, then sorted
+	// session IDs. Sort only derived chunks; seq follows the original batch.
+	if len(chunks) > 1 {
+		sort.Slice(chunks, func(i, j int) bool { return chunks[i].project < chunks[j].project })
+	}
+
 	conn, tx, err := cs.beginMutationTx(ctx, len(batch))
 	if err != nil {
 		return nil, fmt.Errorf("cloudstore: begin mutation batch tx: %w", err)
@@ -1027,13 +1018,6 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 	}
 	defer tx.Rollback()
 
-	if err := lockMutationJournal(ctx, tx); err != nil {
-		return nil, err
-	}
-	seqs := make([]int64, len(batch))
-	if err := insertJournalEntries(ctx, conn, tx, batch, seqs); err != nil {
-		return nil, err
-	}
 	for _, chunk := range chunks {
 		createdBy := strings.TrimSpace(chunk.createdBy)
 		if createdBy == "" {
@@ -1052,6 +1036,10 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		}
 	}
 
+	seqs := make([]int64, len(batch))
+	if err := insertJournalEntries(ctx, conn, tx, batch, seqs); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("cloudstore: commit mutation batch: %w", err)
 	}
