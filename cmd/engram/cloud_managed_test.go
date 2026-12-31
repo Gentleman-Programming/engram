@@ -184,6 +184,9 @@ func TestManagedCloudStartupAndRestart(t *testing.T) {
 	user := "admin/users/" + admin.PrincipalID
 	token := capture(request(user+"/tokens", "name=device", session, 200), `<pre class="token-reveal">([^<]+)</pre>`)
 	request(user+"/grants", "project=granted", session, 303)
+	loggedOut := request("login", "username=alice&password=new&code="+backup[1], nil, 303).Result().Cookies()[0]
+	request(user, "", loggedOut, 200)
+	request("logout", "logout=1", loggedOut, 303)
 	if err := runtime.store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +194,7 @@ func TestManagedCloudStartupAndRestart(t *testing.T) {
 	t.Setenv("ENGRAM_CLOUD_BOOTSTRAP_TOKEN", "")
 	runtime = start("")
 	request("bootstrap", "", nil, 404)
+	request(user, "", loggedOut, 303)
 	request(user, "", session, 200)
 
 	crossSite := httptest.NewRequest("POST", "https://example.test/dashboard/admin/groups", strings.NewReader("name=Editors"))

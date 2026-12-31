@@ -36,6 +36,12 @@ engram sync --cloud --status --project docs
 
 Status alone is not proof. Sync a harmless change and confirm it arrives on a second authorized client. Send a different change back and confirm receipt. With a test account lacking a grant, verify that uploads fail and downloads reveal no restricted changes. Local enrollment cannot override server policy. Removing access does not erase existing local copies.
 
+## Sign out of the managed dashboard
+
+A successful logout invalidates this browser session, including copies of its cookie, across restarts and replicas sharing PostgreSQL. Other sessions and device tokens keep working. **Upgrade every replica** before relying on this protection: older servers ignore revocations. If logout reports `logout unavailable` (HTTP 503), retry after service is restored; do not assume the session was revoked.
+
+The startup migration needs permission to create `cloud_dashboard_session_revocations` and its index. Check table ownership for migrations and ensure the runtime role can read, insert and delete rows. PostgreSQL stores only the session digest and expiry there. Subsequent logouts remove expired entries without changing `dashboard.logout` events or other history in `cloud_auth_audit_log`.
+
 ## Respond to incidents
 
 | Problem | Action and verification |

@@ -743,6 +743,11 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
 			principal_id BIGINT NOT NULL REFERENCES cloud_human_users(principal_id)
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_session_revocations (
+			digest BYTEA PRIMARY KEY CHECK (octet_length(digest) = 32),
+			expires_at TIMESTAMPTZ NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS cloud_dashboard_session_expiry ON cloud_dashboard_session_revocations (expires_at)`,
 		`CREATE TABLE IF NOT EXISTS cloud_dashboard_credentials (
 			principal_id BIGINT PRIMARY KEY REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
 			generation BIGINT NOT NULL DEFAULT 1,

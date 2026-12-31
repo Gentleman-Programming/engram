@@ -9,6 +9,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -23,6 +24,8 @@ import (
 
 type ManagedDashboardStore interface {
 	cloudauth.DashboardLoginStore
+	DashboardSessionCredentials(context.Context, string, [sha256.Size]byte, time.Time) (cloudstore.DashboardCredentials, error)
+	RevokeDashboardSession(context.Context, [sha256.Size]byte, time.Time, cloudstore.AuthAuditEvent) error
 	DashboardBootstrapped(context.Context) (bool, error)
 	ListPrincipals(context.Context) ([]cloudstore.Principal, error)
 }
@@ -99,6 +102,7 @@ type webSession struct {
 	Expires       int64
 	BootstrapName string
 	Seed          []byte
+	digest        [sha256.Size]byte // Derived after authentication; never serialized.
 }
 
 const activeDomain = "active"
@@ -129,6 +133,7 @@ func (m *managedDashboard) read(r *http.Request, domain string) (webSession, boo
 	if err != nil || json.Unmarshal(payload, &session) != nil || session.Expires <= time.Now().Unix() {
 		return webSession{}, false
 	}
+	session.digest = sha256.Sum256(sealed)
 	return session, true
 }
 
@@ -137,9 +142,19 @@ func (m *managedDashboard) authorize(r *http.Request) error {
 	if !ok {
 		return cloudauth.ErrInvalidDashboardSessionToken
 	}
-	// The lookup only returns enabled human accounts. Never cache role or state in the cookie.
-	c, err := m.store.DashboardCredentialsByID(r.Context(), session.PrincipalID)
-	if err != nil || c.State != cloudstore.DashboardActive || c.PrincipalID != session.PrincipalID || c.Generation != session.Generation {
+	return m.authorizeSession(r, session)
+}
+
+func (m *managedDashboard) authorizeSession(r *http.Request, session webSession) error {
+	// Check revocation and current account state together. Never cache role or state in the cookie.
+	c, err := m.store.DashboardSessionCredentials(r.Context(), session.PrincipalID, session.digest, time.Unix(session.Expires, 0))
+	if errors.Is(err, cloudstore.ErrDashboardCredentials) {
+		return cloudauth.ErrInvalidDashboardSessionToken
+	}
+	if err != nil {
+		return err
+	}
+	if c.State != cloudstore.DashboardActive || c.PrincipalID != session.PrincipalID || c.Generation != session.Generation {
 		return cloudauth.ErrInvalidDashboardSessionToken
 	}
 	p := cloudauth.Principal{ID: c.PrincipalID, Role: cloudauth.Role(c.Role), Kind: cloudauth.PrincipalKindHuman, Source: cloudauth.PrincipalSourceManagedWeb, Enabled: true, DisplayName: c.Username}
@@ -259,14 +274,18 @@ func (m *managedDashboard) denied(w http.ResponseWriter, r *http.Request, action
 }
 
 func (m *managedDashboard) logout(w http.ResponseWriter, r *http.Request) {
-	setWebCookie(w, r, "", -1)
-	if m.authorize(r) == nil {
-		p, _ := PrincipalFromContext(r.Context())
-		e := adminAuditEvent(p, "dashboard.logout", p.ID, "", map[string]any{"ip": webIP(r).String()})
-		if m.store.InsertAuthAuditEvent(r.Context(), e) != nil {
-			http.Error(w, "logout audit unavailable", http.StatusInternalServerError)
+	if session, ok := m.read(r, activeDomain); ok {
+		err := m.authorizeSession(r, session)
+		if err == nil {
+			p, _ := PrincipalFromContext(r.Context())
+			e := adminAuditEvent(p, "dashboard.logout", p.ID, "", map[string]any{"ip": webIP(r).String()})
+			err = m.store.RevokeDashboardSession(r.Context(), session.digest, time.Unix(session.Expires, 0), e)
+		}
+		if err != nil && !errors.Is(err, cloudauth.ErrInvalidDashboardSessionToken) {
+			http.Error(w, "logout unavailable", http.StatusServiceUnavailable)
 			return
 		}
 	}
+	setWebCookie(w, r, "", -1)
 	http.Redirect(w, r, "/dashboard/login", http.StatusSeeOther)
 }

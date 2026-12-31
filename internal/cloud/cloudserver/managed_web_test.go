@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"net/http"
@@ -22,10 +24,32 @@ import (
 
 type webStore struct {
 	cloudauth.DashboardLoginStore
-	c      cloudstore.DashboardCredentials
-	marker bool
-	prior  []cloudstore.Principal
-	events []cloudstore.AuthAuditEvent
+	c                    cloudstore.DashboardCredentials
+	marker               bool
+	prior                []cloudstore.Principal
+	events               []cloudstore.AuthAuditEvent
+	revoked              map[[32]byte]bool
+	lookupErr, revokeErr error
+}
+
+func (s *webStore) DashboardSessionCredentials(ctx context.Context, id string, digest [32]byte, expires time.Time) (cloudstore.DashboardCredentials, error) {
+	if s.lookupErr != nil {
+		return cloudstore.DashboardCredentials{}, s.lookupErr
+	}
+	if s.revoked[digest] || !expires.After(time.Now()) {
+		return cloudstore.DashboardCredentials{}, cloudstore.ErrDashboardCredentials
+	}
+	return s.DashboardCredentialsByID(ctx, id)
+}
+func (s *webStore) RevokeDashboardSession(ctx context.Context, digest [32]byte, expires time.Time, e cloudstore.AuthAuditEvent) error {
+	if s.revokeErr != nil {
+		return s.revokeErr
+	}
+	if s.revoked == nil {
+		s.revoked = make(map[[32]byte]bool)
+	}
+	s.revoked[digest] = true
+	return s.InsertAuthAuditEvent(ctx, e)
 }
 
 func (s *webStore) ListPrincipals(context.Context) ([]cloudstore.Principal, error) {
@@ -106,6 +130,63 @@ func webPost(t *testing.T, s *CloudServer, path, body string, c *http.Cookie, st
 		t.Fatalf("%s: status=%d cache=%q", path, w.Code, w.Header().Get("Cache-Control"))
 	}
 	return w
+}
+
+func TestManagedLogout(t *testing.T) {
+	db := &webStore{c: cloudstore.DashboardCredentials{PrincipalID: "42", Username: "alice", Role: "admin", Generation: 1, State: cloudstore.DashboardActive}}
+	s, replica := webServer(t, db, "x"), webServer(t, db, "x")
+	issue := func() *http.Cookie {
+		w := httptest.NewRecorder()
+		s.managed.issue(w, httptest.NewRequest("GET", "/dashboard", nil), webSession{DashboardBinding: cloudauth.DashboardBinding{PrincipalID: "42", Generation: 1}}, activeDomain, time.Hour)
+		return w.Result().Cookies()[0]
+	}
+	active, other := issue(), issue()
+	r := httptest.NewRequest("POST", "/dashboard/logout", nil)
+	r.Header.Set("Origin", "https://other.invalid")
+	r.AddCookie(active)
+	denied := httptest.NewRecorder()
+	s.Handler().ServeHTTP(denied, r)
+	if denied.Code != 403 || len(db.events) != 0 {
+		t.Fatal("cross-site logout")
+	}
+	assertDashboardPrincipalHTTPStatus(t, replica, active, "/dashboard", 200)
+	w := webPost(t, s, "logout", "", active, 303)
+	if w.Header().Get("Location") != "/dashboard/login" || w.Result().Cookies()[0].MaxAge >= 0 {
+		t.Fatal("logout did not clear cookie and redirect")
+	}
+	for _, server := range []*CloudServer{s, replica} {
+		assertDashboardPrincipalHTTPStatus(t, server, active, "/dashboard", 303)
+		assertDashboardPrincipalHTTPStatus(t, server, other, "/dashboard", 200)
+	}
+	webPost(t, replica, "logout", "", active, 303)
+	sealed, err := base64.RawURLEncoding.DecodeString(active.Value)
+	if err != nil || !db.revoked[sha256.Sum256(sealed)] || len(db.events) != 1 {
+		t.Fatal("expected one sealed-session revocation and one audit event")
+	}
+}
+
+func TestManagedLogoutUnavailable(t *testing.T) {
+	db := &webStore{c: cloudstore.DashboardCredentials{PrincipalID: "42", Username: "alice", Role: "admin", Generation: 1, State: cloudstore.DashboardActive}}
+	s := webServer(t, db, "x")
+	w := httptest.NewRecorder()
+	s.managed.issue(w, httptest.NewRequest("GET", "/dashboard", nil), webSession{DashboardBinding: cloudauth.DashboardBinding{PrincipalID: "42", Generation: 1}}, activeDomain, time.Hour)
+	active := w.Result().Cookies()[0]
+	for _, failure := range []string{"lookup", "revoke"} {
+		t.Run(failure, func(t *testing.T) {
+			if failure == "lookup" {
+				db.lookupErr = context.Canceled
+				assertDashboardPrincipalHTTPStatus(t, s, active, "/dashboard", 303)
+			} else {
+				db.revokeErr = context.Canceled
+			}
+			defer func() { db.lookupErr, db.revokeErr = nil, nil }()
+			result := webPost(t, s, "logout", "", active, 503)
+			if result.Body.String() != "logout unavailable\n" || len(result.Result().Cookies()) != 0 || len(db.events) != 0 || len(db.revoked) != 0 {
+				t.Fatal("failed logout must be retryable without recording success")
+			}
+		})
+	}
+	assertDashboardPrincipalHTTPStatus(t, s, active, "/dashboard", 200)
 }
 
 func TestManagedWebIsolation(t *testing.T) {
@@ -229,15 +310,16 @@ func TestManagedWebEnrollment(t *testing.T) {
 				webPost(t, s, "admin/users", "username=bob", active, 303)
 				db.c.Role = "member"
 				webPost(t, s, "admin/users", "username=mallory", active, 403)
-				webPost(t, s, "logout", "", active, 303)
-				if e := db.events[len(db.events)-1]; e.Action != "dashboard.logout" || e.ActorPrincipalID != "42" || e.Metadata["ip"] != "192.0.2.1" {
-					t.Fatal("logout audit")
-				}
 				db.c.PrincipalID = "43"
 				assertDashboardPrincipalHTTPStatus(t, s, active, "/dashboard", 303)
 				db.c.PrincipalID = "42"
 				db.c.Generation++
 				assertDashboardPrincipalHTTPStatus(t, s, active, "/dashboard", 303)
+				db.c.Generation--
+				webPost(t, s, "logout", "", active, 303)
+				if e := db.events[len(db.events)-1]; e.Action != "dashboard.logout" || e.ActorPrincipalID != "42" || e.Metadata["ip"] != "192.0.2.1" {
+					t.Fatal("logout audit")
+				}
 			})
 		})
 	}
