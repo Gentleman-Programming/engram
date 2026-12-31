@@ -198,7 +198,8 @@ func TestManagerPolicyFailurePersistsReasonAwareGuidance(t *testing.T) {
 	if local.failureReason != "policy_forbidden" {
 		t.Fatalf("persisted failure reason = %q, want policy_forbidden", local.failureReason)
 	}
-	if !strings.Contains(local.failureMessage, "ENGRAM_CLOUD_ALLOWED_PROJECTS") {
+	if !strings.Contains(local.failureMessage, "In managed mode, ask the server administrator to check the user's direct and group project grants.") ||
+		!strings.Contains(local.failureMessage, "Only on legacy deployments that use an allowlist, ask the administrator to check ENGRAM_CLOUD_ALLOWED_PROJECTS.") {
 		t.Fatalf("persisted failure guidance = %q", local.failureMessage)
 	}
 }
