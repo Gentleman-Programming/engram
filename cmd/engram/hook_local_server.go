@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -55,8 +56,24 @@ func hookLocalRecoveryEligible(platform, base, endpoint string, err error) bool 
 	return ok && target.IP.Equal(net.ParseIP("127.0.0.1")) && target.Port == port
 }
 
-// Test seam for launch admission; production always uses the existing launcher.
-var hookLocalServerLaunch = launchServeBackgroundContext
+// Test seam for launch admission; production always uses the existing launchers.
+var hookLocalServerLaunch = launchHookLocalServer
+
+// launchHookLocalServer starts shared serve detached from the hook. Windows
+// keeps its own launcher; elsewhere the daemon spawner gives serve its own
+// session, so it outlives the hook without holding the hook's pipes.
+func launchHookLocalServer(ctx context.Context, executable, logPath string, env []string) error {
+	if runtime.GOOS == "windows" {
+		return launchServeBackgroundContext(ctx, executable, logPath, env)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = logFile.Close() }()
+	_, err = spawnDaemon(executable, []string{"serve"}, env, logFile)
+	return err
+}
 
 // Match serve's home fallback without changing best-effort host binding policy.
 func hookLocalDataDir() string {

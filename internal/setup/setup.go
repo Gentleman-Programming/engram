@@ -239,6 +239,10 @@ If you see a message about compaction or context reset, or if you see "FIRST ACT
 
 Do not skip step 1. Without it, everything done before compaction is lost from memory.`
 
+// MemoryProtocol returns the protocol text that setup installs, for hooks that
+// inject it at session start.
+func MemoryProtocol() string { return memoryProtocolMarkdown }
+
 const geminiSessionCloseInstruction = `
 
 ### GEMINI CLI SESSION CLOSE (mandatory)

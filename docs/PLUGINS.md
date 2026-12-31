@@ -21,6 +21,7 @@
 | Claude Code | Marketplace/bundled plugin for hooks, scripts, and skills; `engram setup claude-code` solely registers MCP. |
 | Codex | Codex plugin assets under `plugin/codex/`; `engram setup codex` best-effort installs the marketplace plugin and writes MCP/instruction config. |
 | Pi | Pi package under `plugin/pi/` exposes Pi-native HTTP memory tools; Pi 0.99.0+ built-in MCP handles other servers, and an installed `pi-mcp-adapter` replaces it, so setup does not add it. |
+| Antigravity CLI | Native hook commands `engram hook antigravity-session-start` and `engram hook antigravity-pre-invocation`; `engram setup antigravity-cli` writes MCP and instruction config, not the hooks. |
 
 ### Client-local project inspection
 
@@ -69,6 +70,10 @@ exit status; project lookup (2s), native resolution (1.5s aggregate) and capture
 - The adapter reads the setup-owned absolute pin and invokes its native hook command.
 - This path needs no Git Bash, `jq`, or `curl`.
 - The Git Bash SessionStart adapter starts a missing local server with `engram serve-background LOG_PATH` on Windows. The CLI launches `serve` with detached stdin/stdout and server stderr appended to the selected log; `engram serve` itself remains foreground. An explicit `ENGRAM_URL` leaves server startup to its external owner.
+
+### Antigravity CLI hooks
+
+`engram hook antigravity-session-start` and `engram hook antigravity-pre-invocation` run natively on every platform, always exit 0 and print only the JSON Antigravity accepts. Session start has a seven-second budget, which includes starting a missing local server; pre-invocation has 1.5 seconds and never starts one. Without `ENGRAM_URL`, both confirm that the listener belongs to the current data directory before sending it anything else. There is no Stop hook: Antigravity fires it every turn, so `mem_session_end` closes the session. See [AGENT-SETUP.md](AGENT-SETUP.md#antigravity) for the configuration.
 
 ---
 

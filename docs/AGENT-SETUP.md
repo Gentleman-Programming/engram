@@ -789,6 +789,34 @@ engram setup antigravity-cli
 
 This registers `mcpServers.engram` in the shared `~/.gemini/config/mcp_config.json` (read by Antigravity CLI, IDE, and SDK) and writes the Memory Protocol as a marker-delimited block in `~/.gemini/GEMINI.md`, preserving any existing content.
 
+**Hooks** — two native commands connect Antigravity CLI conversations to Engram. They read the hook JSON on stdin and need no bash, `jq` or `curl`:
+
+- `engram hook antigravity-session-start` starts the local server if it is down, registers the conversation as an Engram session, and injects one system message with the instruction to load the Engram tools, the session ID, recent memories and the Memory Protocol (at most 9,500 bytes). It omits the ID and memories if registration fails, and the protocol with `ENGRAM_PROFILE=core` or the slim protocol mode. A subagent gets only the instruction to load the tools.
+- `engram hook antigravity-pre-invocation` registers the conversation if needed and saves the user's prompt once per turn. It injects nothing, ignores subagents and never starts the server.
+
+Both always exit 0. With an explicit `ENGRAM_URL` or `ENGRAM_SOCKET`, neither command starts a server. `engram setup antigravity-cli` does not write these hooks; add them to an Antigravity `hooks.json` with the absolute path to `engram`:
+
+```json
+{
+  "engram": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"/absolute/path/to/engram\" hook antigravity-session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"/absolute/path/to/engram\" hook antigravity-pre-invocation",
+        "timeout": 10
+      }
+    ]
+  }
+}
+```
+
 **Manual** — open the MCP Store (`...` dropdown in the agent panel) → **Manage MCP Servers** → **View raw config**, and add to `~/.gemini/config/mcp_config.json`:
 
 ```json
