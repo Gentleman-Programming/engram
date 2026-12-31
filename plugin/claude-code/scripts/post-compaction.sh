@@ -24,10 +24,7 @@ PROJECT="$CLAUDE_LIFECYCLE_PROJECT"
 # Fetch context from previous sessions
 CONTEXT=""
 if [ -n "$PROJECT" ]; then
-  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  # Same bounded request as session-start.sh: compact bullets (titles kept,
-  # 300-char body previews dropped), a pinned-section ceiling, and a 16 KiB total cap.
-  CONTEXT=$(engram_curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=20&max_bytes=16384" --max-time 3 | jq -r '.context // empty' 2>/dev/null)
+  CONTEXT=$(engram_fetch_context "$PROJECT")
 fi
 
 if [ "${ENGRAM_PROFILE:-}" = core ]; then

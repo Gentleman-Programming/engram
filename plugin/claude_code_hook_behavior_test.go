@@ -1083,8 +1083,9 @@ func TestSessionStartSkipsClaudeMCPRegistration(t *testing.T) {
 				t.Fatalf("invocation %d missing memory context: %q", i+1, stdout)
 			}
 		}
-		if gotRegistrations, gotContexts := registrations.Load(), contexts.Load(); gotRegistrations != 2 || gotContexts != 2 {
-			t.Fatalf("registrations/context requests = %d/%d, want 2/2", gotRegistrations, gotContexts)
+		if gotRegistrations, gotContexts := registrations.Load(), contexts.Load(); gotRegistrations != 2 || gotContexts != 4 {
+			// Each start asks for recent memories, then for the other sections.
+			t.Fatalf("registrations/context requests = %d/%d, want 2/4", gotRegistrations, gotContexts)
 		}
 		return readEngramInvocations(t, logPath), stderr
 	}

@@ -252,6 +252,31 @@ resolve_project() {
   printf '\n'
 }
 
+# Claude Code hands the model at most 10,000 characters of a hook's output; a
+# longer one becomes a file path and a 2,000-character preview without memories.
+# Protocol, session binding and recovery steps take up to about 4,500 of them.
+ENGRAM_CONTEXT_MAX_BYTES=5120
+ENGRAM_CONTEXT_RECENT_MAX_BYTES=3072
+
+# Print the project's memories within that budget. GET /context renders recent
+# observations last and cuts the end, so they are requested on their own, first;
+# sessions, prompts and pinned memories share what they leave.
+#
+# compact=1 renders observation bullets as `- [type] **title**` instead of
+# appending 300 chars of body, which is one mem_get_observation away.
+engram_fetch_context() {
+  local url recent rest used heading="## Memory from Previous Sessions"
+  url="${ENGRAM_URL}/context?project=$(printf '%s' "$1" | jq -sRr @uri)&compact=1"
+  recent=$(engram_curl -sf "${url}&sessions=-1&prompts=-1&pinned=-1&max_bytes=${ENGRAM_CONTEXT_RECENT_MAX_BYTES}" --max-time 1.5 | jq -r '.context // empty' 2>/dev/null)
+  used=$(printf '%s' "$recent" | wc -c)
+  rest=$(engram_curl -sf "${url}&observations=-1&pinned=20&max_bytes=$((ENGRAM_CONTEXT_MAX_BYTES - used))" --max-time 1.5 | jq -r '.context // empty' 2>/dev/null)
+  if [ -n "$recent" ] && [ -n "$rest" ]; then
+    printf '%s\n%s\n' "$recent" "${rest#"$heading"}"
+  else
+    printf '%s\n' "$recent$rest"
+  fi
+}
+
 engram_print_core_context() {
   printf '%s\n' 'Engram core is active. Use the six registered memory tools as needed. The host manages sessions. Never invent a session ID.'
   if [ "$1" = compact ]; then
