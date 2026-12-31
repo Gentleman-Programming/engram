@@ -50,6 +50,7 @@ type PrincipalProjectAuthorizer interface {
 }
 
 type principalContextKey struct{}
+type syncAuditPeerKey struct{}
 
 func WithPrincipal(ctx context.Context, principal cloudauth.Principal) context.Context {
 	return context.WithValue(ctx, principalContextKey{}, principal)
@@ -445,6 +446,9 @@ func (s *CloudServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if peer := webIP(r); peer.IsValid() {
+			authenticated = authenticated.WithContext(context.WithValue(authenticated.Context(), syncAuditPeerKey{}, peer.String()))
+		}
 		next(w, authenticated)
 	}
 }
@@ -532,8 +536,7 @@ func (s *CloudServer) recordRequestAuthDeniedAudit(r *http.Request, reason strin
 }
 
 // recordProjectPolicyDeniedAudit records a project authorization denial after
-// authentication has succeeded. It deliberately carries only principal and
-// project identity; bearer credentials are never logged or persisted.
+// authentication has succeeded. Bearer credentials are never logged or persisted.
 func (s *CloudServer) recordProjectPolicyDeniedAudit(ctx context.Context, project string) {
 	principal, ok := PrincipalFromContext(ctx)
 	actorID := ""
@@ -543,6 +546,10 @@ func (s *CloudServer) recordProjectPolicyDeniedAudit(ctx context.Context, projec
 		actorSource = auditActorSource(principal)
 	}
 	log.Printf("[engram-cloud] project authorization denied: project=%q actor=%q actor_source=%q reason=%s", project, actorID, actorSource, authAuditReasonProjectForbidden)
+	metadata := map[string]any{"source": actorSource}
+	if ip, ok := ctx.Value(syncAuditPeerKey{}).(string); ok {
+		metadata["ip"] = ip
+	}
 	s.recordAuthAuditBestEffort(ctx, cloudstore.AuthAuditEvent{
 		ActorPrincipalID: actorID,
 		ActorSource:      actorSource,
@@ -550,7 +557,7 @@ func (s *CloudServer) recordProjectPolicyDeniedAudit(ctx context.Context, projec
 		Action:           authAuditActionProjectAuthorize,
 		Outcome:          authAuditOutcomeDenied,
 		ReasonCode:       authAuditReasonProjectForbidden,
-		Metadata:         map[string]any{"source": actorSource},
+		Metadata:         metadata,
 	}, "project authorization")
 }
 
