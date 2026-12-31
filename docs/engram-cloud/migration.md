@@ -24,8 +24,10 @@ checks below.** The database marker prevents a return to legacy authentication.
 
 ## 2. Stop all replicas and prepare the existing account
 
-Save the legacy configuration and take a protected database backup. Stop every
-replica and prevent automatic restarts. Never run both modes against one database.
+Stop every replica and prevent automatic restarts. Save the legacy configuration
+and take a protected database backup **before preparation**. Test the
+[restore procedure](auth-modes.md#restore-the-pre-migration-backup) before
+proceeding. Never run both modes against one database.
 
 On the operator console and the private server, use the same `ENGRAM_DATABASE_URL`,
 `ENGRAM_CLOUD_AUTH_MODE=managed` and [three independent keys](managed-startup.md).
@@ -71,3 +73,4 @@ After success, start every replica with the tested managed configuration. Verify
 dashboard login and two-way sync again. Global credentials no longer work, and
 legacy or unset mode cannot start. Neither command issues or revokes device tokens.
 For lost dashboard access after commit, use [administrator recovery](admin-recovery.md).
+Returning to legacy requires a [pre-migration restore](auth-modes.md#restore-the-pre-migration-backup), not a configuration change.

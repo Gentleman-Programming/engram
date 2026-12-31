@@ -12,6 +12,8 @@ Local SQLite remains authoritative. Engram Cloud is optional replication + brows
 
 ---
 
+For an authenticated server, [choose and configure `legacy` or `managed`](auth-modes.md). The smoke setup below is for local testing only.
+
 ## Recommended Path (first)
 
 If you want a working cloud setup fast, use the local smoke path first:
@@ -97,7 +99,11 @@ HTTPS and appropriate deployment controls for transport security.
 
 | Doc | Purpose |
 |---|---|
-| [Quickstart](./quickstart.md) | One recommended path first, then authenticated mode |
+| [Authentication modes](auth-modes.md) | Choose a mode, install a fresh server or restore a pre-migration backup |
+| [Administration](administration.md) | Operate accounts, groups, devices and audit logs |
+| [Managed startup](managed-startup.md) | Configure keys and enroll the first administrator |
+| [Migration](migration.md) | Rehearse and confirm an existing server's cutover |
+| [Quickstart](./quickstart.md) | Local smoke test and legacy Compose setup |
 | [Production Checklist](./production-checklist.md) | Self-hosted production boundaries, recovery, and operator responsibilities |
 | [GHCR Compose Example](./docker-compose.ghcr.yml) | Pull-and-run deployment sample for Dokploy/Coolify/Portainer/VPS |
 | [Branding](./branding.md) | Engram Cloud visual identity, asset usage, previews |

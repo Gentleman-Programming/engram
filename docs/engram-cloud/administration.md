@@ -2,6 +2,8 @@
 
 # Administer Engram Cloud
 
+[Choose a mode and configure a server](auth-modes.md) for complete examples and the recovery decision before cutover.
+
 **Choose `managed` for new installations.** People sign in to the dashboard with a password and TOTP. Each installation uses its own token for sync, never for dashboard or administrative access.
 
 **Upgrading an existing server?** Leaving `ENGRAM_CLOUD_AUTH_MODE` unset or set to `legacy` preserves compatibility on an unmigrated database, including global credentials, the legacy project allowlist and any configured individual tokens. An upgrade does not migrate accounts. An empty or unknown mode stops startup.
