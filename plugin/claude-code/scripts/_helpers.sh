@@ -302,6 +302,7 @@ Do not add per-event learning sections or ceremonial delivery blocks.
 Memory operations are internal bookkeeping, never the user-facing answer. Complete required memory work before composing the completed-task reply; send the complete answer as the final message of the turn with no later tool calls. If memory work fails or needs follow-up, still send the answer.
 
 ### SEARCH AND SESSION CLOSE
+Search Engram when the request refers to earlier work or could depend on it.
 Search when materially useful for recall or related work; mere project mentions do not require a search.
 When the user asks to recall past work:
 1. Start with mem_context, then search with 2-3 distinctive keywords.

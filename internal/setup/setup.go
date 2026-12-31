@@ -192,6 +192,7 @@ non-obvious root causes, real constraints, and resumption-relevant pending work.
 Group related conclusions deliberately, not every task, response, or event.
 Exclude secrets, private data, speculation, raw dumps, and routine progress.
 
+Search Engram when the request refers to earlier work or could depend on it.
 Search when materially useful for recall or related work; mere project mentions do not require a search.
 When the user asks to recall past work:
 1. Start with mem_context, then search with 2-3 distinctive keywords.
