@@ -1,0 +1,37 @@
+name: engram-staging
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: engram
+      POSTGRES_DB: engram_cloud
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a random hex password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "engram", "-d", "engram_cloud"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  cloud:
+    build:
+      context: ../..
+      dockerfile: docker/cloud/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:18080"
+    environment:
+      ENGRAM_CLOUD_HOST: 0.0.0.0
+      ENGRAM_PORT: '18080'
+      ENGRAM_DATABASE_URL: postgres://engram:${POSTGRES_PASSWORD:?Set a random hex password}@postgres:5432/engram_cloud?sslmode=disable
+      ENGRAM_CLOUD_AUTH_MODE: managed
+      ENGRAM_JWT_SECRET: ${ENGRAM_JWT_SECRET:?Set the web session key}
+      ENGRAM_CLOUD_TOKEN_PEPPER: ${ENGRAM_CLOUD_TOKEN_PEPPER:?Set the device token pepper}
+      ENGRAM_CLOUD_TOTP_KEY: ${ENGRAM_CLOUD_TOTP_KEY:?Set the TOTP key}
+      ENGRAM_CLOUD_BOOTSTRAP_TOKEN:
+
+volumes:
+  pgdata:

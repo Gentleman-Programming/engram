@@ -4,6 +4,8 @@
 
 Use this checklist before operating a self-hosted Engram Cloud endpoint for users. Engram provides the Cloud runtime; the operator owns the surrounding production platform, its security boundaries, and its recovery process. The Compose examples are starting points, not a complete production platform.
 
+For a private trial with synthetic data, follow the [managed staging and restore runbook](staging.md).
+
 ## Before public operation
 
 ### Transport and ingress
