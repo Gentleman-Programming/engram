@@ -2429,25 +2429,9 @@ Pull requests (`GET /sync/mutations/pull`) are never gated on pause status and n
 
 ### Retention and Pruning
 
-There is no automatic retention policy in v1. Audit rows accumulate indefinitely. To prune entries older than 90 days, connect to Postgres and run:
+**Back up PostgreSQL before deploying this version.** In every authentication mode, `engram cloud serve` starts pruning immediately after initialization, including historical rows, and repeats every 24 hours. It deletes security and administrative events in `cloud_auth_audit_log` and sync events in `cloud_sync_audit_log` strictly older than 90 × 24 hours. Events exactly at the cutoff remain until a later pass.
 
-```sql
-DELETE FROM cloud_sync_audit_log
-WHERE occurred_at < NOW() - INTERVAL '90 days';
-```
-
-Wrap in a transaction and add a `LIMIT` clause if the table is large:
-
-```sql
-BEGIN;
-DELETE FROM cloud_sync_audit_log
-WHERE id IN (
-  SELECT id FROM cloud_sync_audit_log
-  WHERE occurred_at < NOW() - INTERVAL '90 days'
-  LIMIT 10000
-);
-COMMIT;
-```
+The runtime role needs `DELETE` on both tables. A failed pass logs a warning without stopping the server. [Audit retention](docs/engram-cloud/audit-log.md#automatic-retention) does not change backup retention or establish ENS compliance.
 
 ---
 

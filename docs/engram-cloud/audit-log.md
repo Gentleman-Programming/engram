@@ -17,4 +17,12 @@ For user creation, enable/disable, provisional access, direct grants and group c
 
 Project access denials during sync (`sync.authorize`, outcome `denied`) also record the IP when available. The IP is the immediate connection peer, not a value from `Forwarded` or `X-Forwarded-For`. Behind a reverse proxy, this is typically the proxy's IP, not the client's.
 
-The view and downloads include event ID, UTC timestamp, actor, source, valid IP when available, action, target, project, group and token IDs, outcome and previous/new boolean values when recorded. They omit reasons, credentials and raw metadata. The dashboard cannot edit or delete events. Retention is unchanged.
+The view and downloads include event ID, UTC timestamp, actor, source, valid IP when available, action, target, project, group and token IDs, outcome and previous/new boolean values when recorded. They omit reasons, credentials and raw metadata. The dashboard cannot edit or delete events.
+
+## Automatic retention
+
+**Back up PostgreSQL before deploying this version.** The first pass includes historical rows. In every authentication mode, each `engram cloud serve` process runs cleanup in the background immediately after initialization and every 24 hours thereafter. It deletes events strictly older than 90 × 24 hours from both PostgreSQL tables: `cloud_auth_audit_log` (security and administration) and `cloud_sync_audit_log` (sync). Events exactly at the cutoff survive that pass.
+
+Verify that the Cloud runtime role can `DELETE` from both tables. If cleanup fails, the server logs a warning and continues serving. Check database availability and permissions; cleanup runs again at the next scheduled pass.
+
+Backups and exports have independent retention. Review your retention requirements separately; automatic cleanup does not establish ENS compliance.

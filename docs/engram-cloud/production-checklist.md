@@ -29,6 +29,7 @@ For a private trial with synthetic data, follow the [managed staging and restore
 
 - [ ] Use durable storage for Cloud PostgreSQL data. The reference Compose file mounts `engram-cloud-pg` at `/var/lib/postgresql/data`; choose equivalent durable storage for your platform.
 - [ ] Own backups for the Cloud database, including retention, access protection, and an off-host or otherwise independent copy where appropriate for your environment. Engram does not provide backup tooling or recovery objectives.
+- [ ] Back up PostgreSQL before deployment. Review [automatic audit retention](audit-log.md#automatic-retention): startup prunes historical events older than 90 × 24 hours. Verify the runtime role can `DELETE` from both audit tables and monitor cleanup warnings.
 - [ ] Preserve local SQLite data as well. Engram is local-first: local SQLite remains authoritative and Cloud is optional replication and browser visibility.
 - [ ] Document a restore procedure that does not overwrite a live service during rehearsal.
 

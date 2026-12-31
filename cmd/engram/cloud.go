@@ -77,6 +77,8 @@ type defaultCloudRuntime struct {
 
 func (r *defaultCloudRuntime) Start(startup *cloudserver.StartupListener) error {
 	defer r.store.Close()
+	stopRetention := startAuditRetention(startup.InitializationContext(), r.store.PruneAuditLogs, os.Stderr)
+	defer stopRetention()
 	return r.server.Start(startup)
 }
 
