@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,8 +39,8 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	}
 	rt, err := newCloudRuntime(ctx, cloud.ConfigFromEnv())
 	check(err)
-	runtime := rt.(*defaultCloudRuntime)
-	store, handler := runtime.store, runtime.server.Handler()
+	cloudRuntime := rt.(*defaultCloudRuntime)
+	store, handler := cloudRuntime.store, cloudRuntime.server.Handler()
 	defer store.Close()
 
 	var deviceTokens []string
@@ -258,10 +259,20 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	pull(desktop, 200)
 	_, err = db.ExecContext(ctx, `ALTER TABLE cloud_auth_audit_log DROP CONSTRAINT reject_revoke`)
 	check(err)
+	var afterRevoke, afterGrantRemoval func()
+	wantChunks := 1 // The authorized mutation push below.
+	// Go's native Windows and macOS trust stores do not use SSL_CERT_FILE.
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		afterRevoke, afterGrantRemoval = managedSyncClients(t, handler, laptop, desktop)
+		wantChunks += 2 // One authorized CLI export per device.
+	}
 	web(ownerPath, "", member, 303)
 	web(ownerPath, "", member, 404)
 	pull(laptop, 401)
 	push(laptop, "revoked", 401)
+	if afterRevoke != nil {
+		afterRevoke()
+	}
 	push(desktop, "allowed", 200)
 	access(200)
 	check(store.RevokeProjectGrant(ctx, id, "docs"))
@@ -271,6 +282,9 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	check(store.RevokeGroupProject(ctx, actor.PrincipalID, second, "docs"))
 	access(403)
 	push(desktop, "blocked", 403)
+	if afterGrantRemoval != nil {
+		afterGrantRemoval()
+	}
 	web(adminPath, "reason=retired&principal_id="+actor.PrincipalID, admin, 303)
 	web(adminPath, "reason=duplicate", admin, 303)
 	revoked, err := store.ListPrincipalTokens(ctx, id)
@@ -288,8 +302,8 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	push(desktop, "retired", 401)
 	manifest, err := store.ReadManifest(ctx, "docs")
 	check(err)
-	if len(manifest.Chunks) != 1 {
-		t.Fatalf("expected only the authorized push, got %d chunks", len(manifest.Chunks))
+	if len(manifest.Chunks) != wantChunks {
+		t.Fatalf("expected only %d authorized chunks, got %d", wantChunks, len(manifest.Chunks))
 	}
 	web("activity", "", member, 200)
 	auditEvents, err := store.ListAuthAuditEvents(ctx, cloudstore.AuthAuditQuery{})

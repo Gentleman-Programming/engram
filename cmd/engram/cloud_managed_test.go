@@ -148,21 +148,35 @@ func TestManagedCloudStartupAndRestart(t *testing.T) {
 
 	request("login", "token="+managedBootstrapToken, nil, 401)
 	w := request("bootstrap", "username=alice&token="+managedBootstrapToken, nil, 200)
-	seed, err := base32.StdEncoding.DecodeString(capture(w, `<code>([A-Z2-7]+)</code>`))
-	if err != nil {
-		t.Fatal(err)
+	setup := func(page *httptest.ResponseRecorder, password string) (string, []string) {
+		t.Helper()
+		seedText := capture(page, `<code>([A-Z2-7]+)</code>`)
+		seed, err := base32.StdEncoding.DecodeString(seedText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The verifier only accepts the current step. Avoid straddling a boundary.
+		if left := time.Until(time.Now().Truncate(30 * time.Second).Add(30 * time.Second)); left < time.Second {
+			time.Sleep(left)
+		}
+		mac := hmac.New(sha1.New, seed)
+		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30)))
+		h := mac.Sum(nil)
+		code := (binary.BigEndian.Uint32(h[h[19]&15:]) & 0x7fffffff) % 1000000
+		form := fmt.Sprintf("password=%s&code=%06d", password, code)
+		result := request("setup", form, page.Result().Cookies()[0], 200)
+		matches := regexp.MustCompile(`<li><code>([^<]+)</code>`).FindAllStringSubmatch(result.Body.String(), -1)
+		if len(matches) < 2 {
+			t.Fatal("expected backup codes for login and recovery checks")
+		}
+		return seedText, []string{matches[0][1], matches[1][1]}
 	}
-	// The verifier only accepts the current step. Avoid straddling a boundary.
-	if left := time.Until(time.Now().Truncate(30 * time.Second).Add(30 * time.Second)); left < time.Second {
-		time.Sleep(left)
+	_, backup := setup(w, "new")
+	login := "username=alice&password=new&code=" + backup[0]
+	session := request("login", login, nil, 303).Result().Cookies()[0]
+	if len(request("login", login, nil, 401).Result().Cookies()) != 0 {
+		t.Fatal("replayed backup code issued a cookie")
 	}
-	mac := hmac.New(sha1.New, seed)
-	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30)))
-	h := mac.Sum(nil)
-	code := (binary.BigEndian.Uint32(h[h[19]&15:]) & 0x7fffffff) % 1000000
-	w = request("setup", fmt.Sprintf("password=new&code=%06d", code), w.Result().Cookies()[0], 200)
-	backup := capture(w, `<li><code>([^<]+)</code>`)
-	session := request("login", "username=alice&password=new&code="+backup, nil, 303).Result().Cookies()[0]
 	admin, err := runtime.store.DashboardCredentialsByUsername(t.Context(), "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +192,62 @@ func TestManagedCloudStartupAndRestart(t *testing.T) {
 	runtime = start("")
 	request("bootstrap", "", nil, 404)
 	request(user, "", session, 200)
+
+	crossSite := httptest.NewRequest("POST", "https://example.test/dashboard/admin/groups", strings.NewReader("name=Editors"))
+	crossSite.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossSite.Header.Set("Origin", "https://other.test")
+	crossSite.AddCookie(session)
+	denied := httptest.NewRecorder()
+	runtime.server.Handler().ServeHTTP(denied, crossSite)
+	groups, err := runtime.store.ListGroups(t.Context())
+	if denied.Code != 403 || err != nil || len(groups) != 0 {
+		t.Fatalf("cross-site group creation: status %d, groups %d, error %v", denied.Code, len(groups), err)
+	}
+
+	request("admin/users", "username=bob&display_name=Bob&role=member", session, 303)
+	users, err := runtime.store.ListHumanUsers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail string
+	for _, u := range users {
+		if u.Username == "bob" {
+			detail = "admin/users/" + u.PrincipalID
+		}
+	}
+	if detail == "" {
+		t.Fatal("missing member")
+	}
+	const reveal = `<pre class="token-reveal">([^<]+)</pre>`
+	const memberLogin = "username=bob&password="
+	reset := func(password string) (string, []string) {
+		t.Helper()
+		temporary := capture(request(detail+"/provisional", "issue=1", session, 200), reveal)
+		return setup(request("login", memberLogin+temporary, nil, 200), password)
+	}
+	oldSeed, oldCodes := reset("first")
+	previous := request("login", memberLogin+"first&code="+oldCodes[0], nil, 303).Result().Cookies()[0]
+	request("activity", "", previous, 200)
+	newSeed, newCodes := reset("second")
+	if oldSeed == newSeed {
+		t.Fatal("reset reused the old authenticator seed")
+	}
+	// Re-enrollment must not revive the old session or unused backup codes.
+	request("activity", "", previous, 303)
+	request("login", memberLogin+"second&code="+oldCodes[1], nil, 401)
+	member := request("login", memberLogin+"second&code="+newCodes[0], nil, 303).Result().Cookies()[0]
+	device := capture(request("tokens", "name=laptop", member, 200), reveal)
+	request(detail+"/grants", "project=granted", session, 303)
+	pull := func(want int) {
+		t.Helper()
+		if got, _ := doBearerRequest(t, runtime.server.Handler(), "GET", "/sync/pull?project=granted", device); got != want {
+			t.Fatalf("member pull: got %d want %d", got, want)
+		}
+	}
+	pull(200)
+	request(detail+"/disable", "disable=1", session, 303)
+	request("activity", "", member, 303)
+	pull(401)
 	if err := runtime.store.Close(); err != nil {
 		t.Fatal(err)
 	}
