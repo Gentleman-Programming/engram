@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,19 +13,18 @@ import (
 func TestAuditRetentionSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var warnings bytes.Buffer
-		calls := 0
+		var calls atomic.Int32
 		stop := startAuditRetention(t.Context(), func(context.Context) error {
-			calls++
-			if calls == 1 {
+			if calls.Add(1) == 1 {
 				return errors.New("sensitive database details")
 			}
 			return nil
 		}, &warnings)
-		check := func(want int) {
+		check := func(want int32) {
 			t.Helper()
 			synctest.Wait()
-			if calls != want {
-				t.Errorf("got %d passes, want %d", calls, want)
+			if got := calls.Load(); got != want {
+				t.Errorf("got %d passes, want %d", got, want)
 			}
 			if got := warnings.String(); got != "warning: cloud audit retention failed; will retry at the next scheduled pass\n" {
 				t.Errorf("unexpected warning: %q", got)
