@@ -331,6 +331,22 @@ func assertSelectiveMemoryContract(t *testing.T, text string) {
 	}
 }
 
+// Without this rule, Claude Code answered that a recorded decision was not
+// defined, and only offered to search.
+func TestMemoryProtocolSearchesBeforeDenying(t *testing.T) {
+	for _, path := range []string{"setup.go", "../../plugin/claude-code/scripts/_helpers.sh", "../../plugin/codex/scripts/_helpers.sh"} {
+		text := readMemoryContract(t, path)
+		for _, want := range []string{
+			"Search Engram when the request refers to earlier work or could depend on it.",
+			"Before you say that something is not known, defined or recorded, search Engram",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s misses %q", path, want)
+			}
+		}
+	}
+}
+
 func TestMemoryProtocolHookRecoveryAndLifecyclePreserved(t *testing.T) {
 	for _, host := range []string{"claude-code", "codex"} {
 		for _, hook := range []string{"session-start.sh", "post-compaction.sh"} {

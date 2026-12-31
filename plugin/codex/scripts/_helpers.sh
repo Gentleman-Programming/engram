@@ -135,6 +135,7 @@ Memory operations are internal bookkeeping, never the user-facing answer. Comple
 ### SEARCH AND SESSION CLOSE
 Search Engram when the request refers to earlier work or could depend on it.
 Search when materially useful for recall or related work; mere project mentions do not require a search.
+Before you say that something is not known, defined or recorded, search Engram: past decisions are often not in the files.
 When the user asks to recall past work:
 1. Start with mem_context, then search with 2-3 distinctive keywords.
 2. Ordinary mem_search is scoped to the detected active project and returns memories with any term,
