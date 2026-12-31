@@ -269,15 +269,14 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 		return err
 	}
 
-	tx, err := cs.db.BeginTx(ctx, nil)
+	conn, tx, err := cs.beginMutationTx(ctx, len(mutations))
 	if err != nil {
 		return fmt.Errorf("cloudstore: begin write chunk tx: %w", err)
 	}
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	if conn != nil {
+		defer conn.Close()
+	}
+	defer tx.Rollback()
 
 	counts := summarizeChunk(payload)
 	if len(mutations) > 0 {
@@ -303,13 +302,12 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 	if err := cs.indexChunkSessionsWith(ctx, tx, project, payload); err != nil {
 		return err
 	}
-	if err := insertMaterializedMutations(ctx, tx, mutations); err != nil {
+	if err := insertJournalEntries(ctx, conn, tx, mutations, nil); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("cloudstore: commit write chunk: %w", err)
 	}
-	tx = nil
 	cs.invalidateDashboardProjects(project)
 	return nil
 }
@@ -373,6 +371,21 @@ func (cs *CloudStore) indexChunkSessionsWith(ctx context.Context, execer chunkSe
 }
 
 func indexSessionIDs(ctx context.Context, execer chunkSessionIndexer, project string, sessionIDs map[string]struct{}) error {
+	if len(sessionIDs) > 1 {
+		ids := make([]string, 0, len(sessionIDs))
+		for id := range sessionIDs {
+			ids = append(ids, id)
+		}
+		// Acquire conflicting session rows in the same order across writers.
+		_, err := execer.ExecContext(ctx, `
+			INSERT INTO cloud_project_sessions (project_name, session_id)
+			SELECT $1, id FROM unnest($2::text[]) AS sessions(id) ORDER BY id COLLATE "C"
+			ON CONFLICT (project_name, session_id) DO NOTHING`, project, ids)
+		if err != nil {
+			return fmt.Errorf("cloudstore: index sessions: %w", err)
+		}
+		return nil
+	}
 	for sessionID := range sessionIDs {
 		if _, err := execer.ExecContext(ctx,
 			`INSERT INTO cloud_project_sessions (project_name, session_id) VALUES ($1, $2) ON CONFLICT (project_name, session_id) DO NOTHING`,
@@ -531,24 +544,6 @@ func validateMaterializedChunkPayload(entry MutationEntry) error {
 	}
 	if identity != "" && identity != entry.EntityKey {
 		return fmt.Errorf("payload.%s %q does not match entity_key %q", field, identity, entry.EntityKey)
-	}
-	return nil
-}
-
-func insertMaterializedMutations(ctx context.Context, tx *sql.Tx, entries []MutationEntry) error {
-	for _, entry := range entries {
-		payload := entry.Payload
-		if len(payload) == 0 {
-			payload = json.RawMessage("{}")
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO cloud_mutations (project, entity, entity_key, op, payload)
-			VALUES ($1, $2, $3, $4, $5)`,
-			strings.TrimSpace(entry.Project), strings.TrimSpace(entry.Entity), mutationEntityKey(entry.Entity, entry.EntityKey), strings.TrimSpace(entry.Op), payload,
-		)
-		if err != nil {
-			return fmt.Errorf("cloudstore: insert materialized chunk mutation %s/%s/%s: %w", entry.Project, entry.Entity, entry.EntityKey, err)
-		}
 	}
 	return nil
 }
@@ -1023,46 +1018,21 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		return nil, err
 	}
 
-	tx, err := cs.db.BeginTx(ctx, nil)
+	conn, tx, err := cs.beginMutationTx(ctx, len(batch))
 	if err != nil {
 		return nil, fmt.Errorf("cloudstore: begin mutation batch tx: %w", err)
 	}
-	// Ensure rollback on any error path.
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	if conn != nil {
+		defer conn.Close()
+	}
+	defer tx.Rollback()
 
 	if err := lockMutationJournal(ctx, tx); err != nil {
 		return nil, err
 	}
-	seqs := make([]int64, 0, len(batch))
-	for batchIndex, entry := range batch {
-		project := strings.TrimSpace(entry.Project)
-		entity := strings.TrimSpace(entry.Entity)
-		entityKey := mutationEntityKey(entry.Entity, entry.EntityKey)
-		op := strings.TrimSpace(entry.Op)
-		payload := entry.Payload
-		if len(payload) == 0 {
-			payload = json.RawMessage("{}")
-		}
-		var seq int64
-		err := tx.QueryRowContext(ctx, `
-			INSERT INTO cloud_mutations (project, entity, entity_key, op, payload)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING seq`,
-			project, entity, entityKey, op, payload,
-		).Scan(&seq)
-		if err != nil {
-			return nil, &MutationBatchEntryError{
-				BatchIndex: batchIndex,
-				Entity:     entity,
-				EntityKey:  entityKey,
-				Err:        err,
-			}
-		}
-		seqs = append(seqs, seq)
+	seqs := make([]int64, len(batch))
+	if err := insertJournalEntries(ctx, conn, tx, batch, seqs); err != nil {
+		return nil, err
 	}
 	for _, chunk := range chunks {
 		createdBy := strings.TrimSpace(chunk.createdBy)
@@ -1085,7 +1055,6 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("cloudstore: commit mutation batch: %w", err)
 	}
-	tx = nil // mark committed so deferred Rollback is a no-op
 	if len(chunks) > 0 {
 		projects := make([]string, 0, len(chunks))
 		for _, chunk := range chunks {
