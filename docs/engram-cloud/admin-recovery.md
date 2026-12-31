@@ -9,6 +9,8 @@ Use this procedure when an administrator has lost access to their authenticator 
    engram cloud bootstrap recover-admin --username alice
    ```
 
+   Recovery does not query the terminal for its background color, so terminals that ignore color queries no longer delay startup.
+
 3. Enter a fresh, unique temporary password twice at the hidden prompts. Do not pass it in arguments, environment variables, or a pipe. After confirmation of issuance, deliver it privately to the administrator.
 4. Have the administrator open `/dashboard/login` over HTTPS, enter their username and temporary password, and leave the old second factor blank. Signing in consumes the password and starts a restricted 10-minute setup session, not a dashboard session.
 5. The administrator must choose a different password, enroll a new authenticator, confirm a valid TOTP, and save the new backup codes securely. Then sign in normally. If setup is interrupted or expires, repeat the console procedure with a fresh temporary password.

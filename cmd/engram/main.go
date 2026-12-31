@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/Gentleman-Programming/engram/v3/cmd/engram/internal/recoveryterm"
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud/autosync"
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud/constants"
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud/remote"
