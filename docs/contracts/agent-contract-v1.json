@@ -1,6 +1,6 @@
 {
   "contract_id": "engram.agent-contract/v1",
-  "digest": "de317ee5cbe964fa737f5036d1608f8107bd2e7ecbc133b34be704232bba3a48",
+  "digest": "d16bc1573e5f7e691d70cb72ab9ff123525b78ac967e2e623e77592e3c9c3a3f",
   "operations": {
     "mem_capture_passive": {
       "annotations": {
@@ -339,7 +339,7 @@
             "type": "boolean"
           },
           "project": {
-            "description": "Optional project for response context, validated against known projects. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership.",
+            "description": "Optional project for response context, validated against known projects and the project detected for cwd. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership.",
             "type": "string"
           }
         },
@@ -632,7 +632,7 @@
             "type": "string"
           },
           "project": {
-            "description": "Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly.",
+            "description": "Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, project detected for cwd, or ambiguous-project recovery); invalid or unbacked names fail loudly.",
             "type": "string"
           },
           "project_choice_reason": {
@@ -1037,7 +1037,7 @@
             "type": "string"
           },
           "project": {
-            "description": "Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly.",
+            "description": "Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, project detected for cwd, or ambiguous-project recovery); invalid or unbacked names fail loudly.",
             "type": "string"
           },
           "project_choice_reason": {

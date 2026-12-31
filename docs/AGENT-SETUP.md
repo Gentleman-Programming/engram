@@ -302,7 +302,7 @@ Additional rules:
 - Empty, whitespace-only, path-like, or control-character names are rejected.
 - Names are normalized the same way the store normalizes projects.
 - Invalid explicit `project` names fail loudly.
-- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, or exact ambiguous-project recovery.
+- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, the project Engram detects for the current directory (even before it has stored data), or exact ambiguous-project recovery.
 - Unbacked explicit `project` values are rejected; `mem_save(project=...)` is a validated selection, not an arbitrary project-creation path.
 - If `session_id` is provided and no session exists, `mem_save` fails loudly instead of falling back to cwd/config detection.
 - If both explicit `project` and `session_id` are supplied, they must match after normalization or the write is rejected.
@@ -341,7 +341,7 @@ If validation returns `project_name_collision`, do not guess. Ask the user to di
 
 Alternatives: `cd` into the target repo before starting the MCP server, or add repo `.engram/config.json`.
 
-**Read tools** (`mem_search`, `mem_context`, `mem_stats`, `mem_timeline`, `mem_doctor`, `mem_get_observation`) accept an optional `project` override validated against known projects. Omit it to use the process override or cwd detection. For `mem_get_observation`, `project` selects response-envelope context only; the observation is still retrieved by ID without ownership filtering.
+**Read tools** (`mem_search`, `mem_context`, `mem_stats`, `mem_timeline`, `mem_doctor`, `mem_get_observation`) accept an optional `project` override validated against known projects and the project detected for the current directory, which may still be empty. Omit it to use the process override or cwd detection. For `mem_get_observation`, `project` selects response-envelope context only; the observation is still retrieved by ID without ownership filtering.
 
 `mem_get_observation` retains its read-only stored-owner fallback: only when cwd detection is ambiguous and the observation has a nonblank stored project does it use that project (`project_source: "stored_project"`, `project_path: ""`). This identifies the record's owner, not a verified repository path, and does not bypass malformed or unknown explicit/process overrides.
 
