@@ -130,9 +130,6 @@ func antigravityMessage(t *testing.T, stdout string) string {
 		t.Fatalf("session-start output = %q, want exactly %q", stdout, exact)
 	}
 	message := output.InjectSteps[0].SystemMessage.SystemMessage
-	if len(message) > 9500 {
-		t.Errorf("message has %d bytes, want at most 9500", len(message))
-	}
 	return message
 }
 
@@ -159,50 +156,33 @@ func assertAntigravitySession(t *testing.T, db *store.Store, id, project, direct
 	}
 }
 
-func seedAntigravityMemories(t *testing.T, db *store.Store, project string, titles ...string) {
+func seedAntigravityMemory(t *testing.T, db *store.Store) {
 	t.Helper()
-	if err := db.CreateSession("seed", project, ""); err != nil {
+	if err := db.CreateSession("seed", "agy-project", ""); err != nil {
 		t.Fatal(err)
 	}
-	for i, title := range titles {
-		if _, err := db.AddObservation(store.AddObservationParams{SessionID: "seed", Type: "decision", Title: title, Content: fmt.Sprintf("content %d", i), Project: project, Scope: "project"}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.AddObservation(store.AddObservationParams{SessionID: "seed", Type: "decision", Title: "Chose the retry policy", Content: "three attempts", Project: "agy-project", Scope: "project"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestAntigravitySessionStartRegistersAndInjectsContext(t *testing.T) {
+func TestAntigravitySessionStartInjectsSessionAndProtocol(t *testing.T) {
 	f := newAntigravityFixture(t)
 	cwd := antigravityWorkspace(t, "agy-project")
-	seedAntigravityMemories(t, f.db, "agy-project", "Chose the retry policy")
+	seedAntigravityMemory(t, f.db)
 	message := startAntigravity(t, cwd, nil)
 	assertAntigravitySession(t, f.db, antigravityTestID, "agy-project", cwd)
 	rest := message
-	for _, part := range []string{antigravityTestTools, `"` + antigravityTestID + `"`, "mem_session_end", "Chose the retry policy", setup.MemoryProtocol()} {
+	for _, part := range []string{antigravityTestTools, `"` + antigravityTestID + `"`, "mem_session_end", setup.MemoryProtocol()} {
 		_, after, found := strings.Cut(rest, part)
 		if !found {
 			t.Fatalf("message lacks %q in order:\n%s", part, message)
 		}
 		rest = after
 	}
-	if rest != "" || strings.Contains(message, "PreToolUse") {
+	// The agent searches the project's memories when it needs them.
+	if rest != "" || strings.Contains(message, "PreToolUse") || strings.Contains(message, "Chose the retry policy") {
 		t.Errorf("unexpected text in message:\n%s", message)
-	}
-}
-
-func TestAntigravitySessionStartFitsLargeMemories(t *testing.T) {
-	f := newAntigravityFixture(t)
-	titles := make([]string, 60)
-	for i := range titles {
-		titles[i] = fmt.Sprintf("memory %02d %s", i, strings.Repeat("ñ", 200))
-	}
-	seedAntigravityMemories(t, f.db, "agy-project", titles...)
-	message := startAntigravity(t, antigravityWorkspace(t, "agy-project"), nil)
-	if len(message) < 9000 || !strings.Contains(message, "memory 59") {
-		t.Errorf("memories did not fill the remaining %d bytes:\n%s", len(message), message)
-	}
-	if !strings.HasPrefix(message, antigravityTestTools) || !strings.Contains(message, antigravityTestID) || !strings.HasSuffix(message, setup.MemoryProtocol()) {
-		t.Errorf("another part was cut:\n%s", message)
 	}
 }
 
@@ -379,10 +359,10 @@ func TestAntigravitySessionStartProtocolModes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			seedAntigravityMemories(t, f.db, "agy-project", "Chose the retry policy")
+			seedAntigravityMemory(t, f.db)
 			message := startAntigravity(t, antigravityWorkspace(t, "agy-project"), nil)
-			if !strings.HasPrefix(message, tc.tools+"\n\n") || !strings.Contains(message, antigravityTestID) || !strings.Contains(message, "Chose the retry policy") {
-				t.Errorf("message lacks tools, id or memories:\n%s", message)
+			if !strings.HasPrefix(message, tc.tools+"\n\n") || !strings.Contains(message, antigravityTestID) || strings.Contains(message, "Chose the retry policy") {
+				t.Errorf("message lacks tools or id, or has memories:\n%s", message)
 			}
 			if got := strings.Contains(message, setup.MemoryProtocol()); got != tc.protocol {
 				t.Errorf("protocol present = %v, want %v", got, tc.protocol)

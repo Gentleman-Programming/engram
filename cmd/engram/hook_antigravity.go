@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -18,10 +17,6 @@ import (
 // covers every request, including starting the server, and leaves the rest for
 // process startup and output.
 const antigravitySessionStartDeadline = 7 * time.Second
-
-// Antigravity documents no limit for a hook's message. Claude Code replaces
-// hook output above about 10,000 characters with a preview, so stay under that.
-const antigravityMessageLimit = 9500
 
 // The managed-server helpers apply only when their platform argument is
 // "windows": elsewhere the Claude and Codex shell hooks start the server.
@@ -101,8 +96,9 @@ func antigravityRegister(ctx context.Context, in antigravityHookInput, startServ
 	return antigravitySession{base: base, id: id, project: selection.name, client: client}, id != ""
 }
 
-// cmdAntigravitySessionStart injects what it could gather: at least the
-// message that loads the tools, whatever the input or the server's state.
+// cmdAntigravitySessionStart injects the session id and the protocol, not the
+// memories: the agent searches them when it needs them. Whatever the input or
+// the server's state, it injects at least the message that loads the tools.
 func cmdAntigravitySessionStart() {
 	in, _ := readAntigravityHookInput()
 	core := os.Getenv("ENGRAM_PROFILE") == "core"
@@ -113,15 +109,12 @@ func cmdAntigravitySessionStart() {
 	if !in.subagent() {
 		ctx, cancel := context.WithTimeout(context.Background(), antigravitySessionStartDeadline)
 		defer cancel()
-		protocol := ""
-		if !core && !antigravitySlimProtocol() {
-			protocol = "\n\n" + setup.MemoryProtocol()
-		}
 		if session, ok := antigravityRegister(ctx, in, true); ok {
 			message += "\n\n" + antigravitySessionContext(session.id, core)
-			message += antigravityMemories(ctx, session, antigravityMessageLimit-len(message)-len(protocol))
 		}
-		message += protocol
+		if !core && !antigravitySlimProtocol() {
+			message += "\n\n" + setup.MemoryProtocol()
+		}
 	}
 	// Antigravity rejects output with any other key.
 	output, _ := json.Marshal(map[string]any{
@@ -142,25 +135,6 @@ func antigravitySessionContext(id string, core bool) string {
 		guidance = "Use this exact decoded session_id for mem_save."
 	}
 	return fmt.Sprintf("## Engram session binding\nConfirmed Engram session ID (JSON): %s\n%s Do not invent or reuse another session's ID.", encoded, guidance)
-}
-
-// antigravityMemories returns the project's recent memories, with their leading
-// separator, in at most room bytes. The server cuts them to fit; an external
-// one that ignores the limit contributes none.
-func antigravityMemories(ctx context.Context, session antigravitySession, room int) string {
-	const separator = "\n\n"
-	room -= len(separator)
-	if room <= 0 {
-		return ""
-	}
-	var response struct {
-		Context string `json:"context"`
-	}
-	endpoint := fmt.Sprintf("%s/context?project=%s&compact=1&pinned=10&prompts=-1&max_bytes=%d", session.base, url.QueryEscape(session.project), room)
-	if !codexJSON(ctx, session.client, http.MethodGet, endpoint, nil, &response) || len(response.Context) > room || strings.TrimSpace(response.Context) == "" {
-		return ""
-	}
-	return separator + response.Context
 }
 
 // cmdAntigravityPreInvocation keeps the prompt that opens each turn and never
