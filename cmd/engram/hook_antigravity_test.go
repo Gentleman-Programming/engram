@@ -422,12 +422,16 @@ func TestAntigravitySessionStartStartsServer(t *testing.T) {
 	}
 	t.Cleanup(stop)
 
-	command := exec.Command(binary, "hook", "antigravity-session-start")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "hook", "antigravity-session-start")
+	command.WaitDelay = 5 * time.Second
 	command.Dir, command.Env = root, env
 	command.Stdin = strings.NewReader(antigravityPayload(t, "SessionStart", cwd, nil))
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	// Run returns only when the pipes close, so a server holding them would hang it.
+	// Run waits for the pipes to close, so a server holding them makes it fail
+	// after WaitDelay instead of hanging the suite.
 	start := time.Now()
 	err := command.Run()
 	if elapsed := time.Since(start); elapsed > 9*time.Second {
@@ -439,7 +443,8 @@ func TestAntigravitySessionStartStartsServer(t *testing.T) {
 	if message := antigravityMessage(t, stdout.String()); !strings.Contains(message, antigravityTestID) {
 		t.Errorf("message lacks the session id:\n%s", message)
 	}
-	response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/sessions/%s", port, antigravityTestID))
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/sessions/%s", port, antigravityTestID))
 	if err != nil {
 		t.Fatalf("server is not alive after the hook: %v", err)
 	}

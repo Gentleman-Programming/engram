@@ -73,7 +73,7 @@ exit status; project lookup (2s), native resolution (1.5s aggregate) and capture
 
 ### Antigravity CLI hooks
 
-`engram hook antigravity-session-start` and `engram hook antigravity-pre-invocation` run natively on every platform, always exit 0 and print only the JSON Antigravity accepts. Session start has a seven-second budget, which includes starting a missing local server; pre-invocation has 1.5 seconds and never starts one. Without `ENGRAM_URL`, both confirm that the listener belongs to the current data directory before sending it anything else. There is no Stop hook: Antigravity fires it every turn, so `mem_session_end` closes the session. See [AGENT-SETUP.md](AGENT-SETUP.md#antigravity) for the configuration.
+`engram hook antigravity-session-start` and `engram hook antigravity-pre-invocation` run natively on every platform, always exit 0 and print only the JSON Antigravity accepts. After reading its input, session start has a seven-second budget, which includes starting a missing local server; pre-invocation has 1.5 seconds and never starts one. Without `ENGRAM_URL`, both confirm that the listener belongs to the current data directory before sending it anything else. There is no Stop hook: Antigravity fires it every turn, so `mem_session_end` closes the session. See [AGENT-SETUP.md](AGENT-SETUP.md#antigravity) for the configuration.
 
 ---
 
