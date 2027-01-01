@@ -4226,6 +4226,8 @@ Commands:
                        --force, -f   Overwrite existing .engram/config.json
   hook resolve-hook-project
                      Inspect the absolute cwd in hook JSON on stdin without HTTP, database or binding writes
+  hook antigravity-session-start|antigravity-pre-invocation
+                     Antigravity CLI hooks: register the conversation and inject its session ID, or save each turn's prompt
   projects list [--org ORG]
                      List all projects with observation, session, and prompt counts
   projects merge --from <source> --to <canonical> (--dry-run|--apply)

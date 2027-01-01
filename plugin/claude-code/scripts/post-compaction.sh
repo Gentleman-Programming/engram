@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Engram — Post-compaction hook for Claude Code
 #
-# When compaction happens, inject Memory Protocol + context and instruct
+# When compaction happens, inject Memory Protocol + this session's recovery and instruct
 # the agent to persist the compacted summary via mem_session_summary.
 
 # Load shared helpers
@@ -21,13 +21,12 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 engram_claude_lifecycle_context "$SESSION_ID" "$CWD" "$INPUT"
 PROJECT="$CLAUDE_LIFECYCLE_PROJECT"
 
-# Fetch context from previous sessions
+# Recover this session only, not the project's memories. Claude Code hands the
+# model at most 10,000 characters of a hook's output, so the recovery is capped;
+# an older server ignores max_bytes, and its larger answer is left out.
 CONTEXT=""
-if [ -n "$PROJECT" ]; then
-  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  # Same bounded request as session-start.sh: compact bullets (titles kept,
-  # 300-char body previews dropped), a pinned-section ceiling, and a 16 KiB total cap.
-  CONTEXT=$(engram_curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}&compact=1&pinned=20&max_bytes=16384" --max-time 3 | jq -r '.context // empty' 2>/dev/null)
+if [ -n "$CLAUDE_LIFECYCLE_ENCODED_ID" ]; then
+  CONTEXT=$(engram_curl -sf "${ENGRAM_URL}/context/compaction?session_id=${CLAUDE_LIFECYCLE_ENCODED_ID}&max_bytes=4608" --max-time 3 2>/dev/null | jq -r '.context // empty | select(utf8bytelength <= 4608)' 2>/dev/null)
 fi
 
 if [ "${ENGRAM_PROFILE:-}" = core ]; then
@@ -64,17 +63,11 @@ echo "CRITICAL INSTRUCTION POST-COMPACTION — follow these steps IN ORDER:"
 
 printf "\n1. FIRST: Call mem_session_summary with the content of the compacted summary above. Use project: '%s'.\n" "$PROJECT"
 printf "   This preserves what was accomplished before compaction.\n\n"
-printf "2. THEN: Call mem_context with project: '%s' to recover recent session history and observations.\n" "$PROJECT"
-printf "   Read the returned context carefully — it tells you what was being worked on.\n\n"
 cat <<'PROTOCOL'
-3. If you need more detail on a specific topic, call mem_search with relevant keywords.
-
-4. Only THEN continue working on what the user asked.
-
-All 4 steps are MANDATORY. Without them, you lose context and start blind.
+2. THEN continue working on what the user asked. Call mem_context if you need additional recent project memory.
 PROTOCOL
 
-# Inject memory context if available
+# Inject this session's recovery if available
 if [ -n "$CONTEXT" ]; then
   printf "\n%s\n" "$CONTEXT"
 fi

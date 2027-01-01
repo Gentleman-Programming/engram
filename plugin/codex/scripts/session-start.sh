@@ -145,26 +145,15 @@ if [ -f "${CWD}/.engram/manifest.json" ]; then
   ) >/dev/null 2>&1 &
 fi
 
-# Fetch memory context
-CONTEXT=""
-if [ -n "$PROJECT" ]; then
-  ENCODED_PROJECT=$(printf '%s' "$PROJECT" | jq -sRr @uri)
-  CONTEXT=$(curl -sf "${ENGRAM_URL}/context?project=${ENCODED_PROJECT}" --max-time 3 2>/dev/null | jq -r '.context // empty')
-fi
-
-# Inject Memory Protocol + context — stdout is returned to Codex as additionalContext
+# Inject the session ID and Memory Protocol, not the memories: the agent searches
+# them when it needs them. stdout is returned to Codex as additionalContext
 printf '%s\n' "$SESSION_HANDOFF"
 if [ "${ENGRAM_PROFILE:-}" = core ] && [ "$SESSION_REGISTERED" = 1 ]; then
-  engram_print_core_context startup "$CONTEXT"
+  engram_print_core_context startup
   exit 0
 fi
 if [ "$SESSION_REGISTERED" = 1 ]; then
   engram_print_memory_protocol
-fi
-
-# Inject memory context if available
-if [ -n "$CONTEXT" ]; then
-  printf "\n%s\n" "$CONTEXT"
 fi
 
 exit 0

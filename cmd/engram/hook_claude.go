@@ -86,6 +86,14 @@ func cmdHook(args []string) {
 		cmdCodexUserPromptSubmit()
 		return
 	}
+	if len(args) == 1 && args[0] == "antigravity-session-start" {
+		cmdAntigravitySessionStart()
+		return
+	}
+	if len(args) == 1 && args[0] == "antigravity-pre-invocation" {
+		cmdAntigravityPreInvocation()
+		return
+	}
 	if len(args) == 1 && args[0] == "claude-bind-session" {
 		cmdClaudeBindSession()
 		return
@@ -112,7 +120,7 @@ func cmdHook(args []string) {
 	extendedGuard := runtime.GOOS == "windows" && len(args) == 2 &&
 		args[0] == "claude-pre-tool-use" && args[1] == setup.ClaudeWindowsExtendedGuardArg
 	if !extendedGuard && (len(args) != 1 || (args[0] != "claude-pre-tool-use" && args[0] != "codex-pre-tool-use")) {
-		fmt.Fprintln(os.Stderr, "usage: engram hook claude-pre-tool-use|claude-bind-session|claude-session-context|claude-windows-user-prompt-submit|codex-pre-tool-use|codex-user-prompt-submit|resolve-hook-project")
+		fmt.Fprintln(os.Stderr, "usage: engram hook claude-pre-tool-use|claude-bind-session|claude-session-context|claude-windows-user-prompt-submit|codex-pre-tool-use|codex-user-prompt-submit|antigravity-session-start|antigravity-pre-invocation|resolve-hook-project")
 		exitFunc(1)
 		return
 	}

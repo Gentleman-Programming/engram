@@ -3630,7 +3630,7 @@ func TestFormatCompactionContextIsSessionScoped(t *testing.T) {
 		{"session-b", []string{"session-b", "summary-b", "pinned-b", "recent-b", "prompt-b"}, []string{"session-a", "summary-a", "pinned-a", "recent-a", "prompt-a"}},
 	} {
 		t.Run(tc.sessionID, func(t *testing.T) {
-			context, err := s.FormatCompactionContext(t.Context(), tc.sessionID)
+			context, err := s.FormatCompactionContext(t.Context(), tc.sessionID, 0)
 			if err != nil {
 				t.Fatalf("format compaction context: %v", err)
 			}
@@ -3647,7 +3647,24 @@ func TestFormatCompactionContextIsSessionScoped(t *testing.T) {
 		})
 	}
 
-	if _, err := s.FormatCompactionContext(t.Context(), "missing"); !errors.Is(err, sql.ErrNoRows) {
+	unbounded, err := s.FormatCompactionContext(t.Context(), "session-a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(unbounded, "prompt-a") > strings.Index(unbounded, "pinned-a") {
+		t.Errorf("unbounded context changed its order:\n%s", unbounded)
+	}
+	// A cut drops the prompts before the memories.
+	limit := len(unbounded) - 5
+	bounded, err := s.FormatCompactionContext(t.Context(), "session-a", limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounded) > limit || !strings.HasSuffix(bounded, contextTruncationMarker) || !strings.Contains(bounded, "recent-content-a") || strings.Contains(bounded, "prompt-a") {
+		t.Errorf("context bounded to %d bytes has %d:\n%s", limit, len(bounded), bounded)
+	}
+
+	if _, err := s.FormatCompactionContext(t.Context(), "missing", 0); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing session error = %v, want sql.ErrNoRows", err)
 	}
 }
@@ -3753,7 +3770,7 @@ func TestTopicKeyUpsertMovesObservationToLatestSession(t *testing.T) {
 		t.Fatalf("expected revision_count=2, got %d", observation.RevisionCount)
 	}
 
-	context, err := s.FormatCompactionContext(t.Context(), "session-a")
+	context, err := s.FormatCompactionContext(t.Context(), "session-a", 0)
 	if err != nil {
 		t.Fatalf("format session A compaction context: %v", err)
 	}

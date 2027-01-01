@@ -345,8 +345,6 @@ func TestCodexWindowsBashHookDispatcherRealSessionContext(t *testing.T) {
 		case "/sessions":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"fixture-session","status":"created"}`))
-		case "/context":
-			_, _ = w.Write([]byte(`{"context":"DISTINCTIVE SESSION CONTEXT FROM FIXTURE"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -374,8 +372,8 @@ func TestCodexWindowsBashHookDispatcherRealSessionContext(t *testing.T) {
 	t.Setenv("ENGRAM_URL", fixture.URL)
 	command := codexBashHookWindowsCommand(t, root, `"${PLUGIN_ROOT}/scripts/session-start.sh"`)
 	stdout, stderr, code := runCodexWindowsManifestCommand(t, command, `{"session_id":"fixture-session","cwd":`+jsonQuote(t.TempDir())+`}`, "")
-	if code != 0 || !strings.Contains(stdout, "DISTINCTIVE SESSION CONTEXT FROM FIXTURE") || !strings.Contains(stdout, "Registered runtime session") {
-		t.Fatalf("exit=%d contextPresent=%t identityPresent=%t stderr=%q", code, strings.Contains(stdout, "DISTINCTIVE SESSION CONTEXT FROM FIXTURE"), strings.Contains(stdout, "Registered runtime session"), stderr)
+	if code != 0 || !strings.Contains(stdout, "ACTIVE PROTOCOL") || !strings.Contains(stdout, "Registered runtime session") {
+		t.Fatalf("exit=%d protocolPresent=%t identityPresent=%t stderr=%q", code, strings.Contains(stdout, "ACTIVE PROTOCOL"), strings.Contains(stdout, "Registered runtime session"), stderr)
 	}
 }
 
@@ -512,8 +510,6 @@ func TestCodexWindowsBashHookDispatcherBackground(t *testing.T) {
 		case "/sessions":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"fixture-session","status":"created"}`))
-		case "/context":
-			_, _ = w.Write([]byte(`{"context":"EXTERNAL CONTEXT"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -617,8 +613,8 @@ func TestCodexWindowsBashHookDispatcherBackground(t *testing.T) {
 	}
 	externalResult := run(append(append([]string{}, baseEnv...), "ENGRAM_URL="+external.URL))
 	t.Logf("external exit=%s EOF=%s lag=%s", externalResult.exitAfter, externalResult.eofAfter, externalResult.eofLag)
-	if externalResult.code != 0 || externalResult.eofAfter >= 5*time.Second || externalResult.eofLag >= time.Second || !strings.Contains(externalResult.stdout, "EXTERNAL CONTEXT") || !strings.Contains(externalResult.stdout, `{"session_id":"fixture-session"}`) || externalResult.stderr != "" {
-		t.Fatalf("external ownership: exit=%d processExit=%s EOF=%s lag=%s context=%t stderr=%q", externalResult.code, externalResult.exitAfter, externalResult.eofAfter, externalResult.eofLag, strings.Contains(externalResult.stdout, "EXTERNAL CONTEXT"), externalResult.stderr)
+	if externalResult.code != 0 || externalResult.eofAfter >= 5*time.Second || externalResult.eofLag >= time.Second || !strings.Contains(externalResult.stdout, "ACTIVE PROTOCOL") || !strings.Contains(externalResult.stdout, `{"session_id":"fixture-session"}`) || externalResult.stderr != "" {
+		t.Fatalf("external ownership: exit=%d processExit=%s EOF=%s lag=%s protocol=%t stderr=%q", externalResult.code, externalResult.exitAfter, externalResult.eofAfter, externalResult.eofLag, strings.Contains(externalResult.stdout, "ACTIVE PROTOCOL"), externalResult.stderr)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

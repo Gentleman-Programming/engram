@@ -1079,12 +1079,12 @@ func TestSessionStartSkipsClaudeMCPRegistration(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			stdout, errOutput := runHookWithStderr(t, "session-start.sh", stdin, env)
 			stderr += errOutput
-			if !strings.Contains(stdout, "isolated session memory") {
-				t.Fatalf("invocation %d missing memory context: %q", i+1, stdout)
+			if !strings.Contains(stdout, "ACTIVE PROTOCOL") || strings.Contains(stdout, "isolated session memory") {
+				t.Fatalf("invocation %d must inject the protocol and no memories: %q", i+1, stdout)
 			}
 		}
-		if gotRegistrations, gotContexts := registrations.Load(), contexts.Load(); gotRegistrations != 2 || gotContexts != 2 {
-			t.Fatalf("registrations/context requests = %d/%d, want 2/2", gotRegistrations, gotContexts)
+		if gotRegistrations, gotContexts := registrations.Load(), contexts.Load(); gotRegistrations != 2 || gotContexts != 0 {
+			t.Fatalf("registrations/context requests = %d/%d, want 2/0", gotRegistrations, gotContexts)
 		}
 		return readEngramInvocations(t, logPath), stderr
 	}
