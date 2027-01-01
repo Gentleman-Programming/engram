@@ -222,8 +222,13 @@ engram projects prune         Prune projects with zero observations [--dry-run] 
 engram projects rescue-ownership --project <name> [--session <id>] [--observation <id>] [--prompt <id>]
                               Repair legacy local ownership without a server token
 engram obsidian-export        Export memories to Obsidian (beta; --all for every project)
-engram version                Show version
+engram version                Show version (aliases: --version, -v)
+engram version --verbose      Also show the executable path and how to update it
 ```
+
+`version`, `--version`, and `-v` all accept `--verbose` as their only argument. Repeating it or combining it with other arguments prints usage to stderr and exits with status 2.
+
+If you have multiple copies, compare the path from `engram version --verbose` with the one your app or service uses. Choose the instructions for the method that installed that copy: Desktop, Homebrew, manual download, or Go. The command doesn't detect the installer or perform an update. A running server may still use an older version; see [After upgrading](docs/INSTALLATION.md#after-upgrading).
 
 For `setup [agent]`, see [Agent Setup](docs/AGENT-SETUP.md) for supported integrations rather than treating a fixed agent list as exhaustive. `--all` deliberately selects every project for applicable reads and local sync export (cloud sync still requires a single project); do not combine it with an explicit project. `engram context [project]` accepts the positional project as an alternative to `--project`. `projects prune --paths-only` limits candidates to names containing `/` or `\`.
 

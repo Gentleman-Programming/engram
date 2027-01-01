@@ -217,7 +217,7 @@ Homebrew installs the latest stable release:
 brew install gentleman-programming/tap/engram
 ```
 
-For Windows, Linux, source builds, and all installation methods, see [Installation](docs/INSTALLATION.md).
+Run `engram version --verbose` to see which executable your shell launched and how to update it. For Windows, Linux, source builds, and all installation methods, see [Installation](docs/INSTALLATION.md).
 
 ### Set up your agent
 

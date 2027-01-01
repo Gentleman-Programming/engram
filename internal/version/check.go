@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -129,8 +128,8 @@ func checkLatestRelease(running string) CheckResult {
 	return CheckResult{
 		Status: StatusUpdateAvailable,
 		Message: fmt.Sprintf(
-			"Update available: %s -> %s\nTo update:\n%s",
-			running, latest, updateInstructions(),
+			"Update available: %s -> %s\nTo update: run `engram version --verbose` for instructions by installation method.",
+			running, latest,
 		),
 	}
 }
@@ -272,18 +271,6 @@ func splitVersion(v string) [3]int {
 		}
 	}
 	return parts
-}
-
-// updateInstructions returns platform-appropriate update commands.
-func updateInstructions() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "  brew update && brew upgrade engram"
-	case "linux":
-		return "  brew update && brew upgrade engram\n  or: go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest"
-	default:
-		return "  go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest\n  or: https://github.com/Gentleman-Programming/engram/releases/latest"
-	}
 }
 
 func githubToken() string {
