@@ -674,8 +674,10 @@ func TestInstallDeclarativeAgentFailsOnUnresolvableHome(t *testing.T) {
 	stubRegistryEnv(t)
 	userHomeDir = func() (string, error) { return "", errors.New("no home") }
 
-	if _, err := Install("windsurf"); err == nil {
-		t.Fatalf("expected install to fail when home is unresolvable")
+	for _, agent := range []string{"windsurf", "gemini-cli"} {
+		if _, err := Install(agent); err == nil {
+			t.Fatalf("expected %s install to fail when home is unresolvable", agent)
+		}
 	}
 }
 

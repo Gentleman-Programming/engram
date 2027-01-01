@@ -574,10 +574,10 @@ engram setup gemini-cli
 `engram setup gemini-cli` now does three things:
 
 - Registers `mcpServers.engram` in `~/.gemini/settings.json` (Windows: `%APPDATA%\gemini\settings.json`)
-- Writes the Engram Memory Protocol as a marker-delimited block in `~/.gemini/system.md`, preserving any existing content. The block includes post-compaction recovery and the required `mem_session_summary` then `mem_session_end` close sequence
-- Removes a legacy `GEMINI_SYSTEM_MD` override from `~/.gemini/.env`; Gemini CLI loads `system.md` directly and the override resolves it relative to the working directory
+- Writes the Engram Memory Protocol as a marker-delimited block in `~/.gemini/GEMINI.md` (Windows: `%USERPROFILE%\.gemini\GEMINI.md`), preserving any existing content. The block includes post-compaction recovery and the required `mem_session_summary` then `mem_session_end` close sequence. `engram setup antigravity-cli` maintains the same block in the same file
+- Removes a legacy `GEMINI_SYSTEM_MD` override from `~/.gemini/.env`; with it set to `1`, Gemini CLI replaces its built-in prompt with `.gemini/system.md` from the working directory and fails if that file is missing
 
-> `engram setup gemini-cli` automatically adds the full Memory Protocol to `~/.gemini/system.md`, so the agent knows exactly when to save, search, and close sessions. No additional configuration needed.
+> Gemini CLI loads `~/.gemini/GEMINI.md` in every session, so the agent knows when to save, search, and close sessions. It reads a `system.md` only when `GEMINI_SYSTEM_MD` is set. Earlier Engram versions wrote the protocol to `~/.gemini/system.md`; setup no longer writes, edits, or deletes that file.
 
 Manual alternative: add to your `~/.gemini/settings.json` (global) or `.gemini/settings.json` (project); on Windows: `%APPDATA%\gemini\settings.json`:
 
@@ -832,7 +832,7 @@ Both always exit 0. With an explicit `ENGRAM_URL` or `ENGRAM_SOCKET`, neither co
 
 Then add the Memory Protocol as a global rule in `~/.gemini/GEMINI.md`. See [DOCS.md](../DOCS.md#memory-protocol-full-text) for the full text.
 
-> **Note:** Antigravity has its own skill, rule, and MCP systems separate from VS Code. Do not use `.vscode/mcp.json`. This is distinct from `engram setup gemini-cli`, which writes the Gemini CLI's own `settings.json` / `system.md`.
+> **Note:** Antigravity has its own skill, rule, and MCP systems separate from VS Code. Do not use `.vscode/mcp.json`. `engram setup gemini-cli` registers MCP in the Gemini CLI's own `settings.json`; both commands share the `~/.gemini/GEMINI.md` block.
 
 ---
 

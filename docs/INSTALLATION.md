@@ -355,10 +355,10 @@ When using `engram setup`, config files are written to platform-appropriate loca
 | Agent | macOS / Linux | Windows |
 |-------|---------------|---------|
 | OpenCode | `~/.config/opencode/` | `%APPDATA%\opencode\` |
-| Gemini CLI | `~/.gemini/` | `%APPDATA%\gemini\` |
+| Gemini CLI | `~/.gemini/settings.json` + `~/.gemini/GEMINI.md` | `%APPDATA%\gemini\settings.json` + `%USERPROFILE%\.gemini\GEMINI.md` |
 | Codex | `$CODEX_HOME/` when absolute, else `~/.codex/` | `%CODEX_HOME%\` when absolute, else `%USERPROFILE%\.codex\` |
 | Claude Code | Managed by `claude` CLI | Managed by `claude` CLI |
-| Antigravity CLI | `~/.gemini/config/mcp_config.json` + `~/.gemini/GEMINI.md` | `%APPDATA%\gemini\config\mcp_config.json` + `%APPDATA%\gemini\GEMINI.md` |
+| Antigravity CLI | `~/.gemini/config/mcp_config.json` + `~/.gemini/GEMINI.md` | `%USERPROFILE%\.gemini\config\mcp_config.json` + `%USERPROFILE%\.gemini\GEMINI.md` |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` + `.../memories/global_rules.md` | `%USERPROFILE%\.codeium\windsurf\...` |
 | Qwen Code | `~/.qwen/settings.json` + `~/.qwen/QWEN.md` | `%USERPROFILE%\.qwen\...` |
 | Kiro | `~/.kiro/settings/mcp.json` + `~/.kiro/steering/engram.md` | `%USERPROFILE%\.kiro\...` |
