@@ -577,7 +577,7 @@ engram setup gemini-cli
 - Writes the Engram Memory Protocol as a marker-delimited block in `~/.gemini/GEMINI.md` (Windows: `%USERPROFILE%\.gemini\GEMINI.md`), preserving any existing content. The block includes post-compaction recovery and the required `mem_session_summary` then `mem_session_end` close sequence. `engram setup antigravity-cli` maintains the same block in the same file
 - Removes a legacy `GEMINI_SYSTEM_MD` override from `~/.gemini/.env`; with it set to `1`, Gemini CLI replaces its built-in prompt with `.gemini/system.md` from the working directory and fails if that file is missing
 
-> Gemini CLI loads `~/.gemini/GEMINI.md` in every session, so the agent knows when to save, search, and close sessions. It reads a `system.md` only when `GEMINI_SYSTEM_MD` is set. Earlier Engram versions wrote the protocol to `~/.gemini/system.md`; setup no longer writes, edits, or deletes that file.
+> Gemini CLI loads `~/.gemini/GEMINI.md` in every session by default, so the agent knows when to save, search, and close sessions. It reads a `system.md` only when `GEMINI_SYSTEM_MD` is set. Earlier Engram versions wrote the protocol to `~/.gemini/system.md`; setup no longer writes, edits, or deletes that file.
 
 Manual alternative: add to your `~/.gemini/settings.json` (global) or `.gemini/settings.json` (project); on Windows: `%APPDATA%\gemini\settings.json`:
 

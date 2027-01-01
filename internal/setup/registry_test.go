@@ -559,10 +559,10 @@ func TestUpsertMarkerBlockPreservesUserContentAndReplaces(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, "BODY ONE"); err != nil {
+	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+"BODY ONE"); err != nil {
 		t.Fatalf("first upsert: %v", err)
 	}
-	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, "BODY TWO"); err != nil {
+	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+"BODY TWO"); err != nil {
 		t.Fatalf("second upsert: %v", err)
 	}
 
@@ -594,10 +594,10 @@ func TestUpsertMarkerBlockStrayEndMarkerStaysIdempotent(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, "BODY ONE"); err != nil {
+	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+"BODY ONE"); err != nil {
 		t.Fatalf("first upsert: %v", err)
 	}
-	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, "BODY TWO"); err != nil {
+	if err := upsertMarkerBlock(path, engramMarkerBegin, engramMarkerEnd, memoryProtocolMarkdown+"BODY TWO"); err != nil {
 		t.Fatalf("second upsert: %v", err)
 	}
 

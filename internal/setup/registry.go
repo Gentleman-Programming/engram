@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -315,20 +316,22 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 	}
 
 	text := string(existing)
-	start := strings.Index(text, begin)
-	// Search for the end marker only AFTER the begin marker, so a stray end
-	// marker in user content above the managed block can't defeat idempotency
-	// (which would otherwise append a second block).
-	stop := -1
-	if start != -1 {
-		if rel := strings.Index(text[start:], end); rel != -1 {
-			stop = start + rel + len(end)
-			// The block opens at the last begin marker before its end: an earlier
-			// one is user content, and so is the text between the two.
-			start = strings.LastIndex(text[:stop], begin)
+	// Every release has opened the block the same way: the begin marker on its own
+	// line, a blank line, then the protocol heading. A marker the user quoted or
+	// left loose does not match, so their text is never taken for the block.
+	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
+	opening := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(begin) + `\r?\n\r?\n` + regexp.QuoteMeta(heading))
+	closing := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(end))
+	start, stop := -1, -1
+	if first := opening.FindStringIndex(text); first != nil {
+		if last := closing.FindStringIndex(text[first[1]:]); last != nil {
+			stop = first[1] + last[1]
+			// A block that lost its end marker must not reach into the next one.
+			openings := opening.FindAllStringIndex(text[:stop], -1)
+			start = openings[len(openings)-1][0]
 		}
 	}
-	if start != -1 && stop != -1 {
+	if start != -1 {
 		text = text[:start] + strings.TrimRight(block, "\n") + text[stop:]
 	} else {
 		if text != "" && !strings.HasSuffix(text, "\n") {

@@ -287,7 +287,11 @@ func TestInstallGeminiCLIInjectsMCPConfig(t *testing.T) {
 // maintain one identical block there without touching anything else.
 func TestGeminiAndAntigravityShareOneContextBlock(t *testing.T) {
 	block := engramMarkerBegin + "\n\n" + memoryProtocolMarkdown + geminiSessionCloseInstruction + "\n" + engramMarkerEnd
-	old := engramMarkerBegin + "\nold protocol\n" + engramMarkerEnd
+	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
+	old := engramMarkerBegin + "\n\n" + heading + "\n\nold protocol\n\n" + engramMarkerEnd
+	// Marks the user wrote, with their own rules between them.
+	inline := "Engram uses `" + engramMarkerBegin + "`\nmy rules\nand `" + engramMarkerEnd + "`\n"
+	fenced := "```\n" + engramMarkerBegin + "\nmy rules\n" + engramMarkerEnd + "\n```\n"
 	gemini := []string{"gemini-cli", "gemini-cli"}
 
 	tests := []struct {
@@ -304,6 +308,12 @@ func TestGeminiAndAntigravityShareOneContextBlock(t *testing.T) {
 		{"block between user text", gemini, "before\r\n" + old + "\r\nafter\r\n", "before\r\n" + block + "\r\nafter\r\n"},
 		{"begin marker without an end", gemini, engramMarkerBegin + "\nmy rules\n", engramMarkerBegin + "\nmy rules\n\n" + block + "\n"},
 		{"stray begin marker above the block", gemini, engramMarkerBegin + "\nmy rules\n" + old + "\n", engramMarkerBegin + "\nmy rules\n" + block + "\n"},
+		{"markers quoted inside the user's sentences", gemini, inline, inline + "\n" + block + "\n"},
+		{"markers in the user's code fence", gemini, fenced, fenced + "\n" + block + "\n"},
+		{"quoted markers above the block", gemini, inline + fenced + old + "\n", inline + fenced + block + "\n"},
+		{"block whose end marker was deleted", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
+		{"block without its end marker above a complete one", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + old + "\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
+		{"block saved with CRLF", gemini, "before\r\n" + strings.ReplaceAll(old, "\n", "\r\n") + "\r\nafter\r\n", "before\r\n" + block + "\r\nafter\r\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
