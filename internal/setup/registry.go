@@ -315,12 +315,13 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 
-	text := string(existing)
+	// Some Windows editors save a BOM, which would hide a marker on the first line.
+	text, hasBOM := strings.CutPrefix(string(existing), "\ufeff")
 	// Every release has opened the block the same way: the begin marker on its own
 	// line, a blank line, then the protocol heading. A marker the user quoted or
 	// left loose does not match, so their text is never taken for the block.
 	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
-	opening := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(begin) + `\r?\n\r?\n` + regexp.QuoteMeta(heading))
+	opening := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(begin) + `\r?\n\r?\n` + regexp.QuoteMeta(heading) + `\r?$`)
 	start, stop := -1, -1
 	if first := opening.FindStringIndex(text); first != nil {
 		// The first end marker closes it, wherever it is: reaching a later one
@@ -341,6 +342,9 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 		text += "\n" + block
 	}
 
+	if hasBOM {
+		text = "\ufeff" + text
+	}
 	if err := writeFileFn(path, []byte(text), 0644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
