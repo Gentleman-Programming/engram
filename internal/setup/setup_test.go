@@ -313,6 +313,7 @@ func TestGeminiAndAntigravityShareOneContextBlock(t *testing.T) {
 		{"quoted markers above the block", gemini, inline + fenced + old + "\n", inline + fenced + block + "\n"},
 		{"block whose end marker was deleted", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
 		{"block without its end marker above a complete one", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + old + "\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
+		{"indented end marker with a loose one below", gemini, strings.Replace(old, engramMarkerEnd, "  "+engramMarkerEnd, 1) + "\nmy rules\n" + engramMarkerEnd + "\n", block + "\nmy rules\n" + engramMarkerEnd + "\n"},
 		{"block saved with CRLF", gemini, "before\r\n" + strings.ReplaceAll(old, "\n", "\r\n") + "\r\nafter\r\n", "before\r\n" + block + "\r\nafter\r\n"},
 	}
 	for _, tt := range tests {

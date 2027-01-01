@@ -321,11 +321,12 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 	// left loose does not match, so their text is never taken for the block.
 	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
 	opening := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(begin) + `\r?\n\r?\n` + regexp.QuoteMeta(heading))
-	closing := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(end))
 	start, stop := -1, -1
 	if first := opening.FindStringIndex(text); first != nil {
-		if last := closing.FindStringIndex(text[first[1]:]); last != nil {
-			stop = first[1] + last[1]
+		// The first end marker closes it, wherever it is: reaching a later one
+		// would take the user's text in between.
+		if rel := strings.Index(text[first[1]:], end); rel != -1 {
+			stop = first[1] + rel + len(end)
 			// A block that lost its end marker must not reach into the next one.
 			openings := opening.FindAllStringIndex(text[:stop], -1)
 			start = openings[len(openings)-1][0]
