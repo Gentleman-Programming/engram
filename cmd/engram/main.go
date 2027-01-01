@@ -959,7 +959,27 @@ func handleConfigFreeCommand(args []string) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "version", "--version", "-v":
+		verbose := slices.Contains(args[1:], "--verbose")
+		if verbose && len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "Usage: engram version [--verbose]")
+			exitFunc(2)
+			return true
+		}
 		fmt.Printf("engram %s\n", version)
+		if verbose {
+			path, err := os.Executable()
+			if err != nil {
+				path = "unknown"
+			} else if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				path = resolved
+			}
+			fmt.Println("Executable:", path)
+			fmt.Println(`Update using the method that installed this executable:
+  Desktop: use the app's Engram updater.
+  Homebrew: brew update && brew upgrade engram
+  Manual: replace this executable with the matching download from https://github.com/Gentleman-Programming/engram/releases/latest
+  Go: go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest`)
+		}
 		return true
 	case "help", "--help", "-h":
 		printUsage()
@@ -4268,7 +4288,8 @@ Commands:
                        --watch         Enable auto-sync mode (runs on interval until Ctrl+C)
                        --interval      Sync interval for --watch mode (default: 10m, minimum: 1m)
 
-  version            Print version
+  version [--verbose] Print version (aliases: --version, -v)
+                       Use --verbose alone to include the executable path and update instructions
   help               Show this help
 
 Environment:

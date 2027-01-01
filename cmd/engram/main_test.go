@@ -1755,6 +1755,57 @@ func TestMainExportImportHelp(t *testing.T) {
 	}
 }
 
+func TestVersionPublicCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the CLI")
+	}
+	binary := buildCompatibilityBinary(t)
+	path, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const plain = "engram " + compatibilityFixtureVersion + "\n"
+	verbose := plain + "Executable: " + path + `
+Update using the method that installed this executable:
+  Desktop: use the app's Engram updater.
+  Homebrew: brew update && brew upgrade engram
+  Manual: replace this executable with the matching download from https://github.com/Gentleman-Programming/engram/releases/latest
+  Go: go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest
+`
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"version"}, plain},
+		{[]string{"--version"}, plain},
+		{[]string{"-v"}, plain},
+		{[]string{"version", "--legacy"}, plain},
+		{[]string{"version", "--verbose"}, verbose},
+		{[]string{"--version", "--verbose"}, verbose},
+		{[]string{"-v", "--verbose"}, verbose},
+		{[]string{"VERSION", "--verbose"}, verbose},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			got := runCompatibilityBinary(t, binary, nil, tc.args...)
+			if got.exit != 0 || got.stderr != "" || got.stdout != tc.want {
+				t.Fatalf("exit %d, stderr %q, stdout %q; want success with stdout %q only", got.exit, got.stderr, got.stdout, tc.want)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"version", "--verbose", "--verbose"},
+		{"--version", "--verbose", "--bad"},
+		{"-v", "extra", "--verbose"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			got := runCompatibilityBinary(t, binary, nil, args...)
+			if got.exit != 2 || got.stdout != "" || got.stderr != "Usage: engram version [--verbose]\n" {
+				t.Fatalf("expected usage error, got %+v", got)
+			}
+		})
+	}
+}
+
 func TestMainVersionAndHelpAliases(t *testing.T) {
 	oldVersion := version
 	version = "9.9.9-test"
