@@ -23,6 +23,7 @@ Breaking changes are always marked with a `type:breaking-change` label and docum
 
 ### Fixed
 
+- Update notices now point to `engram version --verbose` for the executable path and installation-specific instructions instead of guessing the installer from the operating system (#2683).
 - Claude's Windows native write/session hook can recover a refused default managed-local server, verify instance continuity, and retry the owner lookup once without weakening session attribution (#1956). Explicit endpoints, redirects and non-refusal failures remain fail-closed.
 
 ### Core release recovery (Engram 3.3.2)

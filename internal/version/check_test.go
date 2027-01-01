@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +120,7 @@ func TestCheckLatestReleaseValidation(t *testing.T) {
 	}{
 		{"v3.5.4", "v3.5.4", CheckResult{Status: StatusUpToDate}},
 		{"3.5.5", "v3.5.4", CheckResult{Status: StatusUpToDate}},
-		{"0.0.0", "v0.0.1", CheckResult{Status: StatusUpdateAvailable, Message: fmt.Sprintf("Update available: 0.0.0 -> 0.0.1\nTo update:\n%s", updateInstructions())}},
+		{"0.0.0", "v0.0.1", CheckResult{Status: StatusUpdateAvailable, Message: "Update available: 0.0.0 -> 0.0.1\nTo update: run `engram version --verbose` for instructions by installation method."}},
 		{"3.5.4", "main", checkFailed("Could not check for updates: GitHub did not return a release version.")},
 		{"3.5.4", "v4.0.0-beta", checkFailed("Could not check for updates: GitHub did not return a release version.")},
 		{"3.5.4", "v4.0", checkFailed("Could not check for updates: GitHub did not return a release version.")},
@@ -319,23 +318,6 @@ func TestCheckLatestUsesGitHubToken(t *testing.T) {
 
 		_ = CheckLatest("1.10.7")
 	})
-}
-
-func TestUpdateInstructions(t *testing.T) {
-	msg := updateInstructions()
-	if msg == "" {
-		t.Fatal("expected non-empty update instructions")
-	}
-	want := "  go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest\n  or: https://github.com/Gentleman-Programming/engram/releases/latest"
-	switch runtime.GOOS {
-	case "darwin":
-		want = "  brew update && brew upgrade engram"
-	case "linux":
-		want = "  brew update && brew upgrade engram\n  or: go install github.com/Gentleman-Programming/engram/v3/cmd/engram@latest"
-	}
-	if msg != want {
-		t.Fatalf("update instructions on %s = %q, want %q", runtime.GOOS, msg, want)
-	}
 }
 
 // withCheckServer points the GitHub endpoint at a test server and returns the
