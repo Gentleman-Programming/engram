@@ -140,3 +140,78 @@ func BenchmarkFindCandidatesQuery(b *testing.B) {
 		}
 	}
 }
+
+// Without planner statistics, a per-match relation lookup can walk every judged
+// row through idx_memrel_status_created. The exclusion must run once per query
+// and seek by the saved observation instead.
+func TestCandidateQueryRelationPlan(t *testing.T) {
+	s := newTestStore(t)
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+fmt.Sprintf(findCandidatesFTSQuery, "<="),
+		`"anchor"`, 1, "obs-source", "obs-source", "project", "project", 0.0, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close query plan rows: %v", err)
+		}
+	}()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(plan, "\n")
+	for _, unwanted := range []string{"CORRELATED", "idx_memrel_status_created"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("query plan contains %q:\n%s", unwanted, got)
+		}
+	}
+	for _, wanted := range []string{
+		"idx_memrel_source (source_id=? AND judgment_status=?)",
+		"idx_memrel_target (target_id=? AND judgment_status=?)",
+	} {
+		if !strings.Contains(got, wanted) {
+			t.Errorf("query plan misses %q:\n%s", wanted, got)
+		}
+	}
+}
+
+// Judged relations between other observations must not slow the lookup down.
+func BenchmarkFindCandidatesJudgedRelations(b *testing.B) {
+	const size = 14000
+	for _, relations := range []int{0, 37000} {
+		b.Run(fmt.Sprintf("Judged%d", relations), func(b *testing.B) {
+			s, id := candidateBenchCorpus(b, size, 1, false)
+			err := s.withTx(func(tx *sql.Tx) error {
+				for i := 0; i < relations; i++ {
+					if _, err := tx.Exec(`INSERT INTO memory_relations (sync_id, source_id, target_id, relation, judgment_status) VALUES (?, ?, ?, 'related', 'judged')`,
+						fmt.Sprintf("rel-bench-%d", i), fmt.Sprintf("candidate-bench-%d", 1+i%(size-1)), fmt.Sprintf("candidate-bench-%d", 1+(i*7+1)%(size-1))); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got, err := s.FindCandidates(id, CandidateOptions{SkipInsert: true, Limit: 5})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(got) != 5 {
+					b.Fatalf("got %d candidates", len(got))
+				}
+			}
+		})
+	}
+}

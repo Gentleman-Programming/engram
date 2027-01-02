@@ -41,6 +41,17 @@ func TestFindCandidatesOriginalQueryParity(t *testing.T) {
 			}
 		}
 	}
+	// A judged relation with a missing endpoint must not exclude an observation
+	// without a sync_id: NULL never matched the original equality.
+	noSync, _ := addTestObs(t, s, title+" without sync id", "decision", "testproject", "project")
+	if _, err := s.db.Exec(`UPDATE observations SET sync_id = NULL WHERE id = ?`, noSync); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO memory_relations (sync_id, source_id, target_id, relation, judgment_status) VALUES
+		('rel-parity-null-target', ?, NULL, 'related', 'judged'),
+		('rel-parity-null-source', NULL, ?, 'related', 'judged')`, sourceSync, sourceSync); err != nil {
+		t.Fatal(err)
+	}
 	options := []struct {
 		name string
 		opts CandidateOptions
