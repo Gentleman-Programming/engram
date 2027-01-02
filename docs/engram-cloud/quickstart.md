@@ -73,13 +73,13 @@ engram cloud upgrade status --project smoke-project
 
 **Production rule:** deploy a deliberately selected exact image reference. This guide defaults to:
 
-- `ghcr.io/gentleman-programming/engram:v2.0.0`
+- `ghcr.io/gentleman-programming/engram:v3.11.0`
 
 Do not deploy an untagged reference or `:latest` in production.
 
 For a strict immutable pin, set `ENGRAM_IMAGE` to:
 
-- `ghcr.io/gentleman-programming/engram@sha256:3f08b768aeb30d407d54a56827f8090ab506a8c11f0b346d31b9b52b75e4718a`
+- `ghcr.io/gentleman-programming/engram@sha256:0f4411c7747086e0f1687559970d5cd82173a5102b4f416e8ed496735dc0b57a`
 
 This digest identifies the published multi-architecture OCI manifest list (the `linux/amd64` and `linux/arm64` index), not an architecture-specific child image. Choose one exact reference for each deployment.
 
@@ -133,7 +133,7 @@ Optional runtime env vars:
 
 Dokploy guidance:
 1. Create a managed Postgres service.
-2. Create an app from image `ghcr.io/gentleman-programming/engram:v2.0.0`.
+2. Create an app from image `ghcr.io/gentleman-programming/engram:v3.11.0`.
 3. Configure the env vars above (with strong secrets).
 4. Expose container port `18080`.
 5. Avoid build-from-source mode unless you are actively developing Engram itself.
@@ -158,7 +158,7 @@ POSTGRES_USER=engram
 POSTGRES_PASSWORD=replace-with-strong-postgres-password
 POSTGRES_DB=engram_cloud
 
-ENGRAM_IMAGE=ghcr.io/gentleman-programming/engram:v2.0.0
+ENGRAM_IMAGE=ghcr.io/gentleman-programming/engram:v3.11.0
 ENGRAM_DATABASE_URL=postgres://engram:replace-with-strong-postgres-password@postgres:5432/engram_cloud?sslmode=disable
 ENGRAM_CLOUD_TOKEN=replace-with-long-random-bearer-token
 ENGRAM_CLOUD_ADMIN=replace-with-separate-admin-token
@@ -239,7 +239,7 @@ services:
       - engram-cloud-pg:/var/lib/postgresql/data
 
   cloud:
-    image: ${ENGRAM_IMAGE:-ghcr.io/gentleman-programming/engram:v2.0.0}
+    image: ${ENGRAM_IMAGE:-ghcr.io/gentleman-programming/engram:v3.11.0}
     restart: unless-stopped
     depends_on:
       postgres:

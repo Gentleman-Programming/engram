@@ -2,6 +2,8 @@
 
 # Engram Beta — Phases 2 + 3 + 4
 
+> **Historical:** this beta branch is merged; current releases include these features.
+
 Community-testing guide for the new memory-conflict-surfacing features.
 Runs in **complete isolation** from your existing engram setup.
 
