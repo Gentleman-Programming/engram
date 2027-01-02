@@ -274,9 +274,9 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 		return fmt.Errorf("cloudstore: begin write chunk tx: %w", err)
 	}
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	counts := summarizeChunk(payload)
 	_, err = tx.ExecContext(ctx, `
@@ -1014,9 +1014,9 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		return nil, fmt.Errorf("cloudstore: begin mutation batch tx: %w", err)
 	}
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	for _, chunk := range chunks {
 		createdBy := strings.TrimSpace(chunk.createdBy)

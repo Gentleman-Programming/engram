@@ -36,7 +36,7 @@ func TestMutationBatchCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer gate.Rollback()
+			defer func() { _ = gate.Rollback() }()
 			if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext(current_schema()), 2)`); err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestMutationBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			// Trace the real driver so separate round trips can't pass as a batch.
 			var batches, journalStatements, sessionStatements int
 			var cs CloudStore
@@ -127,7 +127,7 @@ func TestMutationBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer cs.Close()
+			defer func() { _ = cs.Close() }()
 			cs.db.SetMaxOpenConns(1)
 			ids := []string{"z", " padded ", "a"}
 			payload := []byte(`{"sessions":[{"id":"z"},{"id":" padded "},{"id":"a"}]}`)

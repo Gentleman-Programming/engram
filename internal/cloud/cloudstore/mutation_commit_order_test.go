@@ -52,7 +52,7 @@ func TestMutationCommitOrderBeforeAppend(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer gate.Rollback()
+			defer func() { _ = gate.Rollback() }()
 			var gatePID int
 			if err := gate.QueryRowContext(ctx, `
 				INSERT INTO cloud_project_sessions (project_name, session_id)
