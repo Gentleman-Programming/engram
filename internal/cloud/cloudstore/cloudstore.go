@@ -38,6 +38,14 @@ type CloudStore struct {
 var ErrChunkNotFound = errors.New("cloudstore: chunk not found")
 var ErrChunkConflict = errors.New("cloudstore: chunk id conflict")
 var ErrSessionIndexHistoricalResolutionRequired = errors.New("cloudstore: session index requires explicit historical resolution")
+var ErrMutationChunkBackfillStalePlan = errors.New("cloudstore: mutation chunk backfill plan is stale; retry backfill")
+
+// ErrMutationChunkBackfillIncompleteCoverage reports a journal mutation that
+// repair cannot prove replay-preserved by the newer materialized mutation
+// that supersedes it. Repair fails explicitly instead of counting the row as
+// materialized, so receipt preparation cannot later refuse coverage that a
+// successful repair appeared to leave (thread 4951731160).
+var ErrMutationChunkBackfillIncompleteCoverage = errors.New("cloudstore: mutation chunk backfill coverage incomplete for superseded mutation")
 
 func New(cfg cloud.Config) (*CloudStore, error) {
 	return NewContext(context.Background(), cfg)
@@ -279,11 +287,22 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 		}
 	}()
 
+	if err := lockMutationChunkOrder(ctx, tx, []string{project}); err != nil {
+		return err
+	}
+	var writeNow time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&writeNow); err != nil {
+		return fmt.Errorf("cloudstore: read chunk write database clock: %w", err)
+	}
+	writeBase, err := mutationChunkCreatedAtBase(ctx, tx, project, writeNow)
+	if err != nil {
+		return err
+	}
 	counts := summarizeChunk(payload)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
+		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), mutationBackfillChunkCreatedAt(writeBase, 0), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
 	if err != nil {
 		if isUniqueViolation(err) {
 			conflictErr := cs.resolveChunkConflict(ctx, project, chunkID, payload)
@@ -844,6 +863,7 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			END IF;
 		END $$`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS cloud_chunks_project_chunk_uidx ON cloud_chunks (project_name, chunk_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_chunks_project_created_at ON cloud_chunks (project_name, created_at)`,
 		`CREATE TABLE IF NOT EXISTS cloud_session_authority (
 			session_id TEXT PRIMARY KEY,
 			owner_project TEXT NOT NULL,
@@ -1018,6 +1038,16 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		}
 	}()
 
+	if len(chunks) > 0 {
+		projects := make([]string, 0, len(chunks))
+		for _, chunk := range chunks {
+			projects = append(projects, chunk.project)
+		}
+		if err := lockMutationChunkOrder(ctx, tx, projects); err != nil {
+			return nil, err
+		}
+	}
+
 	seqs := make([]int64, 0, len(batch))
 	for batchIndex, entry := range batch {
 		project := strings.TrimSpace(entry.Project)
@@ -1045,21 +1075,31 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 		}
 		seqs = append(seqs, seq)
 	}
-	for _, chunk := range chunks {
-		createdBy := strings.TrimSpace(chunk.createdBy)
-		if createdBy == "" {
-			createdBy = "unknown"
+	if len(chunks) > 0 {
+		var batchNow time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&batchNow); err != nil {
+			return nil, fmt.Errorf("cloudstore: read mutation batch database clock: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (project_name, chunk_id) DO NOTHING`,
-			chunk.project, chunk.id, createdBy, chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts, managedChunkSubmitter(ctx),
-		); err != nil {
-			return nil, fmt.Errorf("cloudstore: materialize mutation batch chunk: %w", err)
-		}
-		if err := cs.indexChunkSessionsWith(ctx, tx, chunk.project, chunk.payload); err != nil {
-			return nil, err
+		for _, chunk := range chunks {
+			createdBy := strings.TrimSpace(chunk.createdBy)
+			if createdBy == "" {
+				createdBy = "unknown"
+			}
+			base, err := mutationChunkCreatedAtBase(ctx, tx, chunk.project, batchNow)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				ON CONFLICT (project_name, chunk_id) DO NOTHING`,
+				chunk.project, chunk.id, createdBy, mutationBackfillChunkCreatedAt(base, 0), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts, managedChunkSubmitter(ctx),
+			); err != nil {
+				return nil, fmt.Errorf("cloudstore: materialize mutation batch chunk: %w", err)
+			}
+			if err := cs.indexChunkSessionsWith(ctx, tx, chunk.project, chunk.payload); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1079,8 +1119,103 @@ func (cs *CloudStore) InsertMutationBatch(ctx context.Context, batch []MutationE
 
 const mutationBackfillChunkSize = 100
 
+// mutationBackfillCreatedAtStep spaces consecutive backfill chunks in
+// created_at. One microsecond is the resolution of timestamptz, so the
+// spacing keeps every chunk's stamp distinct with negligible (sub-ms for
+// any realistic repair) wall-clock distortion.
+const mutationBackfillCreatedAtStep = time.Microsecond
+
+// mutationBackfillChunkCreatedAt returns the explicit created_at for the
+// backfill chunk at position index. Chunks are planned in ascending
+// mutation seq order (candidates are read ORDER BY seq and batched
+// sequentially), so index order is seq order; stamping base+index*step
+// preserves that order in every created_at-ordered consumer.
+func mutationBackfillChunkCreatedAt(base time.Time, index int) time.Time {
+	return base.UTC().Truncate(mutationBackfillCreatedAtStep).Add(time.Duration(index) * mutationBackfillCreatedAtStep)
+}
+
+// lockMutationChunkOrder serializes the chunk writers for each project so
+// timestamp allocation cannot race between repair and live writes. Projects are
+// locked in sorted order to avoid deadlocks between multi-project batches.
+func lockMutationChunkOrder(ctx context.Context, tx *sql.Tx, projects []string) error {
+	unique := make([]string, 0, len(projects))
+	seen := make(map[string]struct{}, len(projects))
+	for _, project := range projects {
+		project = strings.TrimSpace(project)
+		if _, ok := seen[project]; ok {
+			continue
+		}
+		seen[project] = struct{}{}
+		unique = append(unique, project)
+	}
+	sort.Strings(unique)
+	for _, project := range unique {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_mutation_chunk_order'), hashtext($1))`, project); err != nil {
+			return fmt.Errorf("cloudstore: lock mutation chunk order for project %q: %w", project, err)
+		}
+	}
+	return nil
+}
+
+// mutationChunkCreatedAtBase returns the first created_at this transaction may
+// assign to a chunk for project after the project's order lock is held. It
+// starts at the database clock and advances past the latest stored chunk so a
+// repair or live write never sorts behind an already existing chunk for the
+// project.
+func mutationChunkCreatedAtBase(ctx context.Context, tx *sql.Tx, project string, dbNow time.Time) (time.Time, error) {
+	base := dbNow.UTC().Truncate(mutationBackfillCreatedAtStep)
+	var maxExisting sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM cloud_chunks WHERE project_name = $1`, project).Scan(&maxExisting); err != nil {
+		return time.Time{}, fmt.Errorf("cloudstore: read latest mutation chunk created_at for project %q: %w", project, err)
+	}
+	if maxExisting.Valid {
+		floor := maxExisting.Time.UTC().Truncate(mutationBackfillCreatedAtStep)
+		if !base.After(floor) {
+			base = floor.Add(mutationBackfillCreatedAtStep)
+		}
+	}
+	return base, nil
+}
+
 func (cs *CloudStore) BackfillMutationChunks(ctx context.Context, project string, apply bool) (MutationChunkBackfillReport, error) {
 	return cs.BackfillMutationChunksWithProgress(ctx, project, apply, nil)
+}
+
+const mutationChunkBackfillStalePlanAttempts = 5
+
+func retryMutationChunkBackfillStalePlan(ctx context.Context, attempts int, run func() (MutationChunkBackfillReport, error)) (MutationChunkBackfillReport, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var report MutationChunkBackfillReport
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return MutationChunkBackfillReport{}, ctxErr
+		}
+		report, err = run()
+		if err == nil {
+			return report, nil
+		}
+		if !errors.Is(err, ErrMutationChunkBackfillStalePlan) {
+			return report, err
+		}
+	}
+	return report, err
+}
+
+// BackfillMutationChunksRetry retries a stale repair plan with a bounded number
+// of replans under ctx. Other errors are returned unchanged.
+func (cs *CloudStore) BackfillMutationChunksRetry(ctx context.Context, project string, apply bool) (MutationChunkBackfillReport, error) {
+	return cs.BackfillMutationChunksWithProgressRetry(ctx, project, apply, nil)
+}
+
+// BackfillMutationChunksWithProgressRetry retries a stale repair plan with a
+// bounded number of replans under ctx. Other errors are returned unchanged.
+func (cs *CloudStore) BackfillMutationChunksWithProgressRetry(ctx context.Context, project string, apply bool, progress func(phase string, rows int)) (MutationChunkBackfillReport, error) {
+	return retryMutationChunkBackfillStalePlan(ctx, mutationChunkBackfillStalePlanAttempts, func() (MutationChunkBackfillReport, error) {
+		return cs.BackfillMutationChunksWithProgress(ctx, project, apply, progress)
+	})
 }
 
 // BackfillMutationChunksWithProgress reports completed reads per phase while
@@ -1095,12 +1230,20 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 	}
 
 	report := MutationChunkBackfillReport{Project: project, Applied: apply}
+	var planState mutationChunkProjectState
+	if apply {
+		var err error
+		planState, err = mutationChunkProjectStateOf(ctx, cs.db, project)
+		if err != nil {
+			return MutationChunkBackfillReport{}, err
+		}
+	}
 	materialized, err := existingChunkMutationSignaturesWith(ctx, cs.db, project, progress)
 	if err != nil {
 		return MutationChunkBackfillReport{}, err
 	}
 
-	missing, err := readMutationChunkBackfillCandidates(ctx, cs.db, project, materialized, &report, progress)
+	missing, err := readMutationChunkBackfillCandidatesForRepair(ctx, cs.db, project, materialized, &report, progress)
 	if err != nil {
 		return MutationChunkBackfillReport{}, err
 	}
@@ -1125,7 +1268,12 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 		return report, nil
 	}
 
-	tx, err := cs.db.BeginTx(ctx, nil)
+	// Repair waits for the project order lock before reading the project state
+	// and timestamp floor. READ COMMITTED guarantees those post-lock statements
+	// observe commits that landed while the lock was queued, avoiding the stale
+	// snapshot a server-default REPEATABLE READ transaction would hold from the
+	// lock statement onward.
+	tx, err := cs.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: begin mutation chunk backfill tx: %w", err)
 	}
@@ -1134,12 +1282,41 @@ func (cs *CloudStore) BackfillMutationChunksWithProgress(ctx context.Context, pr
 			_ = tx.Rollback()
 		}
 	}()
-	for _, chunk := range chunks {
+	// Issue #2506: without an explicit created_at every chunk inserted here
+	// shares the transaction's NOW() stamp, so the manifest (ORDER BY
+	// created_at, chunk_id) and the dashboard fold list backfill chunks in
+	// chunk-hash order and a fresh import applies observations/prompts
+	// before their sessions. Stamp each chunk monotonically in seq order
+	// using the database clock so a lagging application clock cannot place
+	// repaired updates before older chunks and apply stale mutations last.
+	// Hold the project's manifest-order lock across the clock read and all
+	// chunk inserts, and advance past the latest stored timestamp, so a live
+	// mutation batch can never land inside the repair stamp window and sort
+	// before a repaired chunk.
+	if err := lockMutationChunkOrder(ctx, tx, []string{project}); err != nil {
+		return MutationChunkBackfillReport{}, err
+	}
+	currentState, err := mutationChunkProjectStateOf(ctx, tx, project)
+	if err != nil {
+		return MutationChunkBackfillReport{}, err
+	}
+	if !currentState.equal(planState) {
+		return MutationChunkBackfillReport{}, fmt.Errorf("%w: project %q changed while planning", ErrMutationChunkBackfillStalePlan, project)
+	}
+	var backfillBase time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&backfillBase); err != nil {
+		return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: read mutation chunk backfill database clock: %w", err)
+	}
+	createdBase, err := mutationChunkCreatedAtBase(ctx, tx, project, backfillBase)
+	if err != nil {
+		return MutationChunkBackfillReport{}, err
+	}
+	for i, chunk := range chunks {
 		result, err := tx.ExecContext(ctx, `
-			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, payload, sessions_count, observations_count, prompts_count)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO cloud_chunks (project_name, chunk_id, created_by, created_at, payload, sessions_count, observations_count, prompts_count)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (project_name, chunk_id) DO NOTHING`,
-			chunk.project, chunk.id, "mutation-backfill", chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
+			chunk.project, chunk.id, "mutation-backfill", mutationBackfillChunkCreatedAt(createdBase, i), chunk.payload, chunk.counts.sessions, chunk.counts.observations, chunk.counts.prompts,
 		)
 		if err != nil {
 			return MutationChunkBackfillReport{}, fmt.Errorf("cloudstore: insert mutation chunk backfill: %w", err)
@@ -1165,9 +1342,53 @@ type mutationChunkQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+type mutationChunkProjectState struct {
+	chunks int64
+	latest time.Time
+}
+
+func (s mutationChunkProjectState) equal(other mutationChunkProjectState) bool {
+	return s.chunks == other.chunks && s.latest.Equal(other.latest)
+}
+
+// mutationChunkProjectStateOf fingerprints the project's stored chunks so a
+// repair plan built before the project lock can detect an intervening write.
+func mutationChunkProjectStateOf(ctx context.Context, query mutationChunkQueryer, project string) (mutationChunkProjectState, error) {
+	rows, err := query.QueryContext(ctx, `SELECT COUNT(*), MAX(created_at) FROM cloud_chunks WHERE project_name = $1`, project)
+	if err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: %w", project, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: %w", project, err)
+		}
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: read mutation chunk project state for %q: empty result", project)
+	}
+	var state mutationChunkProjectState
+	var latest sql.NullTime
+	if err := rows.Scan(&state.chunks, &latest); err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: scan mutation chunk project state for %q: %w", project, err)
+	}
+	if latest.Valid {
+		state.latest = latest.Time.UTC()
+	}
+	if err := rows.Err(); err != nil {
+		return mutationChunkProjectState{}, fmt.Errorf("cloudstore: iterate mutation chunk project state for %q: %w", project, err)
+	}
+	return state, nil
+}
+
+type mutationChunkJournalCandidate struct {
+	seq        int64
+	entry      MutationEntry
+	signature  string
+	versionKey string
+}
+
+func readMutationChunkBackfillJournal(ctx context.Context, query mutationChunkQueryer, project string, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]mutationChunkJournalCandidate, error) {
 	rows, err := query.QueryContext(ctx, `
-		SELECT project, entity, entity_key, op, payload::text
+		SELECT seq, project, entity, entity_key, op, payload::text
 		FROM cloud_mutations
 		WHERE project = $1
 		ORDER BY seq ASC`, project)
@@ -1176,12 +1397,13 @@ func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChun
 	}
 	defer func() { _ = rows.Close() }()
 
-	missing := make([]MutationEntry, 0)
+	candidates := make([]mutationChunkJournalCandidate, 0)
 	var scanned int
 	for rows.Next() {
+		var seq int64
 		var entry MutationEntry
 		var payload string
-		if err := rows.Scan(&entry.Project, &entry.Entity, &entry.EntityKey, &entry.Op, &payload); err != nil {
+		if err := rows.Scan(&seq, &entry.Project, &entry.Entity, &entry.EntityKey, &entry.Op, &payload); err != nil {
 			return nil, fmt.Errorf("cloudstore: scan mutation chunk backfill candidate: %w", err)
 		}
 		if progress != nil {
@@ -1198,16 +1420,156 @@ func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChun
 			report.InvalidMutations++
 			continue
 		}
-		if _, ok := materialized[sig]; ok {
-			report.AlreadyMaterialized++
-			continue
-		}
-		missing = append(missing, entry)
+		entity := strings.TrimSpace(entry.Entity)
+		candidates = append(candidates, mutationChunkJournalCandidate{
+			seq:        seq,
+			entry:      entry,
+			signature:  sig,
+			versionKey: entity + "\x00" + mutationEntityKey(entity, entry.EntityKey),
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("cloudstore: iterate mutation chunk backfill candidates: %w", err)
 	}
+	return candidates, nil
+}
+
+func readMutationChunkBackfillCandidates(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+	candidates, err := readMutationChunkBackfillJournal(ctx, query, project, report, progress)
+	if err != nil {
+		return nil, err
+	}
+	missing := make([]MutationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; ok {
+			report.AlreadyMaterialized++
+			continue
+		}
+		missing = append(missing, candidate.entry)
+	}
 	return missing, nil
+}
+
+// readMutationChunkBackfillCandidatesForRepair excludes journal mutations that
+// a newer materialized mutation for the same entity already superseded; replaying
+// an older version after that newer chunk would regress the entity. When a newer
+// mutation is still unmaterialized it stays in the plan in seq order.
+//
+// A superseded row is skipped only when the superseding mutation provably
+// preserves its replay effects (supersededSkipPreservesReplay). Otherwise the
+// repair fails with ErrMutationChunkBackfillIncompleteCoverage instead of
+// counting the row as materialized: a session delete superseded by a session
+// recreation would lose its prompt cascade on a fresh import, and an upsert
+// whose review_after the superseding upsert omits would lose the dated value
+// to the importer's derived default (thread 4951731160). Failing explicitly
+// also keeps a successful repair from leaving receipt coverage that
+// preparation can never verify for the skipped signature.
+func readMutationChunkBackfillCandidatesForRepair(ctx context.Context, query mutationChunkQueryer, project string, materialized map[string]struct{}, report *MutationChunkBackfillReport, progress func(phase string, rows int)) ([]MutationEntry, error) {
+	candidates, err := readMutationChunkBackfillJournal(ctx, query, project, report, progress)
+	if err != nil {
+		return nil, err
+	}
+	latestMaterialized := make(map[string]mutationChunkJournalCandidate)
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; !ok {
+			continue
+		}
+		if latest, ok := latestMaterialized[candidate.versionKey]; !ok || candidate.seq > latest.seq {
+			latestMaterialized[candidate.versionKey] = candidate
+		}
+	}
+	missing := make([]MutationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := materialized[candidate.signature]; ok {
+			report.AlreadyMaterialized++
+			continue
+		}
+		if latest, ok := latestMaterialized[candidate.versionKey]; ok && candidate.seq < latest.seq {
+			if !supersededSkipPreservesReplay(candidate, latest) {
+				return nil, fmt.Errorf("%w: seq %d %s/%s op %s superseded by materialized seq %d op %s", ErrMutationChunkBackfillIncompleteCoverage, candidate.seq, strings.TrimSpace(candidate.entry.Entity), mutationEntityKey(candidate.entry.Entity, candidate.entry.EntityKey), strings.TrimSpace(candidate.entry.Op), latest.seq, strings.TrimSpace(latest.entry.Op))
+			}
+			report.AlreadyMaterialized++
+			continue
+		}
+		missing = append(missing, candidate.entry)
+	}
+	return missing, nil
+}
+
+// mutationIsDelete reports whether a journal candidate deletes its entity,
+// including session upserts that carry a delete payload (the importer treats
+// both representations as a session delete, prompts included).
+func mutationIsDelete(candidate mutationChunkJournalCandidate) bool {
+	if strings.TrimSpace(candidate.entry.Op) == store.SyncOpDelete {
+		return true
+	}
+	if strings.TrimSpace(candidate.entry.Entity) != store.SyncEntitySession {
+		return false
+	}
+	var payload struct {
+		Deleted    bool    `json:"deleted"`
+		HardDelete bool    `json:"hard_delete"`
+		DeletedAt  *string `json:"deleted_at"`
+	}
+	if err := json.Unmarshal(candidate.entry.Payload, &payload); err != nil {
+		return false
+	}
+	return payload.Deleted || payload.HardDelete || (payload.DeletedAt != nil && strings.TrimSpace(*payload.DeletedAt) != "")
+}
+
+// supersededSkipPreservesReplay reports whether dropping older in favor of the
+// newer materialized mutation leaves a fresh manifest import with the same
+// final state as replaying both in seq order:
+//   - a superseding delete wins outright (the entity ends deleted either way);
+//   - an older delete superseded by a recreation keeps its effect except for
+//     sessions, whose delete also removes prompts the recreation does not
+//     restore — that cascade cannot be preserved by skipping, so it fails;
+//   - two upserts preserve only when every payload field the older upsert
+//     sets is also set by the newer one; an omitted field (review_after)
+//     would fall back to the importer's insert-time default instead of the
+//     older value, so omission is not preservation. An explicit null in the
+//     newer payload is not preservation either when the older value is
+//     non-null: null decodes to nil for the importer's pointer fields (org,
+//     last_seen_at, session ended_at/summary, ...), and its update path
+//     keeps the existing value, so replaying both rows keeps the older
+//     value while skipping imports NULL instead.
+func supersededSkipPreservesReplay(older, newer mutationChunkJournalCandidate) bool {
+	if mutationIsDelete(newer) {
+		return true
+	}
+	if mutationIsDelete(older) {
+		return strings.TrimSpace(older.entry.Entity) != store.SyncEntitySession
+	}
+	olderFields, err := mutationPayloadFields(older.entry.Payload)
+	if err != nil {
+		return false
+	}
+	newerFields, err := mutationPayloadFields(newer.entry.Payload)
+	if err != nil {
+		return false
+	}
+	for key, olderValue := range olderFields {
+		newerValue, ok := newerFields[key]
+		if !ok {
+			return false
+		}
+		if strings.TrimSpace(string(newerValue)) == "null" && strings.TrimSpace(string(olderValue)) != "null" {
+			return false
+		}
+	}
+	return true
+}
+
+func mutationPayloadFields(payload json.RawMessage) (map[string]json.RawMessage, error) {
+	trimmed := strings.TrimSpace(string(payload))
+	if trimmed == "" || trimmed == "null" {
+		return map[string]json.RawMessage{}, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &object); err != nil {
+		return nil, err
+	}
+	return object, nil
 }
 
 func existingChunkMutationSignaturesWith(ctx context.Context, query mutationChunkQueryer, project string, progress func(phase string, rows int)) (map[string]struct{}, error) {
