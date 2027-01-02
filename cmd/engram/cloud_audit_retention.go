@@ -16,7 +16,7 @@ func startAuditRetention(parent context.Context, prune func(context.Context) err
 		defer ticker.Stop()
 		for ctx.Err() == nil {
 			if err := prune(ctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintln(warnings, "warning: cloud audit retention failed; will retry at the next scheduled pass")
+				_, _ = fmt.Fprintln(warnings, "warning: cloud audit retention failed; will retry at the next scheduled pass")
 			}
 			select {
 			case <-ctx.Done():

@@ -42,7 +42,7 @@ func (cs *CloudStore) ListGroups(ctx context.Context) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var groups []Group
 	for rows.Next() {
 		var g Group
@@ -190,7 +190,7 @@ func (cs *CloudStore) effectiveProjectGrants(ctx context.Context, filter string,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var grants []EffectiveProjectGrant
 	for rows.Next() {
 		var grant EffectiveProjectGrant

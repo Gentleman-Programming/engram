@@ -127,7 +127,7 @@ func TestManagedProjectAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err = db.Exec(`ALTER TABLE cloud_auth_audit_log ADD CONSTRAINT reject_project_audit CHECK (action <> 'project.sync_disabled') NOT VALID`); err != nil {
 		t.Fatal(err)
 	}

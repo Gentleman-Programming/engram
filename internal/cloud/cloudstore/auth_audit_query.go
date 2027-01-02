@@ -57,7 +57,7 @@ func (cs *CloudStore) QueryAuthAudit(ctx context.Context, filter AuthAuditFilter
 	if err != nil {
 		return nil, 0, fmt.Errorf("cloudstore: query auth audit: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var total int
 	events := make([]AuthAuditEvent, 0, limit)
 	for rows.Next() {

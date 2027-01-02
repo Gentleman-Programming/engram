@@ -61,7 +61,7 @@ func recoverAdmin(ctx context.Context, username string) error {
 	if err != nil {
 		return errors.New("cannot connect to cloud store")
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	audit := cloudstore.AuthAuditEvent{ActorSource: "console", Action: "recovery.issue"}
 	fail := func(outcome, message string) error {

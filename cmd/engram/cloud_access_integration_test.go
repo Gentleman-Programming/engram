@@ -41,7 +41,7 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 	check(err)
 	cloudRuntime := rt.(*defaultCloudRuntime)
 	store, handler := cloudRuntime.store, cloudRuntime.server.Handler()
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	var deviceTokens []string
 	web := func(path, form string, session *http.Cookie, want int) *httptest.ResponseRecorder {
@@ -240,7 +240,7 @@ func TestManagedCloudAccessIntegration(t *testing.T) {
 
 	db, err := sql.Open("pgx", dsn)
 	check(err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	_, err = db.ExecContext(ctx, `ALTER TABLE cloud_auth_audit_log ADD CONSTRAINT reject_revoke CHECK (action <> 'token.revoke')`)
 	check(err)
 	web(ownerPath, "", member, 500)

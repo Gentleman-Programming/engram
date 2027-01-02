@@ -23,7 +23,7 @@ func TestCloudGroupRuntimeProjectAccess(t *testing.T) {
 	cfg := cloud.Config{DSN: openIsolatedCloudRuntimeSchema(t), AuthMode: cloud.AuthManaged, JWTSecret: strings.Repeat("j", 32), TokenPepper: strings.Repeat("p", 32), TOTPKey: []byte(strings.Repeat("k", 32))}
 	cs, err := cloudstore.New(cfg)
 	check(err)
-	defer cs.Close()
+	defer func() { _ = cs.Close() }()
 	admin, err := cs.CreateHumanUser(ctx, cloudstore.CreateHumanUserParams{Username: "admin", DisplayName: "Administrator", Role: cloudstore.PrincipalRoleAdmin})
 	check(err)
 	user, err := cs.CreateHumanUser(ctx, cloudstore.CreateHumanUserParams{Username: "alice", DisplayName: "Alice", Role: cloudstore.PrincipalRoleMember})

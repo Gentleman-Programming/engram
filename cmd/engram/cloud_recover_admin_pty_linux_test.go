@@ -23,7 +23,7 @@ func recoveryPTY(t *testing.T) (*os.File, *os.File) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { master.Close() })
+	t.Cleanup(func() { _ = master.Close() })
 	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func recoveryPTY(t *testing.T) (*os.File, *os.File) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { slave.Close() })
+	t.Cleanup(func() { _ = slave.Close() })
 	return master, slave
 }
 
@@ -53,7 +53,7 @@ func TestRecoverAdminNoTerminalProbe(t *testing.T) {
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || stderr.String() != "usage: engram cloud bootstrap recover-admin --username <name>\n" {
 		t.Fatalf("exit: %v, stderr: %q", err, stderr.String())
 	}
-	slave.Close()
+	_ = slave.Close()
 	// Linux reports EIO once the last slave closes and all output is drained.
 	out, err := io.ReadAll(master)
 	if err != nil && !errors.Is(err, unix.EIO) {
@@ -102,7 +102,7 @@ func TestRecoverAdminHiddenInput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("recovery did not finish")
 	}
-	slave.Close()
+	_ = slave.Close()
 	if out, err := io.ReadAll(master); len(out) != 0 || !errors.Is(err, unix.EIO) {
 		t.Fatalf("unexpected terminal echo: %d bytes, err: %v", len(out), err)
 	}

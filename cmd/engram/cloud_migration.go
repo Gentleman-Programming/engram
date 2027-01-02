@@ -53,7 +53,7 @@ func runCloudMigration(ctx context.Context, command, username string) error {
 	if err != nil {
 		return errors.New("cannot connect to cloud store")
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	store, ok := db.(dashboardMigrationStore)
 	if !ok {
 		return errors.New("cloud store does not support dashboard migration")
