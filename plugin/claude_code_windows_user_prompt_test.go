@@ -2,6 +2,7 @@ package plugin_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -170,22 +171,55 @@ func TestClaudeCodeWindowsPromptBootstrapOutput(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeWindowsPromptServerOwnsListener(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	original := server.Listener
+	// Cleanup runs in reverse order. Check the original socket after server.Close.
+	t.Cleanup(func() {
+		if err := original.Close(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("original listener close = %v, want net.ErrClosed", err)
+		}
+	})
+	port := startClaudeCodeWindowsPromptServer(t, server)
+	if want := "127.0.0.1:" + port; original.Addr().String() != want {
+		t.Fatalf("original address = %s, hook would contact %s", original.Addr(), want)
+	}
+}
+
+func TestClaudeCodeWindowsPromptPortRejectsUnsupportedAddresses(t *testing.T) {
+	for _, addr := range []net.Addr{
+		&net.TCPAddr{IP: net.IPv6loopback, Port: 1234},
+		&net.TCPAddr{IP: net.IPv4zero, Port: 1234},
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234},
+	} {
+		if port, ok := claudeCodeWindowsPromptPort(addr); ok {
+			t.Errorf("accepted %s %s as prompt port %q", addr.Network(), addr, port)
+		}
+	}
+}
+
 func claudeCodeWindowsPromptServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen on IPv4 loopback: %v", err)
-	}
-	server := httptest.NewUnstartedServer(handler)
-	server.Listener = listener
+	return startClaudeCodeWindowsPromptServer(t, httptest.NewUnstartedServer(handler))
+}
+
+func startClaudeCodeWindowsPromptServer(t *testing.T, server *httptest.Server) string {
+	t.Helper()
 	server.Start()
 	t.Cleanup(server.Close)
-
-	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	port, ok := claudeCodeWindowsPromptPort(server.Listener.Addr())
 	if !ok {
-		t.Fatalf("listener address = %T, want *net.TCPAddr", listener.Addr())
+		t.Fatalf("prompt hook requires TCP on 127.0.0.1, got %v", server.Listener.Addr())
 	}
-	return strconv.Itoa(tcpAddr.Port)
+	return port
+}
+
+func claudeCodeWindowsPromptPort(addr net.Addr) (string, bool) {
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		return "", false
+	}
+	return strconv.Itoa(tcpAddr.Port), true
 }
 
 func runClaudeCodeWindowsPromptHook(t *testing.T, powershellPath, adapterPath, port, sessionID, cwd, prompt string, resetState bool) string {
