@@ -163,8 +163,15 @@ func TestCloudSoftDeleteRestoreKeepsSequenceOrdering(t *testing.T) {
 		}
 	}
 	apply("delete", SyncOpDelete, map[string]any{"sync_id": o.SyncID, "session_id": "S", "project": "p", "deleted_at": "2026-02-01 00:00:00"})
-	// Cloud's later sequence is authoritative even with an older wall clock.
-	apply("restore", SyncOpUpsert, map[string]any{"sync_id": o.SyncID, "session_id": "S", "project": "p", "type": "note", "title": "restored", "content": "restored", "updated_at": "2026-01-01 00:00:00"})
+	// Issue #2613: a later cloud sequence with an older (or equal) updated_at
+	// than the soft delete is a replay of stale history (e.g. after a remirror
+	// on a fresh server) and must not resurrect the row or change its content.
+	apply("stale", SyncOpUpsert, map[string]any{"sync_id": o.SyncID, "session_id": "S", "project": "p", "type": "note", "title": "stale", "content": "stale", "updated_at": "2026-01-01 00:00:00"})
+	if after, err := s.GetObservation(id); err == nil {
+		t.Fatalf("stale cloud upsert resurrected deleted observation: %+v", after)
+	}
+	// Only a payload strictly newer than deleted_at restores the row.
+	apply("restore", SyncOpUpsert, map[string]any{"sync_id": o.SyncID, "session_id": "S", "project": "p", "type": "note", "title": "restored", "content": "restored", "updated_at": "2026-02-02 00:00:00"})
 	after, err := s.GetObservation(id)
 	if err != nil || after.Title != "restored" {
 		t.Fatalf("cloud restore=%+v %v", after, err)
