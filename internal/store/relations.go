@@ -1123,6 +1123,11 @@ func (s *Store) GetRelationsForObservationsContext(ctx context.Context, syncIDs 
 // Materialize eligible ranks once, then filter and sort the stored scores.
 // Keeping MATCH against the original FTS table preserves corpus-wide BM25
 // statistics; project/scope and relation filters do not change the scoring corpus.
+//
+// Judged pairs are collected once, seeking by the saved observation. A correlated
+// subquery would run per FTS match and, without planner statistics, walk every
+// judged relation each time. NULL endpoints are skipped because a single NULL
+// makes NOT IN reject every row.
 const findCandidatesFTSQuery = `
 	WITH ranked AS MATERIALIZED (
 		SELECT o.id, ifnull(o.sync_id,'') as sync_id, o.title, o.type, o.topic_key,
@@ -1131,11 +1136,12 @@ const findCandidatesFTSQuery = `
 		CROSS JOIN observations o ON o.id = fts.rowid
 		WHERE observations_fts MATCH ?
 		  AND o.id != ?
-		  AND NOT EXISTS (
-			SELECT 1 FROM memory_relations r
-			WHERE ((r.source_id = ? AND r.target_id = ifnull(o.sync_id,''))
-			    OR (r.source_id = ifnull(o.sync_id,'') AND r.target_id = ?))
-			  AND r.judgment_status = 'judged'
+		  AND ifnull(o.sync_id,'') NOT IN (
+			SELECT target_id FROM memory_relations
+			WHERE source_id = ? AND judgment_status = 'judged' AND target_id IS NOT NULL
+			UNION ALL
+			SELECT source_id FROM memory_relations
+			WHERE target_id = ? AND judgment_status = 'judged' AND source_id IS NOT NULL
 		  )
 		  AND o.deleted_at IS NULL
 		  AND ifnull(o.project,'') = ifnull(?,'')
