@@ -27,10 +27,19 @@ func TestAgentContractObservationHistoryProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	operation := document.Operations["mem_get_observation"]
-	if !reflect.DeepEqual(operation.InputSchema.Required, []string{"id"}) {
+	// Issue #2524: id is optional in the schema because the observation_id
+	// alias (or a sync-id string form) may carry the address instead; the
+	// handler still requires one resolved spelling. Required must stay empty.
+	if len(operation.InputSchema.Required) != 0 {
 		t.Fatalf("required inputs changed: %q", operation.InputSchema.Required)
 	}
-	for key, typ := range map[string]string{"id": "number", "include_history": "boolean", "history_cursor": "number", "project": "string"} {
+	for _, key := range []string{"id", "observation_id"} {
+		property := operation.InputSchema.Properties[key]
+		if !reflect.DeepEqual(property["type"], []any{"number", "string"}) {
+			t.Fatalf("%s schema must accept number or string: %#v", key, property)
+		}
+	}
+	for key, typ := range map[string]string{"include_history": "boolean", "history_cursor": "number", "project": "string"} {
 		property := operation.InputSchema.Properties[key]
 		if property["type"] != typ {
 			t.Fatalf("%s schema: %#v", key, property)
