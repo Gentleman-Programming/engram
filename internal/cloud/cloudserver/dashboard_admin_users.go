@@ -123,6 +123,16 @@ func (s *CloudServer) dashboardAdminLayout(r *http.Request, title string, compon
 	return dashboard.Layout(title, s.dashboardDisplayName(r), "admin", s.isDashboardAdmin(r), s.version, component)
 }
 
+func dashboardAuditMetadata(r *http.Request, actor cloudauth.Principal, metadata map[string]any) map[string]any {
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		delete(metadata, "username")
+		if peer := webIP(r); peer.IsValid() {
+			metadata["ip"] = peer.String()
+		}
+	}
+	return metadata
+}
+
 // handleDashboardCreateManagedUser handles POST /dashboard/admin/users.
 func (s *CloudServer) handleDashboardCreateManagedUser(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.requireManagedAdmin(w, r)
@@ -155,7 +165,7 @@ func (s *CloudServer) handleDashboardCreateManagedUser(w http.ResponseWriter, r 
 		http.Error(w, fmt.Sprintf("create user: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionUserCreate, user.PrincipalID, "", map[string]any{"kind": string(cloudauth.PrincipalKindHuman), "role": role, "username": username}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionUserCreate, user.PrincipalID, "", dashboardAuditMetadata(r, actor, map[string]any{"kind": string(cloudauth.PrincipalKindHuman), "role": role, "username": username})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -190,7 +200,7 @@ func (s *CloudServer) handleDashboardSetManagedUserEnabled(w http.ResponseWriter
 		http.Error(w, fmt.Sprintf("set user enabled: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, action, principalID, "", map[string]any{"enabled": enabled}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, action, principalID, "", dashboardAuditMetadata(r, actor, map[string]any{"enabled": enabled})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -244,7 +254,16 @@ func (s *CloudServer) handleDashboardManagedUserDetail(w http.ResponseWriter, r 
 		http.Error(w, fmt.Sprintf("list grants: %v", err), http.StatusInternalServerError)
 		return
 	}
-	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, s.canManageManagedUsers(r))))
+	actor, _ := PrincipalFromContext(r.Context())
+	managedWeb := s.managed != nil && actor.Source == cloudauth.PrincipalSourceManagedWeb
+	canIssue := managedWeb && actor.ID != user.PrincipalID && user.Enabled
+	canManage := s.canManageManagedUsers(r)
+	canCreateToken := canManage && s.allowsDashboardTokenTarget(actor, user.PrincipalID)
+	renderDashboardAdminComponent(w, r, s.dashboardAdminLayout(r, "Managed User", dashboard.ManagedUserDetailPage(user, tokens, grants, canManage, canIssue, managedWeb, canCreateToken)))
+}
+
+func (s *CloudServer) allowsDashboardTokenTarget(actor cloudauth.Principal, principalID string) bool {
+	return s.managed == nil || actor.ID == principalID
 }
 
 // handleDashboardCreateManagedToken handles POST /dashboard/admin/users/{principalID}/tokens.
@@ -267,6 +286,10 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 	principalID := strings.TrimSpace(r.PathValue("principalID"))
 	if principalID == "" {
 		http.Error(w, "principal id is required", http.StatusBadRequest)
+		return
+	}
+	if !s.allowsDashboardTokenTarget(actor, principalID) {
+		http.Error(w, "cannot create tokens for another user", http.StatusForbidden)
 		return
 	}
 	if !parseDashboardMutationForm(w, r) {
@@ -302,6 +325,10 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("hash token: %v", err), http.StatusInternalServerError)
 		return
 	}
+	metadata := map[string]any{"token_prefix": managedToken.Prefix, "name": name}
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		metadata = map[string]any{"ip": webIP(r).String()}
+	}
 	token, err := store.CreatePrincipalTokenWithAudit(r.Context(),
 		cloudstore.CreatePrincipalTokenParams{
 			PrincipalID:          principalID,
@@ -310,7 +337,7 @@ func (s *CloudServer) handleDashboardCreateManagedToken(w http.ResponseWriter, r
 			Name:                 name,
 			CreatedByPrincipalID: actor.ID,
 		},
-		adminAuditEvent(actor, authAuditActionTokenCreate, principalID, "", map[string]any{"token_prefix": managedToken.Prefix, "name": name}),
+		adminAuditEvent(actor, authAuditActionTokenCreate, principalID, "", metadata),
 	)
 	if err != nil {
 		if errors.Is(err, cloudstore.ErrPrincipalDisabled) {
@@ -370,11 +397,20 @@ func (s *CloudServer) handleDashboardRevokeManagedToken(w http.ResponseWriter, r
 	}
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	principalID := strings.TrimSpace(r.FormValue("principal_id"))
-	if err := store.RevokePrincipalToken(r.Context(), tokenID, actor.ID, reason); err != nil {
+	if actor.Source == cloudauth.PrincipalSourceManagedWeb {
+		err := store.RevokeDashboardToken(r.Context(), tokenID, actor.ID, reason, webIP(r).String(), true)
+		if errors.Is(err, cloudstore.ErrAuthAuditInsertFailed) {
+			http.Error(w, "cannot record revocation audit", http.StatusInternalServerError)
+			return
+		}
+		if err != nil {
+			http.Error(w, "cannot revoke device token", http.StatusBadRequest)
+			return
+		}
+	} else if err := store.RevokePrincipalToken(r.Context(), tokenID, actor.ID, reason); err != nil {
 		http.Error(w, fmt.Sprintf("revoke token: %v", err), http.StatusBadRequest)
 		return
-	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionTokenRevoke, "", "", map[string]any{"id": tokenID, "reason": reason}); err != nil {
+	} else if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionTokenRevoke, "", "", map[string]any{"id": tokenID, "reason": reason}); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -412,7 +448,7 @@ func (s *CloudServer) handleDashboardCreateManagedGrant(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("create grant: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantCreate, principalID, project, map[string]any{"project": project}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantCreate, principalID, project, dashboardAuditMetadata(r, actor, map[string]any{"project": project})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -445,7 +481,7 @@ func (s *CloudServer) handleDashboardRevokeManagedGrant(w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("revoke grant: %v", err), http.StatusBadRequest)
 		return
 	}
-	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantRevoke, principalID, project, map[string]any{"project": project}); err != nil {
+	if err := s.recordAdminAudit(r.Context(), store, actor, authAuditActionGrantRevoke, principalID, project, dashboardAuditMetadata(r, actor, map[string]any{"project": project})); err != nil {
 		http.Error(w, fmt.Sprintf("record audit: %v", err), http.StatusInternalServerError)
 		return
 	}

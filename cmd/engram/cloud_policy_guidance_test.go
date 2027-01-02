@@ -41,7 +41,8 @@ func TestCloudStatusPolicyFailureAddsGuidanceWithoutMutatingState(t *testing.T) 
 	if _, ok := recovered.(exitCode); !ok {
 		t.Fatalf("expected status failure exit, got %v", recovered)
 	}
-	if !strings.Contains(stderr, "ENGRAM_CLOUD_ALLOWED_PROJECTS") {
+	if !strings.Contains(stderr, "In managed mode, ask the server administrator to check the user's direct and group project grants.") ||
+		!strings.Contains(stderr, "Only on legacy deployments that use an allowlist, ask the administrator to check ENGRAM_CLOUD_ALLOWED_PROJECTS.") {
 		t.Fatalf("status error lacks policy guidance: %q", stderr)
 	}
 

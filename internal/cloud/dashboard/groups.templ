@@ -1,0 +1,184 @@
+package dashboard
+
+import (
+	"net/url"
+	"slices"
+
+	"github.com/Gentleman-Programming/engram/v3/internal/cloud/cloudstore"
+)
+
+templ groupLink(id, name string) {
+	<a href={ templ.SafeURL("/dashboard/admin/groups/" + url.PathEscape(id)) }>{ name }</a>
+}
+
+templ projectAccessLink(project string) {
+	<a href={ templ.SafeURL("/dashboard/admin/project-access?project=" + url.QueryEscape(project)) }>{ project }</a>
+}
+
+templ userAccessLink(id, name string) {
+	<a href={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(id) + "/access") }>{ name }</a>
+}
+
+templ GroupsPage(groups []cloudstore.Group) {
+	<section class="frame-section">
+		<h2>Groups and project access</h2>
+		@adminNav("users")
+		<form method="get" action="/dashboard/admin/project-access" class="managed-user-form">
+			<input name="project" placeholder="Project identifier" required/>
+			<button type="submit">Check project access</button>
+		</form>
+		<h3 class="section-block-title">Groups</h3>
+		<form method="post" action="/dashboard/admin/groups" class="managed-user-form">
+			<input name="name" placeholder="Group name" required/>
+			<input name="description" placeholder="Description (optional)"/>
+			<button type="submit">Create group</button>
+		</form>
+		if len(groups) == 0 {
+			<p class="muted">Create a group to give members shared project access.</p>
+		} else {
+			<table>
+				<thead><tr><th>Group</th><th>Description</th></tr></thead>
+				<tbody>
+					for _, g := range groups {
+						<tr><td>@groupLink(g.ID, g.Name)</td><td>{ g.Description }</td></tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}
+
+templ GroupDetailPage(g cloudstore.Group, users []cloudstore.HumanUser) {
+	{{ path := "/dashboard/admin/groups/" + url.PathEscape(g.ID) }}
+	<section class="frame-section">
+		<h2><a href="/dashboard/admin/groups">Groups</a> / { g.Name }</h2>
+		<form method="post" action={ templ.SafeURL(path + "/update") } class="managed-user-form">
+			<label>Name<input name="name" value={ g.Name } required/></label>
+			<label>Description<input name="description" value={ g.Description }/></label>
+			<button type="submit">Save group</button>
+		</form>
+		<h3 class="section-block-title">Members</h3>
+		<form method="post" action={ templ.SafeURL(path + "/add") } class="managed-user-form">
+			<select name="principal_id" required>
+				<option value="">Choose a user</option>
+				for _, u := range users {
+					if !slices.Contains(g.MemberIDs, u.PrincipalID) {
+						<option value={ u.PrincipalID }>{ u.Username }</option>
+					}
+				}
+			</select>
+			<button type="submit">Add member</button>
+		</form>
+		if len(g.MemberIDs) == 0 {
+			<p class="muted">Add members to share this group's projects.</p>
+		}
+		for _, u := range users {
+			if slices.Contains(g.MemberIDs, u.PrincipalID) {
+				<form method="post" action={ templ.SafeURL(path + "/remove") } class="managed-user-form">
+					@userAccessLink(u.PrincipalID, u.Username)
+					if !u.Enabled {
+						@StatusBadge("Disabled", "danger")
+					}
+					<input type="hidden" name="principal_id" value={ u.PrincipalID }/>
+					<button type="submit">Remove member</button>
+				</form>
+			}
+		}
+		<h3 class="section-block-title">Assigned projects</h3>
+		<form method="post" action={ templ.SafeURL(path + "/grant") } class="managed-user-form">
+			<input name="project" placeholder="Project identifier" required/>
+			<button type="submit">Assign project</button>
+		</form>
+		if len(g.Projects) == 0 {
+			<p class="muted">Assign a project to grant access to all enabled members.</p>
+		}
+		for _, project := range g.Projects {
+			<form method="post" action={ templ.SafeURL(path + "/revoke") } class="managed-user-form">
+				@projectAccessLink(project)
+				<input type="hidden" name="project" value={ project }/>
+				<button type="submit">Remove project</button>
+			</form>
+		}
+		<details>
+			<summary>Delete group</summary>
+			<p>Members lose only access inherited through this group. Users and projects are not deleted.</p>
+			<form method="post" action={ templ.SafeURL(path + "/delete") }>
+				<button type="submit">Delete { g.Name }</button>
+			</form>
+		</details>
+	</section>
+}
+
+templ grantSources(grant cloudstore.EffectiveProjectGrant) {
+	if grant.Direct {
+		@StatusBadge("Direct", "success")
+	}
+	for _, source := range grant.Groups {
+		@groupLink(source.ID, source.Name)
+	}
+}
+
+templ UserAccessPage(user cloudstore.HumanUser, groups []cloudstore.Group, grants []cloudstore.EffectiveProjectGrant) {
+	<section class="frame-section">
+		<h2>Access / { user.Username }</h2>
+		if user.Enabled {
+			@StatusBadge("Enabled", "success")
+		} else {
+			@StatusBadge("Disabled", "danger")
+		}
+		<a href={ templ.SafeURL("/dashboard/admin/users/" + url.PathEscape(user.PrincipalID)) }>Manage account, tokens and direct grants</a>
+		<h3 class="section-block-title"><a href="/dashboard/admin/groups">Groups</a></h3>
+		for _, g := range groups {
+			if slices.Contains(g.MemberIDs, user.PrincipalID) {
+				@groupLink(g.ID, g.Name)
+			}
+		}
+		<h3 class="section-block-title">Effective projects</h3>
+		if len(grants) == 0 {
+			<p class="muted">No effective projects. Access requires an enabled account and a direct or group grant.</p>
+		} else {
+			<table>
+				<thead><tr><th>Project</th><th>Access sources</th></tr></thead>
+				<tbody>
+					for _, grant := range grants {
+						<tr><td>@projectAccessLink(grant.Project)</td><td>@grantSources(grant)</td></tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}
+
+templ ProjectAccessPage(project string, control *cloudstore.ProjectSyncControl, groups []cloudstore.Group, grants []cloudstore.EffectiveProjectGrant, names map[string]string) {
+	<section class="frame-section">
+		<h2>Project access / { project }</h2>
+		if control != nil && !control.SyncEnabled {
+			@StatusBadge("Sync paused", "danger")
+			if control.PausedReason != nil {
+				<p>{ *control.PausedReason }</p>
+			}
+		} else {
+			@StatusBadge("Sync enabled", "success")
+		}
+		<a href="/dashboard/admin/projects">Project controls</a>
+		<h3 class="section-block-title"><a href="/dashboard/admin/groups">Authorized groups</a></h3>
+		for _, g := range groups {
+			if slices.Contains(g.Projects, project) {
+				@groupLink(g.ID, g.Name)
+			}
+		}
+		<h3 class="section-block-title">Effective users</h3>
+		if len(grants) == 0 {
+			<p class="muted">No enabled users have a direct or group grant for this project.</p>
+		} else {
+			<table>
+				<thead><tr><th>User</th><th>Access sources</th></tr></thead>
+				<tbody>
+					for _, grant := range grants {
+						<tr><td>@userAccessLink(grant.PrincipalID, names[grant.PrincipalID])</td><td>@grantSources(grant)</td></tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}

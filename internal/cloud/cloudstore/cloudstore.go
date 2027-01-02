@@ -736,6 +736,29 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			email TEXT UNIQUE,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_bootstrap (
+			completed BOOLEAN PRIMARY KEY CHECK (completed)
+		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_migration (
+			singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+			principal_id BIGINT NOT NULL REFERENCES cloud_human_users(principal_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_session_revocations (
+			digest BYTEA PRIMARY KEY CHECK (octet_length(digest) = 32),
+			expires_at TIMESTAMPTZ NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS cloud_dashboard_session_expiry ON cloud_dashboard_session_revocations (expires_at)`,
+		`CREATE TABLE IF NOT EXISTS cloud_dashboard_credentials (
+			principal_id BIGINT PRIMARY KEY REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
+			generation BIGINT NOT NULL DEFAULT 1,
+			state TEXT NOT NULL CHECK (state IN ('temporary', 'setup', 'active')),
+			password_verifier TEXT NOT NULL CHECK (password_verifier <> ''),
+			sealed_seed BYTEA,
+			last_step BIGINT NOT NULL DEFAULT -1,
+			backup_digests JSONB NOT NULL DEFAULT '[]',
+			CHECK (CASE WHEN state = 'active' THEN sealed_seed IS NOT NULL AND octet_length(sealed_seed) = 48 AND last_step >= 0
+				ELSE sealed_seed IS NULL AND last_step = -1 AND backup_digests = '[]' END)
+		)`,
 		`CREATE TABLE IF NOT EXISTS cloud_principal_tokens (
 			id BIGSERIAL PRIMARY KEY,
 			principal_id BIGINT NOT NULL REFERENCES cloud_principals(id) ON DELETE CASCADE,
@@ -758,6 +781,23 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			PRIMARY KEY (principal_id, project)
 		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_groups (
+			id BIGSERIAL PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+			description TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS cloud_group_members (
+			group_id BIGINT NOT NULL REFERENCES cloud_groups(id) ON DELETE CASCADE,
+			principal_id BIGINT NOT NULL REFERENCES cloud_human_users(principal_id) ON DELETE CASCADE,
+			PRIMARY KEY (group_id, principal_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_group_members_principal ON cloud_group_members(principal_id)`,
+		`CREATE TABLE IF NOT EXISTS cloud_group_projects (
+			group_id BIGINT NOT NULL REFERENCES cloud_groups(id) ON DELETE CASCADE,
+			project TEXT NOT NULL CHECK (project <> ''),
+			PRIMARY KEY (group_id, project)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_group_projects_project ON cloud_group_projects(project)`,
 		`CREATE TABLE IF NOT EXISTS cloud_auth_audit_log (
 			id BIGSERIAL PRIMARY KEY,
 			occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

@@ -39,6 +39,8 @@ type staticSyncStatusProvider struct {
 func (s staticSyncStatusProvider) Status() SyncStatus { return s.status }
 
 type MountConfig struct {
+	// ManagedAccess leaves login and logout routing to the cloud server.
+	ManagedAccess         bool
 	RequireSession        func(r *http.Request) error
 	ValidateLoginToken    func(token string) error
 	CreateSessionCookie   func(w http.ResponseWriter, r *http.Request, token string) error
@@ -155,9 +157,11 @@ func Mount(mux *http.ServeMux, cfg MountConfig) {
 	mux.Handle("GET /dashboard/static/", http.StripPrefix("/dashboard/static/", http.FileServer(http.FS(staticSub))))
 
 	mux.HandleFunc("GET /dashboard/health", h.handleHealth)
-	mux.HandleFunc("GET /dashboard/login", h.handleLoginPage)
-	mux.HandleFunc("POST /dashboard/login", h.handleLoginSubmit)
-	mux.HandleFunc("POST /dashboard/logout", h.handleLogout)
+	if !cfg.ManagedAccess {
+		mux.HandleFunc("GET /dashboard/login", h.handleLoginPage)
+		mux.HandleFunc("POST /dashboard/login", h.handleLoginSubmit)
+		mux.HandleFunc("POST /dashboard/logout", h.handleLogout)
+	}
 
 	mux.HandleFunc("GET /dashboard", h.requireScopedSession((*handlers).handleDashboardHome))
 	mux.HandleFunc("GET /dashboard/", h.requireScopedSession((*handlers).handleDashboardHome))
@@ -849,7 +853,7 @@ func (h *handlers) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	component := ManagedUsersPage(p.CanManageManagedUsers())
+	component := ManagedUsersPage(p.CanManageManagedUsers(), h.cfg.ManagedAccess)
 	if isHTMXRequest(r) {
 		renderComponent(w, r, component)
 		return
@@ -902,6 +906,30 @@ func (h *handlers) handleAdminHealth(w http.ResponseWriter, r *http.Request) {
 	renderComponent(w, r, Layout("Admin Health", p.DisplayName(), "admin", p.IsAdmin(), h.cfg.Version, component))
 }
 
+type projectSyncActor struct{ id, ip string }
+
+// WithProjectSyncActor carries the verified managed web identity, never form values.
+func WithProjectSyncActor(ctx context.Context, id, ip string) context.Context {
+	return context.WithValue(ctx, projectSyncActor{}, projectSyncActor{id, ip})
+}
+
+func (h *handlers) setProjectSync(ctx context.Context, project string, enabled bool, updatedBy, reason string) error {
+	if h.cfg.ManagedAccess {
+		store, ok := h.cfg.Store.(interface {
+			SetManagedProjectSyncEnabled(context.Context, string, bool, string, string, string, string) error
+		})
+		actor, _ := ctx.Value(projectSyncActor{}).(projectSyncActor)
+		if !ok || actor.id == "" {
+			return errors.New("managed project audit unavailable")
+		}
+		return store.SetManagedProjectSyncEnabled(ctx, project, enabled, updatedBy, reason, actor.id, actor.ip)
+	}
+	if h.cfg.Store == nil {
+		return nil
+	}
+	return h.cfg.Store.SetProjectSyncEnabled(project, enabled, updatedBy, reason)
+}
+
 // handleAdminSyncTogglePost handles POST /dashboard/admin/projects/{name}/sync.
 // Admin-gated. Sets sync enabled/disabled for the project. Satisfies REQ-112, AD-6.
 func (h *handlers) handleAdminSyncTogglePost(w http.ResponseWriter, r *http.Request) {
@@ -922,11 +950,9 @@ func (h *handlers) handleAdminSyncTogglePost(w http.ResponseWriter, r *http.Requ
 	}
 	enabled := enabledRaw == "true"
 	reason := strings.TrimSpace(r.FormValue("reason"))
-	if h.cfg.Store != nil {
-		if err := h.cfg.Store.SetProjectSyncEnabled(name, enabled, p.DisplayName(), reason); err != nil {
-			http.Error(w, "store error", http.StatusInternalServerError)
-			return
-		}
+	if err := h.setProjectSync(r.Context(), name, enabled, p.DisplayName(), reason); err != nil {
+		http.Error(w, "store error", http.StatusInternalServerError)
+		return
 	}
 	redirectURL := "/dashboard/admin/projects"
 	// R2-3: For HTMX requests, return 200 + HX-Redirect only.

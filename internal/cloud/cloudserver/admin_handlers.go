@@ -37,6 +37,7 @@ type AdminIdentityStore interface {
 	CreatePrincipalTokenWithAudit(ctx context.Context, params cloudstore.CreatePrincipalTokenParams, audit cloudstore.AuthAuditEvent) (cloudstore.PrincipalToken, error)
 	ListPrincipalTokens(ctx context.Context, principalID string) ([]cloudstore.PrincipalToken, error)
 	RevokePrincipalToken(ctx context.Context, tokenID, revokedByPrincipalID, reason string) error
+	RevokeDashboardToken(ctx context.Context, tokenID, actorID, reason, ip string, administrative bool) error
 	CreateProjectGrant(ctx context.Context, params cloudstore.CreateProjectGrantParams) (cloudstore.ProjectGrant, error)
 	ListProjectGrants(ctx context.Context, principalID string) ([]cloudstore.ProjectGrant, error)
 	RevokeProjectGrant(ctx context.Context, principalID, project string) error
@@ -381,7 +382,7 @@ func (s *CloudServer) requireManagedAdmin(w http.ResponseWriter, r *http.Request
 }
 
 func isManagedAdminPrincipal(principal cloudauth.Principal) bool {
-	return principal.Role == cloudauth.RoleAdmin && principal.Source == cloudauth.PrincipalSourceManagedToken
+	return principal.Role == cloudauth.RoleAdmin && (principal.Source == cloudauth.PrincipalSourceManagedToken || principal.Source == cloudauth.PrincipalSourceManagedWeb)
 }
 
 func (s *CloudServer) adminStore(w http.ResponseWriter) (AdminIdentityStore, bool) {

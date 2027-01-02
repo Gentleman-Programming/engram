@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -309,6 +310,10 @@ func (cs *CloudStore) CreateFirstAdminHumanUser(ctx context.Context, params Crea
 	if cs == nil || cs.db == nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: not initialized")
 	}
+	return cs.createFirstAdmin(ctx, params, nil)
+}
+
+func (cs *CloudStore) createFirstAdmin(ctx context.Context, params CreateHumanUserParams, enroll func(*sql.Tx, string) error) (HumanUser, error) {
 	username := strings.TrimSpace(params.Username)
 	if username == "" {
 		return HumanUser{}, fmt.Errorf("cloudstore: username is required")
@@ -356,6 +361,11 @@ func (cs *CloudStore) CreateFirstAdminHumanUser(ctx context.Context, params Crea
 	var human HumanUser
 	if err := tx.QueryRowContext(ctx, humanQ, principal.ID, username, nullableText(params.Email)).Scan(&human.PrincipalID, &human.Username, &human.Email, &human.CreatedAt); err != nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: create first admin human user: %w", err)
+	}
+	if enroll != nil {
+		if err := enroll(tx, principal.ID); err != nil {
+			return HumanUser{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return HumanUser{}, fmt.Errorf("cloudstore: commit first admin: %w", err)
@@ -491,6 +501,12 @@ func (cs *CloudStore) CreatePrincipalTokenWithAudit(ctx context.Context, params 
 	token, err := scanPrincipalToken(tx.QueryRowContext(ctx, q, values.principalID, values.tokenPrefix, values.tokenHash, values.name, values.createdByPrincipalID))
 	if err != nil {
 		return PrincipalToken{}, err
+	}
+	if audit.ActorSource == "managed_web" {
+		metadata := make(map[string]any, len(audit.Metadata)+1)
+		maps.Copy(metadata, audit.Metadata)
+		metadata["id"] = token.ID
+		audit.Metadata = metadata
 	}
 	if err := insertAuthAuditEvent(ctx, tx, audit); err != nil {
 		return PrincipalToken{}, fmt.Errorf("%w: %w", ErrAuthAuditInsertFailed, err)
@@ -841,6 +857,55 @@ func (cs *CloudStore) MarkPrincipalTokenUsed(ctx context.Context, tokenID string
 	return nil
 }
 
+// RevokeDashboardToken checks ownership in the write itself. Only the managed
+// admin route may revoke another principal's token.
+func (cs *CloudStore) RevokeDashboardToken(ctx context.Context, tokenID, actorID, reason, ip string, administrative bool) error {
+	if cs == nil || cs.db == nil {
+		return fmt.Errorf("cloudstore: not initialized")
+	}
+	// The owner route accepts only exact IDs from the device listing.
+	if !administrative {
+		id, err := strconv.ParseInt(tokenID, 10, 64)
+		if err != nil || strconv.FormatInt(id, 10) != tokenID {
+			return ErrPrincipalTokenNotFound
+		}
+	}
+	tx, err := cs.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var owner, id string
+	err = tx.QueryRowContext(ctx, `
+		UPDATE cloud_principal_tokens
+		SET revoked_at = NOW(), revoked_by_principal_id = $2, revocation_reason = $3
+		WHERE id = $1 AND revoked_at IS NULL AND ($4 OR principal_id = $2)
+		RETURNING principal_id::text, id::text`, tokenID, actorID, nullableText(reason), administrative).Scan(&owner, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Admin retries still redirect but never replace the first reason or event.
+		if administrative {
+			var revoked bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cloud_principal_tokens WHERE id = $1 AND revoked_at IS NOT NULL)`, tokenID).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+		}
+		return ErrPrincipalTokenNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("cloudstore: revoke principal token: %w", err)
+	}
+	if err := dashboardAudit(ctx, tx, owner, AuthAuditEvent{
+		ActorPrincipalID: actorID, ActorSource: "managed_web", Action: "token.revoke",
+		Metadata: map[string]any{"id": id, "ip": ip},
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (cs *CloudStore) RevokePrincipalToken(ctx context.Context, tokenID, revokedByPrincipalID, reason string) error {
 	if cs == nil || cs.db == nil {
 		return fmt.Errorf("cloudstore: not initialized")
@@ -1159,6 +1224,12 @@ func guardLastActiveAdminTx(ctx context.Context, tx *sql.Tx, principalID string,
 	// advisory-to-row inversion with token issuance and recovery.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('engram_cloud_active_admin_guard'))`); err != nil {
 		return fmt.Errorf("cloudstore: lock active admin guard: %w", err)
+	}
+	// Never revive a dashboard session or pending setup on re-enable.
+	if currentEnabled && !nextEnabled {
+		if _, err := tx.ExecContext(ctx, `UPDATE cloud_dashboard_credentials SET generation = generation + 1 WHERE principal_id = $1`, principalID); err != nil {
+			return fmt.Errorf("cloudstore: invalidate dashboard sessions: %w", err)
+		}
 	}
 	if currentRole != PrincipalRoleAdmin || !currentEnabled {
 		return nil

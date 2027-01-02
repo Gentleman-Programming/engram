@@ -31,6 +31,14 @@ func TestConfigFromEnvCloudHost(t *testing.T) {
 	})
 }
 
+func TestManagedCloudPreservesAllowlistForMaintenance(t *testing.T) {
+	t.Setenv("ENGRAM_CLOUD_AUTH_MODE", "managed")
+	t.Setenv("ENGRAM_CLOUD_ALLOWED_PROJECTS", " alpha, beta,alpha ")
+	if got := ConfigFromEnv().AllowedProjects; len(got) != 2 || got[0] != "alpha" || got[1] != "beta" {
+		t.Fatalf("maintenance allowlist = %v", got)
+	}
+}
+
 func TestConfigFromEnvAllowedProjects(t *testing.T) {
 	t.Setenv("ENGRAM_CLOUD_ALLOWED_PROJECTS", "proj-a, proj-b,proj-a")
 	cfg := ConfigFromEnv()

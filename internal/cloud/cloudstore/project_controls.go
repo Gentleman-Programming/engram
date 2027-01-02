@@ -50,6 +50,53 @@ func (cs *CloudStore) SetProjectSyncEnabled(project string, enabled bool, update
 	if cs == nil || cs.db == nil {
 		return fmt.Errorf("cloudstore: not initialized")
 	}
+	if err := upsertProjectSync(context.Background(), cs.db, project, enabled, updatedBy, reason); err != nil {
+		return err
+	}
+	cs.invalidateDashboardReadModel()
+	return nil
+}
+
+// SetManagedProjectSyncEnabled commits the managed web control and its audit together.
+func (cs *CloudStore) SetManagedProjectSyncEnabled(ctx context.Context, project string, enabled bool, updatedBy, reason, actorID, ip string) error {
+	if cs == nil || cs.db == nil {
+		return fmt.Errorf("cloudstore: not initialized")
+	}
+	tx, err := cs.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	project = strings.TrimSpace(project)
+	// Lock the effective default too: SELECT FOR UPDATE alone cannot lock an absent row.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cloud_project_controls (project) VALUES ($1) ON CONFLICT DO NOTHING`, project); err != nil {
+		return err
+	}
+	var previous bool
+	if err := tx.QueryRowContext(ctx, `SELECT sync_enabled FROM cloud_project_controls WHERE project = $1 FOR UPDATE`, project).Scan(&previous); err != nil {
+		return err
+	}
+	if err := upsertProjectSync(ctx, tx, project, enabled, updatedBy, reason); err != nil {
+		return err
+	}
+	action := "project.sync_disabled"
+	if enabled {
+		action = "project.sync_enabled"
+	}
+	if err := dashboardAudit(ctx, tx, "", AuthAuditEvent{
+		ActorSource: "managed_web", ActorPrincipalID: actorID, Project: project, Action: action,
+		Metadata: map[string]any{"ip": ip, "previous": previous, "new": enabled},
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	cs.invalidateDashboardReadModel()
+	return nil
+}
+
+func upsertProjectSync(ctx context.Context, exec authAuditEventExecutor, project string, enabled bool, updatedBy, reason string) error {
 	project = strings.TrimSpace(project)
 	if project == "" {
 		return fmt.Errorf("cloudstore: SetProjectSyncEnabled: project is empty")
@@ -62,8 +109,8 @@ func (cs *CloudStore) SetProjectSyncEnabled(project string, enabled bool, update
 	if u := strings.TrimSpace(updatedBy); u != "" {
 		updatedByPtr = &u
 	}
-	_, err := cs.db.ExecContext(
-		context.Background(),
+	_, err := exec.ExecContext(
+		ctx,
 		`INSERT INTO cloud_project_controls (project, sync_enabled, paused_reason, updated_by, updated_at)
 		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT (project) DO UPDATE SET
@@ -76,9 +123,6 @@ func (cs *CloudStore) SetProjectSyncEnabled(project string, enabled bool, update
 	if err != nil {
 		return fmt.Errorf("cloudstore: SetProjectSyncEnabled: %w", err)
 	}
-	// W4: invalidate the dashboard read model cache so SystemHealth / paused_projects
-	// reflect the change immediately without waiting for the next chunk write.
-	cs.invalidateDashboardReadModel()
 	return nil
 }
 

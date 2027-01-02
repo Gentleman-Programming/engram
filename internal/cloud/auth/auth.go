@@ -56,6 +56,15 @@ type dashboardSessionClaims struct {
 	Iat       int64  `json:"iat"`
 }
 
+// DashboardPrincipalSessionKey derives a dedicated managed-cookie key without
+// exposing the legacy signing secret or changing existing legacy signatures.
+func (s *Service) DashboardPrincipalSessionKey() []byte {
+	if s == nil || len(s.jwtSecret) < 32 {
+		return nil
+	}
+	return s.sign("engram:dashboard-principal-session-key:v1")
+}
+
 // MintDashboardSession returns a signed dashboard session token.
 // The token is opaque to clients and validated by ParseDashboardSession.
 func (s *Service) MintDashboardSession(bearerToken string) (string, error) {

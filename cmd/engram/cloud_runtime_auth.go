@@ -133,8 +133,26 @@ type cloudProjectGrantStore interface {
 	ListProjectGrants(ctx context.Context, principalID string) ([]cloudstore.ProjectGrant, error)
 }
 
+// cloudEffectiveGrantStore projects the managed access view onto the common
+// sync/dashboard authorizer. Legacy and admin callers keep direct grants.
+type cloudEffectiveGrantStore struct {
+	store *cloudstore.CloudStore
+}
+
+func (s cloudEffectiveGrantStore) ListProjectGrants(ctx context.Context, principalID string) ([]cloudstore.ProjectGrant, error) {
+	effective, err := s.store.ListEffectiveProjectGrants(ctx, principalID)
+	if err != nil {
+		return nil, err
+	}
+	grants := make([]cloudstore.ProjectGrant, len(effective))
+	for i, grant := range effective {
+		grants[i] = cloudstore.ProjectGrant{PrincipalID: grant.PrincipalID, Project: grant.Project}
+	}
+	return grants, nil
+}
+
 // cloudPrincipalProjectAuthorizer implements cloudserver.PrincipalProjectAuthorizer
-// for managed principals, backed by cloud_project_grants. It is
+// for managed principals. It is
 // deny-by-default: a principal with zero grants authorizes no project and
 // enrolls in zero projects (never nil-as-all), matching the storage
 // foundation's grant model. It lives in cmd/engram for the same

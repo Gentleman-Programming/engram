@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func dashboardAdminUsersTestServer(t *testing.T) (*CloudServer, *loginAuditTestS
 	store := newLoginAuditTestStore()
 	store.principals["p-admin"] = dashboardStoredPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
 	admin := dashboardManagedPrincipal("p-admin", cloudstore.PrincipalRoleAdmin, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"admin-token": admin}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"admin-token": admin})
 	hasher, err := cloudauth.NewManagedTokenHasher([]byte("test-token-pepper-at-least-32-bytes"))
 	if err != nil {
 		t.Fatalf("new token hasher: %v", err)
@@ -64,7 +65,7 @@ func TestDashboardCreateManagedUserRequiresManagedAdmin(t *testing.T) {
 	store := newLoginAuditTestStore()
 	store.principals["p-member"] = dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 	cookie := managedDashboardLogin(t, srv, "member-token", false)
 
@@ -93,7 +94,7 @@ func TestDashboardCreateManagedTokenRequiresManagedAdmin(t *testing.T) {
 	store.principals["p-member"] = dashboardStoredPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
 	store.users = append(store.users, cloudstore.HumanUser{PrincipalID: "p-target", Username: "target-user", Role: cloudstore.PrincipalRoleMember, Enabled: true})
 	member := dashboardManagedPrincipal("p-member", cloudstore.PrincipalRoleMember, true)
-	authn := resolvingAuth{principals: map[string]cloudauth.Principal{"member-token": member}}
+	authn := dashboardTestResolver(t, map[string]cloudauth.Principal{"member-token": member})
 	srv := New(store, authn, 0, WithAdminIdentityStore(store))
 	cookie := managedDashboardLogin(t, srv, "member-token", false)
 
@@ -127,7 +128,7 @@ func TestDashboardCreateManagedUserSucceedsRedirectsAndAudits(t *testing.T) {
 	if event.Action != authAuditActionUserCreate || event.Outcome != authAuditOutcomeSuccess {
 		t.Fatalf("unexpected audit event for dashboard user create: %+v", event)
 	}
-	if event.ActorPrincipalID != "p-admin" {
+	if event.ActorPrincipalID != "p-admin" || event.Metadata["username"] != "newuser" || event.Metadata["ip"] != nil {
 		t.Fatalf("expected dashboard-created-user audit actor to be the managed admin, got %+v", event)
 	}
 	assertNoSensitiveAuditMetadata(t, event)
@@ -218,6 +219,80 @@ func TestDashboardManagedUserDetailPageDisabledUserHidesTokenCreateForm(t *testi
 	}
 	if !strings.Contains(body, "Enable this managed user before creating a managed token.") {
 		t.Fatalf("expected inline disabled-user token creation guidance, body=%q", body)
+	}
+}
+
+func TestDashboardAdminAuditIP(t *testing.T) {
+	s, _, store, cookie := provisionalServer(t)
+	for _, tc := range []struct {
+		path, body, action, target, project string
+		extra                               map[string]any
+	}{
+		{"", "username=private&role=member", authAuditActionUserCreate, "p-user-private", "", map[string]any{"kind": "human", "role": "member"}},
+		{"/43/disable", "", authAuditActionUserDisable, "43", "", map[string]any{"enabled": false}},
+		{"/43/enable", "", authAuditActionUserEnable, "43", "", map[string]any{"enabled": true}},
+		{"/43/grants", "project=docs", authAuditActionGrantCreate, "43", "docs", map[string]any{"project": "docs"}},
+		{"/43/grants/docs/revoke", "", authAuditActionGrantRevoke, "43", "docs", map[string]any{"project": "docs"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			n := len(store.auditEvents)
+			r := httptest.NewRequest("POST", "https://example.com/dashboard/admin/users"+tc.path, strings.NewReader(tc.body+"&actor=44&password=private"))
+			r.AddCookie(cookie)
+			r.RemoteAddr = "[2001:db8::1]:4321"
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("X-Forwarded-For", "192.0.2.90")
+			r.Header.Set("Forwarded", "for=192.0.2.91")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			if w.Code != 303 || len(store.auditEvents) != n+1 {
+				t.Fatalf("status %d, added events %d", w.Code, len(store.auditEvents)-n)
+			}
+			e := store.auditEvents[n]
+			tc.extra["ip"] = "2001:db8::1"
+			if e.ActorPrincipalID != "42" || e.ActorSource != "managed_web" || e.Action != tc.action || e.TargetPrincipalID != tc.target || e.Project != tc.project || e.Outcome != "success" || !reflect.DeepEqual(e.Metadata, tc.extra) {
+				t.Errorf("unexpected audit: %+v", e)
+			}
+		})
+	}
+}
+
+func TestManagedWebAdminTokenOwnership(t *testing.T) {
+	s, _, store, cookie := provisionalServer(t)
+	hasher, err := cloudauth.NewManagedTokenHasher([]byte("test-token-pepper-at-least-32-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.managedHasher = hasher
+	const other = "/dashboard/admin/users/43"
+	page := performDashboardRequest(s, http.MethodGet, other, cookie)
+	if page.Code != 200 || strings.Contains(page.Body.String(), other+"/tokens") || strings.Contains(page.Body.String(), "Create one above") {
+		t.Error("another user's detail page offered token creation")
+	}
+	w := performDashboardForm(s, http.MethodPost, other+"/tokens", "name=device&principal_id=42", cookie, false)
+	if w.Code != 403 || w.Body.String() != "cannot create tokens for another user\n" || store.createTokenCalls != 0 || len(store.tokens) != 0 || len(store.auditEvents) != 0 {
+		t.Errorf("cross-user creation: status %d, calls %d, tokens %d, events %d", w.Code, store.createTokenCalls, len(store.tokens), len(store.auditEvents))
+	}
+	store.tokens = append(store.tokens, cloudstore.PrincipalToken{ID: "device", PrincipalID: "43"})
+	page = performDashboardRequest(s, http.MethodGet, other, cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "/dashboard/admin/tokens/device/revoke") {
+		t.Fatal("missing administrative revoke form")
+	}
+	webPost(t, s, "admin/tokens/device/revoke", "reason=lost", cookie, 303)
+	if store.revokeTokenCalls != 1 {
+		t.Fatal("expected administrative revocation")
+	}
+	page = performDashboardRequest(s, http.MethodGet, "/dashboard/admin/users/42", cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "/dashboard/admin/users/42/tokens") {
+		t.Fatal("missing self-issuance form")
+	}
+	if !tokenRevealPattern.MatchString(webPost(t, s, "admin/users/42/tokens", "name=device", cookie, 200).Body.String()) {
+		t.Fatal("expected own token reveal")
+	}
+	if len(store.auditEvents) != 2 {
+		t.Fatal("expected revocation and creation audits")
+	}
+	if event := store.auditEvents[1]; event.Action != authAuditActionTokenCreate || event.Metadata["ip"] != "192.0.2.1" || event.Metadata["name"] != nil || event.Metadata["token_prefix"] != nil {
+		t.Error("managed web creation must record the peer IP without label or prefix")
 	}
 }
 

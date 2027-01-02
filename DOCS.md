@@ -1099,7 +1099,12 @@ Cloud server startup fails closed when the token is missing unless `ENGRAM_CLOUD
 `ENGRAM_CLOUD_INSECURE_NO_AUTH=1` cannot be combined with `ENGRAM_CLOUD_TOKEN`.
 Cloud server always requires `ENGRAM_CLOUD_ALLOWED_PROJECTS` (comma-separated), including insecure mode, so project scope remains server-enforced.
 `ENGRAM_CLOUD_TOKEN` + `ENGRAM_CLOUD_ALLOWED_PROJECTS` are server-side requirements for authenticated mode and must be configured before `engram cloud serve` (or compose startup).
-Authenticated mode also requires an explicit non-default `ENGRAM_JWT_SECRET`; implicit development defaults are rejected.
+Authenticated mode also requires an explicit, non-default `ENGRAM_JWT_SECRET` of at least 32 bytes. Use the same random secret on all replicas. Both legacy and managed dashboard cookies survive restarts and replica changes for up to eight hours, subject to the existing access checks. Users with managed cookies issued before this upgrade must sign in again once.
+
+To revoke all dashboard sessions, replace `ENGRAM_JWT_SECRET` and restart every replica. Drain replicas using the old secret: they can still accept old cookies until replaced. Keep `ENGRAM_CLOUD_TOKEN_PEPPER` and the bearer tokens unchanged. Session rotation does not revoke sync tokens.
+
+Cloud records accepted and rejected credentials as `dashboard.login` events without recording the credential or cookie. If the success audit cannot be written, no session is issued. Rejection audits are best-effort.
+
 Dashboard requests support browser login in authenticated mode: use `/dashboard/login` to exchange the bearer token for an HttpOnly dashboard cookie scoped to `/dashboard`. Protected `/dashboard/*` HTML routes require that cookie and do **not** treat raw `Authorization: Bearer ...` headers as an authenticated browser session. Sync API routes (`/sync/pull`, `/sync/pull/{chunkID}`, `/sync/push`, `/sync/mutations/push`, `/sync/mutations/pull`, `/sync/session-authorities`, `/sync/prompt-pair-claims`) remain header-auth only. For cloud authenticated sync and admin requests, the Authorization parser trims outer whitespace and requires exactly two whitespace-delimited fields: a case-insensitive `Bearer` scheme and one credential. Tabs or multiple spaces between fields are accepted; whitespace embedded in the credential and a scheme glued to the credential are rejected. This describes field separation, not an RFC credential-character grammar; it does not describe the local `ENGRAM_HTTP_TOKEN` parser. In insecure mode (`ENGRAM_CLOUD_INSECURE_NO_AUTH=1` + no `ENGRAM_CLOUD_TOKEN`), dashboard auth is bypassed and `/dashboard/login` redirects to `/dashboard/`.
 
 `ENGRAM_CLOUD_ADMIN` is optional in authenticated mode. Its sessions can access the existing dashboard admin read surfaces, project sync controls, and audit logs, but managed-user, token, and project-grant mutations require a managed admin token.
@@ -2434,25 +2439,9 @@ Pull requests (`GET /sync/mutations/pull`) are never gated on pause status and n
 
 ### Retention and Pruning
 
-There is no automatic retention policy in v1. Audit rows accumulate indefinitely. To prune entries older than 90 days, connect to Postgres and run:
+**Back up PostgreSQL before deploying this version.** In every authentication mode, `engram cloud serve` starts pruning immediately after initialization, including historical rows, and repeats every 24 hours. It deletes security and administrative events in `cloud_auth_audit_log` and sync events in `cloud_sync_audit_log` strictly older than 90 × 24 hours. Events exactly at the cutoff remain until a later pass.
 
-```sql
-DELETE FROM cloud_sync_audit_log
-WHERE occurred_at < NOW() - INTERVAL '90 days';
-```
-
-Wrap in a transaction and add a `LIMIT` clause if the table is large:
-
-```sql
-BEGIN;
-DELETE FROM cloud_sync_audit_log
-WHERE id IN (
-  SELECT id FROM cloud_sync_audit_log
-  WHERE occurred_at < NOW() - INTERVAL '90 days'
-  LIMIT 10000
-);
-COMMIT;
-```
+The runtime role needs `DELETE` on both tables. A failed pass logs a warning without stopping the server. [Audit retention](docs/engram-cloud/audit-log.md#automatic-retention) does not change backup retention or establish ENS compliance.
 
 ---
 

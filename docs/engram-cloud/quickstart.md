@@ -4,7 +4,7 @@
 
 **Fastest working setup:** run the compose smoke profile, enroll one project, and sync explicitly.
 
-This page gives one recommended path first. Advanced/authenticated mode follows after.
+The smoke test is local only. The authenticated Compose example below uses **legacy** credentials. For password and TOTP login, or before changing an existing server, [choose an authentication mode](auth-modes.md).
 
 ---
 
@@ -118,10 +118,10 @@ Do not build from source for production deploys. Use the published image with Do
 Reference compose file:
 - [docker-compose.ghcr.yml](./docker-compose.ghcr.yml)
 
-Required runtime env vars:
+Runtime settings for this authenticated legacy example:
 - `ENGRAM_DATABASE_URL`
 - `ENGRAM_CLOUD_TOKEN`
-- `ENGRAM_CLOUD_ADMIN`
+- `ENGRAM_CLOUD_ADMIN` (optional for the server; set it for legacy dashboard administration)
 - `ENGRAM_JWT_SECRET`
 - `ENGRAM_CLOUD_ALLOWED_PROJECTS`
 - `ENGRAM_CLOUD_HOST=0.0.0.0`
@@ -151,7 +151,7 @@ Directory layout:
   .env
 ```
 
-Example `.env`:
+Example `.env` for **legacy** authentication. The example relies on the default: an unset `ENGRAM_CLOUD_AUTH_MODE` means `legacy` on an unmigrated database. An empty value is not the same as omitting it. Compose must pass any explicit mode into the Cloud service; changing the mode alone does not convert this example to managed authentication.
 
 ```dotenv
 POSTGRES_USER=engram
@@ -201,6 +201,8 @@ Notes:
 
 ## Managed Users and CLI Bootstrap
 
+**This section describes individual tokens in legacy mode.** Adding a token pepper does not switch the dashboard to `managed`. For a [new managed installation](auth-modes.md#new-managed-server), use the browser setup instead. For [migration](migration.md), keep the existing token pepper.
+
 `engram cloud bootstrap admin` creates the first **managed admin** (a `cloud_principals` row, distinct from the legacy `ENGRAM_CLOUD_TOKEN`/`ENGRAM_CLOUD_ADMIN` env-token model):
 
 ```bash
@@ -214,9 +216,9 @@ engram cloud bootstrap admin --username alice \
 - Running bootstrap again once a managed admin exists is refused (no silent duplicate admin), and every attempt — accepted or refused — is recorded as a `bootstrap.cli` audit event.
 - If the one-time bootstrap token output was lost, use `engram cloud bootstrap recover-token` only when no managed token rows exist. To replace the sole unused, active bootstrap token explicitly, use `engram cloud bootstrap recover-token --revoke-existing`; retry it after another lost output only while the current token remains unused. It refuses used, revoked, ambiguous, or multiple-active-token states and preserves the admin and project grants.
 
-**Managed-token last use:** last use records successful managed bearer-token authentication, including dashboard login, not activity in an existing browser cookie session. Authentication fails closed if usage cannot be persisted. Once a token has authenticated successfully, `recover-token --revoke-existing` cannot replace it; use normal token management instead. Legacy credentials and existing cookie-session behavior are unchanged.
+**Managed-token last use in legacy mode:** last use records successful managed bearer-token authentication, including dashboard login, not activity in an existing browser cookie session. Authentication fails closed if usage cannot be persisted. Once a token has authenticated successfully, `recover-token --revoke-existing` cannot replace it; use normal token management instead. Legacy credentials and existing cookie-session behavior are unchanged.
 
-**Runtime authentication:** set `ENGRAM_CLOUD_TOKEN_PEPPER` (the same secret used at token-issuance time) on the `engram cloud serve` process to enable managed-token authentication — `engram cloud serve` then checks the legacy `ENGRAM_CLOUD_TOKEN`/`ENGRAM_CLOUD_ADMIN` credentials first and resolves other bearer tokens through managed storage, on every `/sync/*`, `/admin/*`, and dashboard-login request. If `ENGRAM_CLOUD_TOKEN_PEPPER` is not set, the server still starts normally and continues to authenticate only via the legacy env-token credentials. Full details: [DOCS.md — Managed users, tokens, and CLI bootstrap](../../DOCS.md#managed-users-tokens-and-cli-bootstrap).
+**Legacy runtime authentication:** set `ENGRAM_CLOUD_TOKEN_PEPPER` (the same secret used at token-issuance time) on the `engram cloud serve` process to enable managed-token authentication — `engram cloud serve` then checks the legacy `ENGRAM_CLOUD_TOKEN`/`ENGRAM_CLOUD_ADMIN` credentials first and resolves other bearer tokens through managed storage, on every `/sync/*`, `/admin/*`, and dashboard-login request. If `ENGRAM_CLOUD_TOKEN_PEPPER` is not set, the server still starts normally and continues to authenticate only via the legacy env-token credentials. Full details: [DOCS.md — Managed users, tokens, and CLI bootstrap](../../DOCS.md#managed-users-tokens-and-cli-bootstrap).
 
 Managed admins can open **Authenticated submissions** from **Contributors**. The view groups chunks by the account that submitted them and counts only projects the viewer can access. The **Chunk authors** view and manifests show the credited author, including the original author of imported chunks. Chunks without a recorded managed submitter appear only in the author view.
 

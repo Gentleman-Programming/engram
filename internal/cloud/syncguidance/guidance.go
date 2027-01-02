@@ -114,7 +114,7 @@ Run these commands, then retry sync:
 func PolicyGuidance(project string) string {
 	project = normalizeProject(project)
 	return fmt.Sprintf(`%s
-The server denied access to project %q. Ask the server administrator to check ENGRAM_CLOUD_ALLOWED_PROJECTS. If this client uses a managed principal, its project grant may also need checking. The client does not expose server allowlist contents.`, policyHeader, project)
+The server denied access to project %q. In managed mode, ask the server administrator to check the user's direct and group project grants. Only on legacy deployments that use an allowlist, ask the administrator to check ENGRAM_CLOUD_ALLOWED_PROJECTS. The client does not expose server allowlist contents.`, policyHeader, project)
 }
 
 // ProjectFromTargetKey derives the project suffix from cloud:<project> target keys.

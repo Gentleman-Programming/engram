@@ -2279,9 +2279,13 @@ func TestProjectPolicyDeniedAuditsAuthorizationWithoutCredentials(t *testing.T) 
 		bearer        string
 		wantActorID   string
 		wantActorFrom string
+		remoteAddr    string
+		wantIP        string
 	}{
 		{
 			name:          "managed principal",
+			remoteAddr:    "[2001:db8::1]:4321",
+			wantIP:        "2001:db8::1",
 			authn:         resolvingAuth{principals: map[string]cloudauth.Principal{"managed-token": managedPrincipal}},
 			options:       []Option{WithPrincipalProjectAuthorizer(managedGrantAuthorizer{})},
 			bearer:        "managed-token",
@@ -2289,7 +2293,9 @@ func TestProjectPolicyDeniedAuditsAuthorizationWithoutCredentials(t *testing.T) 
 			wantActorFrom: string(cloudauth.PrincipalSourceManagedToken),
 		},
 		{
-			name: "legacy principal",
+			name:       "legacy principal",
+			remoteAddr: "192.0.2.10:4321",
+			wantIP:     "192.0.2.10",
 			authn: resolvingAuth{principals: map[string]cloudauth.Principal{
 				"legacy-token": {ID: "legacy:sync", Kind: cloudauth.PrincipalKindLegacy, Role: cloudauth.RoleMember, Source: cloudauth.PrincipalSourceLegacyEnvSync, Enabled: true},
 			}},
@@ -2299,6 +2305,7 @@ func TestProjectPolicyDeniedAuditsAuthorizationWithoutCredentials(t *testing.T) 
 		},
 		{
 			name:          "no principal",
+			remoteAddr:    "invalid",
 			authn:         fakeAuth{projectErr: errors.New("denied")},
 			options:       []Option{WithProjectAuthorizer(fakeAuth{projectErr: errors.New("denied")})},
 			wantActorFrom: authAuditActorSourceRequest,
@@ -2318,6 +2325,9 @@ func TestProjectPolicyDeniedAuditsAuthorizationWithoutCredentials(t *testing.T) 
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/sync/pull?project=Beta%20Project", nil)
+			req.RemoteAddr = tc.remoteAddr
+			req.Header.Set("Forwarded", "for=203.0.113.1")
+			req.Header.Set("X-Forwarded-For", "203.0.113.2")
 			if tc.bearer != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.bearer)
 			}
@@ -2339,6 +2349,9 @@ func TestProjectPolicyDeniedAuditsAuthorizationWithoutCredentials(t *testing.T) 
 			}
 			if event.Project != "beta project" || event.ActorPrincipalID != tc.wantActorID || event.ActorSource != tc.wantActorFrom || event.Metadata["source"] != tc.wantActorFrom {
 				t.Fatalf("unexpected project authorization attribution: %+v", event)
+			}
+			if ip, ok := event.Metadata["ip"]; ok != (tc.wantIP != "") || (ok && ip != tc.wantIP) {
+				t.Fatalf("audit IP = %v, want %q (empty means omitted)", ip, tc.wantIP)
 			}
 			assertNoSensitiveAuditMetadata(t, event)
 			if strings.Contains(logBuf.String(), "managed-token") || strings.Count(logBuf.String(), "project authorization denied") != 1 {
