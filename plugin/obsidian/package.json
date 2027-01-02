@@ -24,6 +24,6 @@
     "esbuild": "^0.28.2",
     "lockfile-lint": "^4.14.1",
     "obsidian": "^1.16.0",
-    "typescript": "^5.0.0"
+    "typescript": "^7.1.2"
   }
 }
