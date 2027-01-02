@@ -39,13 +39,13 @@ func agentAdapters() []agentAdapter {
 		},
 		{
 			slug:        "gemini-cli",
-			description: "Gemini CLI — MCP registration plus system prompt compaction recovery",
+			description: "Gemini CLI — MCP registration plus GEMINI.md Memory Protocol",
 			custom:      installGeminiCLI,
 			installDir:  geminiConfigPath,
 			postInstall: []string{
 				"Restart Gemini CLI so MCP config is reloaded",
 				"Verify ~/.gemini/settings.json includes mcpServers.engram",
-				"Verify ~/.gemini/system.md + ~/.gemini/.env exist for compaction recovery",
+				"Verify ~/.gemini/GEMINI.md has the Engram Memory Protocol block",
 			},
 		},
 		{
@@ -62,13 +62,11 @@ func agentAdapters() []agentAdapter {
 			},
 		},
 		{
-			slug:        "antigravity-cli",
-			description: "Antigravity CLI — MCP registration in the shared ~/.gemini config plus GEMINI.md Memory Protocol",
-			mcpPath:     antigravityMCPConfigPath,
-			mcpFormat:   mcpServersObject,
-			instructions: []instrSurface{
-				{path: antigravityContextPath, style: markerBlock, body: memoryProtocolMarkdown},
-			},
+			slug:         "antigravity-cli",
+			description:  "Antigravity CLI — MCP registration in the shared ~/.gemini config plus GEMINI.md Memory Protocol",
+			mcpPath:      antigravityMCPConfigPath,
+			mcpFormat:    mcpServersObject,
+			instructions: []instrSurface{geminiContext},
 			postInstall: []string{
 				"Restart Antigravity so the shared MCP config is reloaded",
 				"Verify ~/.gemini/config/mcp_config.json includes mcpServers.engram",
@@ -205,8 +203,16 @@ func vscodeInstructionsBody() string {
 //
 // Antigravity (CLI and IDE) read MCP servers from the shared ~/.gemini/config/
 // mcp_config.json (top-level "mcpServers") and global instructions from
-// ~/.gemini/GEMINI.md. These live under ~/.gemini but are distinct from the
-// Gemini CLI's own settings.json / system.md surfaces.
+// ~/.gemini/GEMINI.md. Gemini CLI loads that same GEMINI.md but registers MCP
+// servers in its own settings.json.
+
+// geminiContext is the one block both setups write, so either order gives the
+// same file.
+var geminiContext = instrSurface{
+	path:  antigravityContextPath,
+	style: markerBlock,
+	body:  memoryProtocolMarkdown + geminiSessionCloseInstruction,
+}
 
 func antigravityMCPConfigPath() string {
 	home, _ := userHome()

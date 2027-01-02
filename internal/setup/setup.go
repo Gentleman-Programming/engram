@@ -8,7 +8,8 @@
 //   - Claude Code: runs `claude plugin marketplace add` + `claude plugin install`,
 //     then asks Claude CLI to register a durable user-scope stdio MCP server using
 //     the resolved absolute binary path.
-//   - Gemini CLI: injects MCP registration in ~/.gemini/settings.json
+//   - Gemini CLI: injects MCP registration in ~/.gemini/settings.json and the
+//     Memory Protocol block in ~/.gemini/GEMINI.md
 //   - Codex: injects MCP registration in ~/.codex/config.toml
 //   - Pi: installs the gentle-engram package; native tools own Engram writes
 package setup
@@ -67,7 +68,6 @@ var (
 	injectOpenCodeMCPFn                = injectOpenCodeMCP
 	injectOpenCodeTUIPluginFn          = injectOpenCodeTUIPlugin
 	injectGeminiMCPFn                  = injectGeminiMCP
-	writeGeminiSystemPromptFn          = writeGeminiSystemPrompt
 	writeCodexMemoryInstructionFilesFn = writeCodexMemoryInstructionFiles
 	injectCodexMCPFn                   = injectCodexMCP
 	injectCodexMemoryConfigFn          = injectCodexMemoryConfig
@@ -254,6 +254,7 @@ const geminiSessionCloseInstruction = `
 
 ### GEMINI CLI SESSION CLOSE (mandatory)
 
+This section applies only to Gemini CLI; other agents that read this file ignore it.
 Only at actual session closure (not ordinary task completion):
 After mem_session_summary succeeds, call mem_session_end before closing the session.
 Do not call mem_session_end before mem_session_summary.
@@ -1370,19 +1371,20 @@ func addClaudeCodePermissionTools(tools []string) error {
 // ─── Gemini CLI ──────────────────────────────────────────────────────────────
 
 func installGeminiCLI() (*Result, error) {
+	// geminiContext builds its path from the home dir, like declarative adapters.
+	if _, err := userHome(); err != nil {
+		return nil, err
+	}
+
 	path := geminiConfigPath()
 	if err := injectGeminiMCPFn(path); err != nil {
 		return nil, err
 	}
 
-	if err := writeGeminiSystemPromptFn(); err != nil {
+	if err := writeInstruction(geminiContext); err != nil {
 		return nil, err
 	}
 
-	// Clean up GEMINI_SYSTEM_MD if previously set — it causes Gemini to look
-	// for system.md relative to CWD instead of ~/.gemini/, breaking any
-	// directory that isn't $HOME. Gemini CLI already reads ~/.gemini/system.md
-	// by default without this env var.
 	removeGeminiEnvOverride()
 
 	return &Result{
@@ -1624,22 +1626,11 @@ func isAbsoluteCodexCommand(path string) bool {
 	return len(path) >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' && (path[2] == '\\' || path[2] == '/') || strings.HasPrefix(path, `\\`)
 }
 
-func writeGeminiSystemPrompt() error {
-	systemPath := geminiSystemPromptPath()
-	if err := os.MkdirAll(filepath.Dir(systemPath), 0755); err != nil {
-		return fmt.Errorf("create gemini system prompt dir: %w", err)
-	}
-
-	if err := os.WriteFile(systemPath, []byte(memoryProtocolMarkdown+geminiSessionCloseInstruction), 0644); err != nil {
-		return fmt.Errorf("write gemini system prompt: %w", err)
-	}
-
-	return nil
-}
-
 // removeGeminiEnvOverride removes any GEMINI_SYSTEM_MD line from ~/.gemini/.env.
-// Previous versions of engram added this line, but it causes Gemini CLI to look
-// for system.md relative to CWD instead of ~/.gemini/. Best-effort cleanup.
+// Previous versions of engram set it to 1, which makes Gemini CLI replace its
+// built-in prompt with .gemini/system.md from the working directory and fail when
+// that file is missing. Without it Gemini CLI reads no system.md; the protocol
+// lives in GEMINI.md. Best-effort cleanup.
 func removeGeminiEnvOverride() {
 	envPath := geminiEnvPath()
 	content, err := readFileFn(envPath)
@@ -1872,10 +1863,6 @@ func geminiConfigPath() string {
 	default:
 		return filepath.Join(home, ".gemini", "settings.json")
 	}
-}
-
-func geminiSystemPromptPath() string {
-	return filepath.Join(filepath.Dir(geminiConfigPath()), "system.md")
 }
 
 func geminiEnvPath() string {

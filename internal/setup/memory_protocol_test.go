@@ -23,7 +23,7 @@ func TestMemoryProtocolInstalledHostInstructions(t *testing.T) {
 			}
 			path := codexInstructionsPath()
 			if agent == "gemini-cli" {
-				path = geminiSystemPromptPath()
+				path = antigravityContextPath()
 			}
 			text := readMemoryContract(t, path)
 			assertMemoryContract(t, text)

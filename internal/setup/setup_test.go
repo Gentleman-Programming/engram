@@ -63,7 +63,6 @@ func resetSetupSeams(t *testing.T) {
 	oldInjectOpenCodeMCPFn := injectOpenCodeMCPFn
 	oldInjectOpenCodeTUIPluginFn := injectOpenCodeTUIPluginFn
 	oldInjectGeminiMCPFn := injectGeminiMCPFn
-	oldWriteGeminiSystemPromptFn := writeGeminiSystemPromptFn
 	oldWriteCodexMemoryInstructionFilesFn := writeCodexMemoryInstructionFilesFn
 	oldInjectCodexMCPFn := injectCodexMCPFn
 	oldInjectCodexMemoryConfigFn := injectCodexMemoryConfigFn
@@ -92,7 +91,6 @@ func resetSetupSeams(t *testing.T) {
 		injectOpenCodeMCPFn = oldInjectOpenCodeMCPFn
 		injectOpenCodeTUIPluginFn = oldInjectOpenCodeTUIPluginFn
 		injectGeminiMCPFn = oldInjectGeminiMCPFn
-		writeGeminiSystemPromptFn = oldWriteGeminiSystemPromptFn
 		writeCodexMemoryInstructionFilesFn = oldWriteCodexMemoryInstructionFilesFn
 		injectCodexMCPFn = oldInjectCodexMCPFn
 		injectCodexMemoryConfigFn = oldInjectCodexMemoryConfigFn
@@ -150,7 +148,7 @@ func TestWindowsCodexAndGeminiPathsStayWithinDisposableProfile(t *testing.T) {
 
 	for name, path := range map[string]string{
 		"Gemini config":        geminiConfigPath(),
-		"Gemini system prompt": geminiSystemPromptPath(),
+		"Gemini context":       antigravityContextPath(),
 		"Gemini environment":   geminiEnvPath(),
 		"Codex config":         codexConfigPath(),
 		"Codex instructions":   codexInstructionsPath(),
@@ -252,23 +250,22 @@ func TestInstallGeminiCLIInjectsMCPConfig(t *testing.T) {
 		t.Fatalf("expected existing mcp server to be preserved")
 	}
 
-	systemPath := geminiSystemPromptPath()
-	systemRaw, err := os.ReadFile(systemPath)
+	contextRaw, err := os.ReadFile(antigravityContextPath())
 	if err != nil {
-		t.Fatalf("read system prompt: %v", err)
+		t.Fatalf("read GEMINI.md: %v", err)
 	}
-	systemText := string(systemRaw)
-	assertGeneratedDeliveryGuarantee(t, systemText)
-	if !strings.Contains(systemText, "### AFTER COMPACTION") {
-		t.Fatalf("expected AFTER COMPACTION section in system prompt")
+	contextText := string(contextRaw)
+	assertGeneratedDeliveryGuarantee(t, contextText)
+	if !strings.Contains(contextText, "### AFTER COMPACTION") {
+		t.Fatalf("expected AFTER COMPACTION section in GEMINI.md")
 	}
-	if !strings.Contains(systemText, "FIRST ACTION REQUIRED") {
-		t.Fatalf("expected FIRST ACTION REQUIRED guidance in system prompt")
+	if !strings.Contains(contextText, "FIRST ACTION REQUIRED") {
+		t.Fatalf("expected FIRST ACTION REQUIRED guidance in GEMINI.md")
 	}
-	summaryIndex := strings.Index(systemText, "After mem_session_summary succeeds")
-	endIndex := strings.Index(systemText, "call mem_session_end before closing the session")
+	summaryIndex := strings.Index(contextText, "After mem_session_summary succeeds")
+	endIndex := strings.Index(contextText, "call mem_session_end before closing the session")
 	if summaryIndex == -1 || endIndex == -1 || summaryIndex > endIndex {
-		t.Fatalf("expected Gemini close instructions to require summary before end, got:\n%s", systemText)
+		t.Fatalf("expected Gemini close instructions to require summary before end, got:\n%s", contextText)
 	}
 
 	// GEMINI_SYSTEM_MD should NOT be set (it breaks Gemini outside $HOME)
@@ -282,6 +279,74 @@ func TestInstallGeminiCLIInjectsMCPConfig(t *testing.T) {
 
 	if _, err := Install("gemini-cli"); err != nil {
 		t.Fatalf("second install should be idempotent: %v", err)
+	}
+}
+
+// Gemini CLI loads ~/.gemini/GEMINI.md and ignores system.md unless the user
+// sets GEMINI_SYSTEM_MD. Antigravity shares GEMINI.md, so both setups must
+// maintain one identical block there without touching anything else.
+func TestGeminiAndAntigravityShareOneContextBlock(t *testing.T) {
+	block := engramMarkerBegin + "\n\n" + memoryProtocolMarkdown + geminiSessionCloseInstruction + "\n" + engramMarkerEnd
+	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
+	old := engramMarkerBegin + "\n\n" + heading + "\n\nold protocol\n\n" + engramMarkerEnd
+	// Marks the user wrote, with their own rules between them.
+	inline := "Engram uses `" + engramMarkerBegin + "`\nmy rules\nand `" + engramMarkerEnd + "`\n"
+	fenced := "```\n" + engramMarkerBegin + "\nmy rules\n" + engramMarkerEnd + "\n```\n"
+	gemini := []string{"gemini-cli", "gemini-cli"}
+
+	tests := []struct {
+		name     string
+		agents   []string
+		existing string
+		want     string
+	}{
+		{"fresh home", gemini, "", block + "\n"},
+		{"gemini then antigravity", []string{"gemini-cli", "antigravity-cli"}, "", block + "\n"},
+		{"antigravity then gemini", []string{"antigravity-cli", "gemini-cli"}, "", block + "\n"},
+		{"user text", gemini, "# My rules\r\n\r\nkeep me\n\n\n", "# My rules\r\n\r\nkeep me\n\n\n\n" + block + "\n"},
+		{"user text without final newline", gemini, "keep me", "keep me\n\n" + block + "\n"},
+		{"block between user text", gemini, "before\r\n" + old + "\r\nafter\r\n", "before\r\n" + block + "\r\nafter\r\n"},
+		{"begin marker without an end", gemini, engramMarkerBegin + "\nmy rules\n", engramMarkerBegin + "\nmy rules\n\n" + block + "\n"},
+		{"stray begin marker above the block", gemini, engramMarkerBegin + "\nmy rules\n" + old + "\n", engramMarkerBegin + "\nmy rules\n" + block + "\n"},
+		{"markers quoted inside the user's sentences", gemini, inline, inline + "\n" + block + "\n"},
+		{"markers in the user's code fence", gemini, fenced, fenced + "\n" + block + "\n"},
+		{"quoted markers above the block", gemini, inline + fenced + old + "\n", inline + fenced + block + "\n"},
+		{"block whose end marker was deleted", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
+		{"block without its end marker above a complete one", gemini, strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + old + "\n", strings.TrimSuffix(old, engramMarkerEnd) + "my rules\n\n" + block + "\n"},
+		{"indented end marker with a loose one below", gemini, strings.Replace(old, engramMarkerEnd, "  "+engramMarkerEnd, 1) + "\nmy rules\n" + engramMarkerEnd + "\n", block + "\nmy rules\n" + engramMarkerEnd + "\n"},
+		{"block saved with a BOM", gemini, "\ufeff" + old + "\nafter\n", "\ufeff" + block + "\nafter\n"},
+		{"heading the user edited", gemini, strings.Replace(old, heading, heading+" (my rules)", 1) + "\n", strings.Replace(old, heading, heading+" (my rules)", 1) + "\n\n" + block + "\n"},
+		{"block saved with CRLF", gemini, "before\r\n" + strings.ReplaceAll(old, "\n", "\r\n") + "\r\nafter\r\n", "before\r\n" + block + "\r\nafter\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := stubRegistryEnv(t)
+			contextPath := filepath.Join(home, ".gemini", "GEMINI.md")
+			systemPath := filepath.Join(home, ".gemini", "system.md")
+			if err := os.MkdirAll(filepath.Dir(contextPath), 0755); err != nil {
+				t.Fatal(err)
+			}
+			const userSystem = "my own system prompt\r\n"
+			if err := os.WriteFile(systemPath, []byte(userSystem), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if tt.existing != "" {
+				if err := os.WriteFile(contextPath, []byte(tt.existing), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, agent := range tt.agents {
+				if _, err := Install(agent); err != nil {
+					t.Fatalf("Install(%s): %v", agent, err)
+				}
+				if got, err := os.ReadFile(contextPath); err != nil || string(got) != tt.want {
+					t.Errorf("after %s: GEMINI.md = %q, %v; want %q", agent, got, err, tt.want)
+				}
+				if got, err := os.ReadFile(systemPath); err != nil || string(got) != userSystem {
+					t.Errorf("after %s: user's system.md changed to %q, %v", agent, got, err)
+				}
+			}
+		})
 	}
 }
 
@@ -2920,9 +2985,6 @@ func TestPathHelpersAcrossOSVariants(t *testing.T) {
 		t.Fatalf("unexpected default openCodePluginDir: %s", got)
 	}
 
-	if got := geminiSystemPromptPath(); got != filepath.Join(filepath.Dir(geminiConfigPath()), "system.md") {
-		t.Fatalf("unexpected gemini system prompt path: %s", got)
-	}
 	if got := geminiEnvPath(); got != filepath.Join(filepath.Dir(geminiConfigPath()), ".env") {
 		t.Fatalf("unexpected gemini env path: %s", got)
 	}
@@ -2972,14 +3034,14 @@ func TestInstallGeminiCLIErrorPropagation(t *testing.T) {
 		}
 	})
 
-	t.Run("write system prompt fails", func(t *testing.T) {
-		resetSetupSeams(t)
+	t.Run("write context fails", func(t *testing.T) {
+		stubRegistryEnv(t)
 		injectGeminiMCPFn = func(string) error { return nil }
-		writeGeminiSystemPromptFn = func() error { return errors.New("prompt failed") }
+		writeFileFn = func(string, []byte, os.FileMode) error { return errors.New("context failed") }
 
 		_, err := installGeminiCLI()
-		if err == nil || !strings.Contains(err.Error(), "prompt failed") {
-			t.Fatalf("expected system prompt failure, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "context failed") {
+			t.Fatalf("expected context write failure, got %v", err)
 		}
 	})
 
@@ -3204,21 +3266,6 @@ func TestGeminiAndCodexHelpersErrorPaths(t *testing.T) {
 
 		// should not panic or error
 		removeGeminiEnvOverride()
-	})
-
-	t.Run("writeGeminiSystemPrompt create dir error", func(t *testing.T) {
-		resetSetupSeams(t)
-		blocked := filepath.Join(t.TempDir(), "home-as-file")
-		if err := os.WriteFile(blocked, []byte("x"), 0644); err != nil {
-			t.Fatalf("write home file: %v", err)
-		}
-		userHomeDir = func() (string, error) { return blocked, nil }
-		runtimeGOOS = "linux"
-
-		err := writeGeminiSystemPrompt()
-		if err == nil || !strings.Contains(err.Error(), "create gemini system prompt dir") {
-			t.Fatalf("expected create dir error, got %v", err)
-		}
 	})
 
 	t.Run("injectCodexMCP read error", func(t *testing.T) {
@@ -3473,22 +3520,6 @@ func TestAdditionalHelperBranches(t *testing.T) {
 		err := injectGeminiMCP(configPath)
 		if err == nil || !strings.Contains(err.Error(), "read config") {
 			t.Fatalf("expected read config error, got %v", err)
-		}
-	})
-
-	t.Run("writeGeminiSystemPrompt write error", func(t *testing.T) {
-		resetSetupSeams(t)
-		home := useTestHome(t)
-		runtimeGOOS = "linux"
-
-		systemPath := filepath.Join(home, ".gemini", "system.md")
-		if err := os.MkdirAll(systemPath, 0755); err != nil {
-			t.Fatalf("create system path as dir: %v", err)
-		}
-
-		err := writeGeminiSystemPrompt()
-		if err == nil || !strings.Contains(err.Error(), "write gemini system prompt") {
-			t.Fatalf("expected write system prompt error, got %v", err)
 		}
 	})
 

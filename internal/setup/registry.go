@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -295,8 +296,8 @@ func StaleMCPCommands() ([]StaleMCPCommand, error) {
 
 // upsertMarkerBlock writes body delimited by begin/end markers into the file at
 // path. If the markers already exist the managed block is replaced in place;
-// otherwise it is appended, preserving existing user content. CRLF is normalized
-// to LF. The file (and its parent dir) is created when missing.
+// otherwise it is appended. Bytes outside the block, including line endings, are
+// preserved. The file (and its parent dir) is created when missing.
 func upsertMarkerBlock(path, begin, end, body string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("create dir for %s: %w", path, err)
@@ -314,23 +315,36 @@ func upsertMarkerBlock(path, begin, end, body string) error {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 
-	text := strings.ReplaceAll(string(existing), "\r\n", "\n")
-	start := strings.Index(text, begin)
-	// Search for the end marker only AFTER the begin marker, so a stray end
-	// marker in user content above the managed block can't defeat idempotency
-	// (which would otherwise append a second block).
-	stop := -1
-	if start != -1 {
-		if rel := strings.Index(text[start:], end); rel != -1 {
-			stop = start + rel + len(end)
+	// Some Windows editors save a BOM, which would hide a marker on the first line.
+	text, hasBOM := strings.CutPrefix(string(existing), "\ufeff")
+	// Every release has opened the block the same way: the begin marker on its own
+	// line, a blank line, then the protocol heading. A marker the user quoted or
+	// left loose does not match, so their text is never taken for the block.
+	heading, _, _ := strings.Cut(memoryProtocolMarkdown, "\n")
+	opening := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(begin) + `\r?\n\r?\n` + regexp.QuoteMeta(heading) + `\r?$`)
+	start, stop := -1, -1
+	if first := opening.FindStringIndex(text); first != nil {
+		// The first end marker closes it, wherever it is: reaching a later one
+		// would take the user's text in between.
+		if rel := strings.Index(text[first[1]:], end); rel != -1 {
+			stop = first[1] + rel + len(end)
+			// A block that lost its end marker must not reach into the next one.
+			openings := opening.FindAllStringIndex(text[:stop], -1)
+			start = openings[len(openings)-1][0]
 		}
 	}
-	if start != -1 && stop != -1 {
+	if start != -1 {
 		text = text[:start] + strings.TrimRight(block, "\n") + text[stop:]
 	} else {
-		text = strings.TrimRight(text, "\n") + "\n\n" + block
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		text += "\n" + block
 	}
 
+	if hasBOM {
+		text = "\ufeff" + text
+	}
 	if err := writeFileFn(path, []byte(text), 0644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
