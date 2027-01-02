@@ -159,18 +159,22 @@ func TestCloudstoreManagedTokenLookupPropagatesGenericStoreError(t *testing.T) {
 // fakeProjectGrantStore is an in-memory stand-in for cloudProjectGrantStore.
 type fakeProjectGrantStore struct {
 	grantsByPrincipal map[string][]cloudstore.ProjectGrant
-	// forceErr, when non-nil, is returned by ListProjectGrants instead of
+	// forceErr, when non-nil, is returned by ListAuthorizedProjects instead of
 	// consulting grantsByPrincipal, so tests can prove a store error is
 	// propagated (deny-by-default via an explicit error) rather than
 	// silently treated as "no grants" or, worse, "all projects allowed".
 	forceErr error
 }
 
-func (f *fakeProjectGrantStore) ListProjectGrants(_ context.Context, principalID string) ([]cloudstore.ProjectGrant, error) {
+func (f *fakeProjectGrantStore) ListAuthorizedProjects(_ context.Context, principalID string) ([]string, error) {
 	if f.forceErr != nil {
 		return nil, f.forceErr
 	}
-	return f.grantsByPrincipal[principalID], nil
+	var projects []string
+	for _, grant := range f.grantsByPrincipal[principalID] {
+		projects = append(projects, grant.Project)
+	}
+	return projects, nil
 }
 
 // TestCloudPrincipalProjectAuthorizerDenyByDefaultAndGrantedProject is RED

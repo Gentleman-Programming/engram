@@ -130,11 +130,11 @@ func (l cloudstoreManagedTokenLookup) FindManagedTokenByHash(ctx context.Context
 // cloudPrincipalProjectAuthorizer depends on. *cloudstore.CloudStore
 // satisfies it structurally; tests substitute an in-memory fake.
 type cloudProjectGrantStore interface {
-	ListProjectGrants(ctx context.Context, principalID string) ([]cloudstore.ProjectGrant, error)
+	ListAuthorizedProjects(ctx context.Context, principalID string) ([]string, error)
 }
 
 // cloudPrincipalProjectAuthorizer implements cloudserver.PrincipalProjectAuthorizer
-// for managed principals, backed by cloud_project_grants. It is
+// for managed principals, backed by direct grants and product groups. It is
 // deny-by-default: a principal with zero grants authorizes no project and
 // enrolls in zero projects (never nil-as-all), matching the storage
 // foundation's grant model. It lives in cmd/engram for the same
@@ -148,12 +148,12 @@ func (a cloudPrincipalProjectAuthorizer) AuthorizeProjectForPrincipal(ctx contex
 	if normalized == "" {
 		return fmt.Errorf("project is required")
 	}
-	grants, err := a.store.ListProjectGrants(ctx, principal.ID)
+	projects, err := a.EnrolledProjectsForPrincipal(ctx, principal)
 	if err != nil {
-		return fmt.Errorf("list project grants: %w", err)
+		return err
 	}
-	for _, grant := range grants {
-		if grant.Project == normalized {
+	for _, allowed := range projects {
+		if allowed == normalized {
 			return nil
 		}
 	}
@@ -161,13 +161,12 @@ func (a cloudPrincipalProjectAuthorizer) AuthorizeProjectForPrincipal(ctx contex
 }
 
 func (a cloudPrincipalProjectAuthorizer) EnrolledProjectsForPrincipal(ctx context.Context, principal auth.Principal) ([]string, error) {
-	grants, err := a.store.ListProjectGrants(ctx, principal.ID)
+	projects, err := a.store.ListAuthorizedProjects(ctx, principal.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list project grants: %w", err)
 	}
-	projects := make([]string, 0, len(grants))
-	for _, grant := range grants {
-		projects = append(projects, grant.Project)
+	if projects == nil {
+		return []string{}, nil
 	}
 	return projects, nil
 }

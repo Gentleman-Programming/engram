@@ -1,0 +1,106 @@
+package dashboard
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/Gentleman-Programming/engram/v3/internal/cloud/cloudstore"
+)
+
+const ApprovalPilotPath = "/dashboard/projects/" + cloudstore.ApprovalPilotProject + "/approval"
+const PublicationSettingsPath = "/dashboard/admin/projects/" + cloudstore.ApprovalPilotProject + "/publication"
+
+templ ProjectWithApprovalPilot(detail templ.Component, reviewer bool) {
+	<section class="frame-section">
+		if reviewer {
+			<a class="shell-button" href={ templ.SafeURL(ApprovalPilotPath) }>Bandeja de aprobación</a>
+		} else {
+			<a class="shell-button" href={ templ.SafeURL(ApprovalPilotPath) }>Compartir aprendizaje</a>
+		}
+	</section>
+	@detail
+}
+
+templ ApprovalPilotPage(proposals []cloudstore.PilotProposal, reviewer bool, mode cloudstore.PublicationMode, receipt string) {
+	<section class="frame-section">
+		<div class="section-header">
+			<div>
+				<p class="section-kicker"><a href="/dashboard/projects/piloto-producto">piloto-producto</a></p>
+				if reviewer {
+					<h2>Bandeja de aprobación</h2>
+				} else {
+					<h2>Compartir aprendizaje</h2>
+				}
+			</div>
+		</div>
+		if reviewer {
+			<a class="page-btn" href={ templ.SafeURL(PublicationSettingsPath) }>Configurar política de publicación</a>
+		} else {
+			if receipt != "" {
+				<p class="data-frame" role="status">{ receipt }</p>
+			}
+			<form class="data-frame" method="post" action={ templ.SafeURL(ApprovalPilotPath) }>
+				if mode == cloudstore.PublicationDirect {
+					<p>La memoria se compartirá inmediatamente con los miembros del proyecto.</p>
+				} else {
+					<p>La memoria estará disponible para el proyecto después de la aprobación.</p>
+				}
+				<p><label for="proposal-title">Título</label><br/><input id="proposal-title" class="reason-input" name="title" maxlength="160" required/></p>
+				<p><label for="proposal-body">Memoria</label><br/><textarea id="proposal-body" class="reason-input" name="body" rows="5" cols="45" maxlength="4000" required></textarea></p>
+				<button class="shell-button" type="submit">Compartir aprendizaje</button>
+			</form>
+		}
+	</section>
+	<section class="frame-section">
+		if reviewer {
+			<h3>Propuestas del proyecto</h3>
+		} else {
+			<h3>Mis envíos</h3>
+		}
+		if len(proposals) == 0 {
+			<p>Todavía no hay propuestas para mostrar.</p>
+		}
+		for _, proposal := range proposals {
+			<article class="data-frame">
+				<h4>{ proposal.Title }</h4>
+				<p>{ proposal.Author }</p>
+				if proposal.ChunkID == "" {
+					@StatusBadge("Pendiente", "warning")
+				} else {
+					@StatusBadge("Publicada", "success")
+				}
+				for _, line := range strings.Split(proposal.Body, "\n") {
+					<div>{ line }</div>
+				}
+				if proposal.CanApprove {
+					<form method="post" action={ templ.SafeURL(ApprovalPilotPath + "/" + strconv.FormatInt(proposal.ID, 10) + "/approve") }>
+						<button class="shell-button" type="submit">Aprobar y publicar</button>
+					</form>
+				}
+			</article>
+		}
+	</section>
+}
+
+templ PublicationSettingsPage(mode cloudstore.PublicationMode) {
+	<section class="frame-section">
+		<a href={ templ.SafeURL(ApprovalPilotPath) }>Volver a la bandeja</a>
+		<h2>Política de publicación de piloto-producto</h2>
+		if mode == cloudstore.PublicationDirect {
+			<p>Política activa: <strong>Publicación directa</strong>.</p>
+		} else {
+			<p>Política activa: <strong>Requiere aprobación</strong>.</p>
+		}
+		<p>Esta política se aplica a los nuevos aprendizajes del proyecto. Los envíos pendientes esperan la decisión del administrador.</p>
+		<form class="data-frame" method="post" action={ templ.SafeURL(PublicationSettingsPath) }>
+			<div>
+				<p>Los aprendizajes nuevos se comparten al enviarlos.</p>
+				<button class="shell-button" name="mode" value="direct" type="submit" disabled?={ mode == cloudstore.PublicationDirect }>Activar publicación directa</button>
+			</div>
+			<div>
+				<p>Los aprendizajes nuevos esperan aprobación antes de compartirse.</p>
+				<button class="shell-button" name="mode" value="approval" type="submit" disabled?={ mode == cloudstore.PublicationApproval }>Exigir aprobación</button>
+			</div>
+		</form>
+	</section>
+}

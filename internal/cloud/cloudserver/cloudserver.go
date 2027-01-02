@@ -86,6 +86,7 @@ type CloudServer struct {
 	maxPushBodyBytes    int64
 	mux                 *http.ServeMux
 	syncStatus          dashboard.SyncStatusProvider
+	approvalPilot       bool
 	// version is the optional running build identifier surfaced in the
 	// dashboard chrome (Layout footer + LoginPage). An empty identifier is
 	// displayed as "version unknown" on both surfaces.
@@ -333,7 +334,11 @@ func (s *CloudServer) routes() {
 		MaxLoginBodyBytes: maxDashboardLoginBodyBytes,
 		StatusProvider:    s.syncStatus,
 		Version:           s.version,
+		ShowApprovalPilot: s.canOpenApprovalPilot,
 	})
+	if s.approvalPilot {
+		s.mountApprovalPilot()
+	}
 	s.mux.HandleFunc("GET /dashboard/bootstrap", s.handleDashboardBootstrapPage)
 	s.mux.HandleFunc("POST /dashboard/bootstrap", s.handleDashboardBootstrapSubmit)
 	// Dashboard-rendered Managed Users surface (cloud-user-token-management
@@ -753,6 +758,9 @@ func (s *CloudServer) handlePushChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.authorizeProjectScope(r.Context(), w, project) {
+		return
+	}
+	if !s.allowDirectPilotWrite(w, r.Context(), project) {
 		return
 	}
 

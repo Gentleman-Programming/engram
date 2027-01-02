@@ -279,11 +279,7 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 		}
 	}()
 
-	counts := summarizeChunk(payload)
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
+	err = insertChunkRow(ctx, tx, project, chunkID, createdBy, originCreatedAt, payload)
 	if err != nil {
 		if isUniqueViolation(err) {
 			conflictErr := cs.resolveChunkConflict(ctx, project, chunkID, payload)
@@ -307,6 +303,15 @@ func (cs *CloudStore) WriteChunk(ctx context.Context, project, chunkID, createdB
 	tx = nil
 	cs.invalidateDashboardProjects(project)
 	return nil
+}
+
+func insertChunkRow(ctx context.Context, tx *sql.Tx, project, chunkID, createdBy string, originCreatedAt *time.Time, payload []byte) error {
+	counts := summarizeChunk(payload)
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO cloud_chunks (project_name, chunk_id, created_by, client_created_at, payload, sessions_count, observations_count, prompts_count, submitted_by_principal_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		project, strings.TrimSpace(chunkID), strings.TrimSpace(createdBy), originCreatedAt, payload, counts.sessions, counts.observations, counts.prompts, managedChunkSubmitter(ctx))
+	return err
 }
 
 func (cs *CloudStore) invalidateDashboardReadModel() {
@@ -758,6 +763,9 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			PRIMARY KEY (principal_id, project)
 		)`,
+		productGroupSchema,
+		productGroupMembersSchema,
+		productGroupProjectsSchema,
 		`CREATE TABLE IF NOT EXISTS cloud_auth_audit_log (
 			id BIGSERIAL PRIMARY KEY,
 			occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -785,6 +793,8 @@ func (cs *CloudStore) migrateSchema(ctx context.Context) error {
 			observations_count INTEGER NOT NULL DEFAULT 0,
 			prompts_count INTEGER NOT NULL DEFAULT 0
 		)`,
+		approvalPilotSchema,
+		projectPublicationSchema,
 		`ALTER TABLE cloud_chunks ADD COLUMN IF NOT EXISTS project_name TEXT`,
 		`ALTER TABLE cloud_chunks ADD COLUMN IF NOT EXISTS submitted_by_principal_id BIGINT REFERENCES cloud_principals(id)`,
 		`ALTER TABLE cloud_chunks ADD COLUMN IF NOT EXISTS client_created_at TIMESTAMPTZ`,

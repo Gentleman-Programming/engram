@@ -7,6 +7,7 @@ import (
 )
 
 type Config struct {
+	ApprovalPilot    bool
 	DSN              string
 	JWTSecret        string
 	CORSOrigins      []string
@@ -47,6 +48,7 @@ func IsDefaultJWTSecret(secret string) bool {
 
 func ConfigFromEnv() Config {
 	cfg := DefaultConfig()
+	cfg.ApprovalPilot = strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_APPROVAL_PILOT")) == "1"
 	cfg.StartupReceiptDir = strings.TrimSpace(os.Getenv("ENGRAM_CLOUD_STARTUP_RECEIPT_DIR"))
 	if v := strings.TrimSpace(os.Getenv("ENGRAM_DATABASE_URL")); v != "" {
 		cfg.DSN = v
