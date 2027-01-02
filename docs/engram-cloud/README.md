@@ -36,7 +36,7 @@ Continue with full verification and expected outputs in [Quickstart](./quickstar
 
 Engram Cloud publishes an official production image at:
 
-- `ghcr.io/gentleman-programming/engram:v2.0.0`
+- `ghcr.io/gentleman-programming/engram:v3.11.0`
 
 For exact image pinning plus upgrade and rollback steps, see [Quickstart](./quickstart.md#container-image-pin-upgrade-and-roll-back).
 

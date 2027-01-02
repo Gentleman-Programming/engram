@@ -17,7 +17,7 @@ services:
       retries: 10
 
   cloud:
-    image: ${ENGRAM_IMAGE:-ghcr.io/gentleman-programming/engram:v2.0.0}
+    image: ${ENGRAM_IMAGE:-ghcr.io/gentleman-programming/engram:v3.11.0}
     restart: unless-stopped
     depends_on:
       postgres:
