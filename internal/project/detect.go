@@ -99,6 +99,10 @@ var noiseSet = map[string]bool{
 
 const (
 	childScanTimeout = 200 * time.Millisecond
+	// maxAmbiguousProjectChoices bounds the candidate list returned for an
+	// ambiguous folder. It limits the O(N^2) recovery path work and the size
+	// of the error envelope.
+	maxAmbiguousProjectChoices = 100
 )
 
 // childScanNow and childScanReadDir are test seams for bounded child scans.
@@ -247,8 +251,16 @@ func detectProjectFull(dir string, options DetectionOptions, historyDirectory st
 	default:
 		if len(children) > 1 {
 			// Case 4: multiple children → ambiguous.
-			names := make([]string, len(children))
-			for i, c := range children {
+			// The decision scan stops at two repos (REQ-306); enumerate the
+			// full candidate list with a second bounded scan so recovery can
+			// select any child. Fall back to the repos already found when the
+			// extra scan is incomplete.
+			choices := children
+			if all, allTimedOut := scanChildReposContext(ctx, dir, maxAmbiguousProjectChoices); !allTimedOut && ctx.Err() == nil && len(all) >= len(children) {
+				choices = all
+			}
+			names := make([]string, len(choices))
+			for i, c := range choices {
 				names[i] = normalizeAvailableProject(filepath.Base(c))
 			}
 			slices.Sort(names)
@@ -681,6 +693,12 @@ func detectGitWorktreeDirContext(parent context.Context, dir string) string {
 // short-circuiting as soon as more than one repository is found.
 // Returns the list of found git-repo paths and a boolean indicating timeout.
 func scanChildrenContext(ctx context.Context, dir string) (repos []string, timedOut bool) {
+	return scanChildReposContext(ctx, dir, 2)
+}
+
+// scanChildReposContext is scanChildrenContext with a configurable limit: it
+// stops as soon as limit repositories are found.
+func scanChildReposContext(ctx context.Context, dir string, limit int) (repos []string, timedOut bool) {
 	deadline := childScanNow().Add(childScanTimeout)
 	directory, err := os.Open(dir)
 	if err != nil {
@@ -722,8 +740,8 @@ func scanChildrenContext(ctx context.Context, dir string) (repos []string, timed
 				return repos, true
 			}
 			repos = append(repos, childPath)
-			// Short-circuit: as soon as we have > 1, no need to keep scanning.
-			if len(repos) > 1 {
+			// Short-circuit once the limit is reached.
+			if len(repos) >= limit {
 				return repos, false
 			}
 		}
@@ -737,8 +755,10 @@ func IsProjectChildDirectory(entry os.DirEntry) bool {
 }
 
 // AmbiguousGitChildProjectCollisions checks the requested storage label after
-// discovery already found an ambiguous parent. Discovery stops at two roots
-// for ordinary callers. A write may need to account for an unlisted sibling
+// discovery already found an ambiguous parent. The detection decision stops at
+// two roots and the ambiguous candidate list is enumerated up to
+// maxAmbiguousProjectChoices, so this check still covers names beyond that cap.
+// A write may need to account for an unlisted sibling
 // with the same normalized name, so inspect Git metadata only for names
 // that could collide with the requested label.
 func AmbiguousGitChildProjectCollisions(dir, normalized string) ([]string, error) {

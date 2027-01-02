@@ -6841,6 +6841,66 @@ func TestMemSave_AmbiguousWithValidUserChoiceSucceeds(t *testing.T) {
 	}
 }
 
+func TestMemSave_AmbiguousRecoveryAcceptsAnyChildRepo(t *testing.T) {
+	parent := t.TempDir()
+	names := []string{"repo-any-a", "repo-any-b", "repo-any-c", "repo-any-d", "repo-any-e"}
+	for _, name := range names {
+		child := filepath.Join(parent, name)
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initTestGitRepo(t, child)
+	}
+	t.Chdir(parent)
+
+	s := newMCPTestStore(t)
+	h := handleSave(s, MCPConfig{}, NewSessionActivity(10*time.Minute))
+	initial, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+		"title":   "any child project memory",
+		"content": "saved after choosing any child repo",
+		"type":    "manual",
+	}}})
+	if err != nil || !initial.IsError {
+		t.Fatalf("expected initial ambiguous error: err=%v isError=%v text=%q", err, initial.IsError, callResultText(t, initial))
+	}
+	initialBody := callResultJSON(t, initial)
+	listed, _ := initialBody["available_projects"].([]any)
+	if len(listed) != len(names) {
+		t.Fatalf("expected all %d child repos in available_projects, got %v", len(names), listed)
+	}
+
+	for _, chosen := range []string{names[0], names[len(names)-1]} {
+		// Each successful recovery consumes its token; request a fresh one.
+		fresh, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+			"title":   "any child project memory " + chosen,
+			"content": "saved after choosing any child repo",
+			"type":    "manual",
+		}}})
+		if err != nil || !fresh.IsError {
+			t.Fatalf("expected ambiguous error: err=%v isError=%v", err, fresh.IsError)
+		}
+		recoveryToken := callResultJSON(t, fresh)["recovery_token"].(string)
+		res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+			"title":                 "any child project memory " + chosen,
+			"content":               "saved after choosing any child repo",
+			"type":                  "manual",
+			"project":               chosen,
+			"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+			"recovery_token":        recoveryToken,
+		}}})
+		if err != nil || res.IsError {
+			t.Fatalf("mem_save choosing %q failed: err=%v isError=%v text=%q", chosen, err, res.IsError, callResultText(t, res))
+		}
+		if body := callResultJSON(t, res); body["project"] != chosen {
+			t.Fatalf("expected project %q, got %v", chosen, body)
+		}
+		obs, err := s.Search("any child project memory "+chosen, store.SearchOptions{Project: chosen, Limit: 5})
+		if err != nil || len(obs) != 1 {
+			t.Fatalf("expected observation in %q, obs=%d err=%v", chosen, len(obs), err)
+		}
+	}
+}
+
 func TestMemSave_AmbiguousRecoveryRejectsSyntheticUserChoiceReason(t *testing.T) {
 	parent := t.TempDir()
 	for _, name := range []string{"repo-synthetic-a", "repo-synthetic-b"} {
