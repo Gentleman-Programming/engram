@@ -733,6 +733,8 @@ func cloudSyncFailureMessage(project string, syncErr error) string {
 }
 
 func main() {
+	// Setup (CLI and TUI) installs agent plugins from this binary's release tag.
+	setup.SetBinaryVersion(version)
 	if len(os.Args) > 1 && os.Args[1] == "migrate-copy" {
 		if code := runMigrateCopy(os.Args[2:], os.Stdout, os.Stderr); code != 0 {
 			exitFunc(code)
