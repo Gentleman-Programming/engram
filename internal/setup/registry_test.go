@@ -667,6 +667,46 @@ func TestInjectMCPHandlesNullServersObject(t *testing.T) {
 	}
 }
 
+// TestInstallDeclarativeAgentsAcceptEmptyMCPConfig verifies that an existing
+// MCP config file holding no JSON (empty or whitespace only) is treated like a
+// missing one, so setup registers engram instead of failing to parse it.
+func TestInstallDeclarativeAgentsAcceptEmptyMCPConfig(t *testing.T) {
+	for _, agent := range declarativeAgents() {
+		for name, content := range map[string]string{"empty": "", "whitespace": " \r\n\t\n"} {
+			t.Run(agent.slug+"/"+name, func(t *testing.T) {
+				stubRegistryEnv(t)
+				path := agent.mcpPath()
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+					t.Fatalf("write seed: %v", err)
+				}
+
+				if _, err := Install(agent.slug); err != nil {
+					t.Fatalf("Install(%s) with %s MCP config: %v", agent.slug, name, err)
+				}
+				if entry := readEngramEntry(t, path, agent.topKey); entry == nil {
+					t.Fatalf("%s: expected engram entry in %s", agent.slug, path)
+				}
+			})
+		}
+	}
+}
+
+func TestReadJSONConfigStillRejectsNonObjectContent(t *testing.T) {
+	resetSetupSeams(t)
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, content := range []string{"null", "[]", "{"} {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatalf("write seed: %v", err)
+		}
+		if _, err := readJSONConfig(path); err == nil {
+			t.Errorf("expected readJSONConfig to reject %q", content)
+		}
+	}
+}
+
 // TestInstallDeclarativeAgentFailsOnUnresolvableHome verifies that a home-dir
 // lookup failure fails the install rather than silently writing to a relative
 // path under the current working directory.
